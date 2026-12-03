@@ -1272,7 +1272,7 @@ en el servidor, en cada operación, antes que los cupos.
   `details.copied`, `details.expires_at` y `details.grace_ended_at`, o `details.reason`. Android muestra «La licencia
   del sistema no permite capturar pedidos. Avisa al encargado.». No se guardó nada: un pedido de la cola queda
   rechazado con su motivo y no se reintenta sin fin.
-- **Hora incorrecta**: **409** `SYSTEM_CLOCK_INVALID` (`SystemClockInvalid`): la computadora principal tiene la fecha y
+- **Hora no confiable** (§6 del contrato; en la L1, «hora incorrecta»): **409** `SYSTEM_CLOCK_INVALID` (`SystemClockInvalid`): la computadora principal tiene la fecha y
   hora más de 10 minutos antes de la última actividad registrada. Se rechaza todo lo que registra con fecha, **también
   cobrar**; reportes, historial, respaldos, la sesión, la entrada con PIN, los avisos de platillos listos y el canal
   de eventos siguen. `details` es `LicenseClock`, con las dos fechas completas en la zona horaria del restaurante. No
@@ -1290,6 +1290,30 @@ en el servidor, en cada operación, antes que los cupos.
     el código de solicitud y la respuesta firmada con la llave de soporte, con `400 SUPPORT_UNLOCK_INVALID`). El
     desbloqueo de la hora es el archivo `.unlock` del panel de licencias: ver
     [licencias/DESBLOQUEO_SOPORTE.md](licencias/DESBLOQUEO_SOPORTE.md).
+
+### «Comprobar la hora con internet» desde la etapa L2
+
+`POST license/time-check` (escritorio, solo en la computadora principal y con cualquier sesión) **solo compara y avisa**
+(contrato 1.1, §8.1 y §5.6; decisiones L2-D1 y D-9 de la etapa L2). Reemplaza lo que dice arriba de la comprobación que
+coincide: ya no baja la última hora confiable, ni la sube, ni quita el bloqueo.
+
+- Pide al servidor de licencias un solo desafío, que no se usa (`refresh` con activación y `activate` sin ella), y lee su
+  `server_time` (de un servidor de licencias 1.0, sin ese campo, su `expires_at` menos 5 minutos). No hace la consulta de
+  actualización ni instala una revisión.
+- **No coincide** (más de 10 minutos de diferencia con el reloj de la computadora principal): **409**
+  `LICENSE_TIME_MISMATCH`, como antes, con `details.server_time`, `server_time_text`, `local_time`, `local_time_text`,
+  `difference_minutes` y `timezone`. La pantalla pide corregir el reloj a esa hora.
+- **Coincide**: **200** con `matches: true`, `replaced: false` (siempre desde la L2; se conserva por compatibilidad),
+  `unlock_required` (nuevo), `server_time`, `server_time_text`, `previous_last_activity_time` (la última hora confiable,
+  que no cambió) y `clock` (`LicenseClock`). Con `unlock_required: true` el reloj está bien, pero sigue bloqueado: la
+  última actividad quedó con una fecha adelantada y hace falta un archivo de desbloqueo de soporte. Con `false`, ya no
+  hay nada que hacer.
+- Un `server_time` anterior a la emisión de la licencia vigente (menos 10 minutos) no se usa ni para avisar: **502**
+  `LICENSE_RESPONSE_INVALID`. Los errores del servidor de licencias llegan con los códigos de las demás rutas
+  `license/*`.
+- Cada comprobación queda en la auditoría como `license.clock_internet_check` (`success` solo si coincide, con
+  `matches`, `blocked` y `unlock_required`). `license.clock_corrected` ya no se escribe: solo queda en auditorías
+  anteriores. Una instalación que ya bajó su hora con la L1 la conserva tal cual.
 
 ## Códigos de error más frecuentes
 

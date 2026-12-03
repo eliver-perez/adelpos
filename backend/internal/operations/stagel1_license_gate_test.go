@@ -473,7 +473,7 @@ func TestStageL1LicenseGate(t *testing.T) {
 		}
 	})
 
-	t.Run("Comprobar la hora con internet (§6.3)", func(t *testing.T) {
+	t.Run("Comprobar la hora con internet (§6.3; etapa L2: solo avisa)", func(t *testing.T) {
 		// Sin el cliente del servidor de licencias, 503 claro.
 		if reply := fixture.send("POST", "license/time-check", map[string]any{}); reply.status != 503 || reply.code != "LICENSE_SERVER_UNAVAILABLE" {
 			t.Fatalf("sin cliente: %d %s", reply.status, reply.body)
@@ -515,32 +515,48 @@ func TestStageL1LicenseGate(t *testing.T) {
 		}
 		fixture.clock.Set(real)
 
-		// Coincide: la última hora confiable baja al server_time, se audita con los dos valores y las operaciones con
-		// fecha futura se listan sin modificarlas.
+		// Coincide (etapa L2, Fase C; D-9): el reloj es correcto y la última actividad quedó en el futuro. Solo avisa que
+		// hace falta un archivo de desbloqueo: la última hora confiable no baja, sigue bloqueado y la operación con fecha
+		// futura no se modifica.
 		server.instant = real.Add(2 * time.Minute)
-		corrected := fixture.allowed(t, "POST", "license/time-check", map[string]any{}, 200)
+		checked := fixture.allowed(t, "POST", "license/time-check", map[string]any{}, 200)
 		var result struct {
-			Matches  bool                        `json:"matches"`
-			Replaced bool                        `json:"replaced"`
-			Clock    administration.ClockDetails `json:"clock"`
+			Matches        bool                        `json:"matches"`
+			Replaced       bool                        `json:"replaced"`
+			UnlockRequired bool                        `json:"unlock_required"`
+			Clock          administration.ClockDetails `json:"clock"`
 		}
-		_ = json.Unmarshal(corrected.body, &result)
-		if !result.Matches || !result.Replaced || result.Clock.Blocked || !fixture.manager.TrustedTime().Equal(server.instant.UTC()) {
-			t.Fatalf("coincide: %s", corrected.body)
+		_ = json.Unmarshal(checked.body, &result)
+		if !result.Matches || result.Replaced || !result.UnlockRequired || !result.Clock.Blocked ||
+			!fixture.manager.TrustedTime().Equal(future) {
+			t.Fatalf("coincide pero sigue bloqueado: %s", checked.body)
 		}
 		var audited []byte
-		if err := fixture.pool.QueryRow(fixture.ctx, `SELECT after_state::text FROM app.audit_events WHERE action='license.clock_corrected'
-            ORDER BY occurred_at DESC LIMIT 1`).Scan(&audited); err != nil {
+		if err := fixture.pool.QueryRow(fixture.ctx, `SELECT after_state::text FROM app.audit_events
+            WHERE action='license.clock_internet_check' AND success ORDER BY occurred_at DESC LIMIT 1`).Scan(&audited); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(audited), orderID) || !strings.Contains(string(audited), `"previous_last_activity_time"`) ||
-			!strings.Contains(string(audited), `"server_time"`) {
-			t.Fatalf("auditoría de la corrección: %s", audited)
+		if !strings.Contains(string(audited), `"unlock_required": true`) || !strings.Contains(string(audited), `"server_time"`) {
+			t.Fatalf("auditoría de la comprobación: %s", audited)
+		}
+		if fixture.count(t, "SELECT count(*)::int FROM app.audit_events WHERE action='license.clock_corrected'") != 0 {
+			t.Fatal("«Comprobar la hora» ya no corrige nada")
 		}
 		if fixture.count(t, "SELECT count(*)::int FROM app.restaurant_orders WHERE id=$1 AND created_at=$2", orderID, futureInstant) != 1 {
 			t.Fatal("la operación con fecha futura no se modifica")
 		}
-		fixture.allowed(t, "POST", "catalog/categories", map[string]any{"name": "Corregida", "active": true}, 200)
+		fixture.rejected(t, "POST", "catalog/categories", map[string]any{"name": "Sigue bloqueada", "active": true}, "SYSTEM_CLOCK_INVALID")
+
+		// Sin el archivo de desbloqueo, el bloqueo solo se va cuando el reloj alcanza la última actividad: aquí, moviendo
+		// el reloj simulado. Entonces coincide y ya no hace falta nada.
+		fixture.clock.Set(future.Add(time.Minute))
+		server.instant = fixture.clock.Now()
+		reached := fixture.allowed(t, "POST", "license/time-check", map[string]any{}, 200)
+		_ = json.Unmarshal(reached.body, &result)
+		if !result.Matches || result.UnlockRequired || result.Clock.Blocked {
+			t.Fatalf("coincide y no está bloqueado: %s", reached.body)
+		}
+		fixture.allowed(t, "POST", "catalog/categories", map[string]any{"name": "Sin bloqueo", "active": true}, 200)
 		fixture.service.LicenseServerClock = nil
 	})
 

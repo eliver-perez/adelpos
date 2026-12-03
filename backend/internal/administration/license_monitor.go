@@ -15,9 +15,9 @@ import (
 //
 // Revisa al arrancar, cada licenseMonitorInterval y cuando la puerta ve un bloqueo, en el servidor Go principal:
 //
-//   - **La hora**: cada bloqueo («Hora del equipo incorrecta») y cada desbloqueo (el reloj se corrigió, o la última hora
-//     confiable se reemplazó con la §6.3 o la §6.4) queda en la auditoría con las dos fechas: license.clock_blocked y
-//     license.clock_unblocked.
+//   - **La hora**: cada bloqueo («Hora no confiable», §6 del contrato) y cada desbloqueo (el reloj se corrigió, o la
+//     última hora confiable se reemplazó con el desbloqueo) queda en la auditoría con las dos fechas: license.clock_blocked
+//     y license.clock_unblocked.
 //   - **El estado de la licencia**: un cambio de estado (por ejemplo, de Vigente a Tolerancia porque pasó el
 //     vencimiento) queda como license.state_changed.
 //   - **Las terminales**: cualquier cambio de lo que ven (estado, días de tolerancia, vencimiento o bloqueo por hora)

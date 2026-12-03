@@ -36,8 +36,8 @@ type DatabaseProbe interface {
 	TrustedTimeCopy(ctx context.Context) (TrustedCopy, bool, error)
 	// RaiseTrustedTimeCopy sube esa copia (nunca la baja).
 	RaiseTrustedTimeCopy(ctx context.Context, value TrustedCopy) error
-	// ReplaceTrustedTimeCopy la reemplaza, también hacia atrás. Solo la usan la §6.3 y la §6.4 (ReplaceTrustedTime y
-	// AcceptSupportUnlock).
+	// ReplaceTrustedTimeCopy la reemplaza, también hacia atrás. Solo la usa el desbloqueo (ReplaceTrustedTime y
+	// AcceptSupportUnlock); desde la etapa L2, «Comprobar la hora con internet» ya no (D-9).
 	ReplaceTrustedTimeCopy(ctx context.Context, value TrustedCopy) error
 }
 
@@ -53,11 +53,17 @@ type TrustedCopy struct {
 	Source string
 }
 
+// legacyInternetCheckSource es la fuente que dejaba «Comprobar la hora con internet» cuando todavía bajaba la última
+// hora confiable (etapa L1, L1-D5 y L1-D57). Desde la etapa L2 (Fase C, D-9) ya no se escribe, pero una instalación que
+// bajó su hora así la conserva tal cual (especificación §3): se sigue leyendo de estado.json y la copia de la base la
+// mantiene, porque la restricción de la 0028 la permite.
+const legacyInternetCheckSource = "internet_check"
+
 // knownTrustedSources son las fuentes que acepta la copia de la base (su restricción en la 0028).
 var knownTrustedSources = map[string]bool{
 	string(TimeFromServer): true, string(TimeFromLicense): true, string(TimeFromClock): true,
 	string(TimeFromOperation): true, string(TimeFromAudit): true,
-	string(ReplaceByInternetCheck): true, string(ReplaceBySupportUnlock): true,
+	legacyInternetCheckSource: true, string(ReplaceBySupportUnlock): true,
 }
 
 // copySource es la fuente que se guarda en la copia de la base. Una fuente desconocida en estado.json (editada a mano
@@ -133,7 +139,8 @@ const tickInterval = time.Minute
 //   - Status(): el estado vigente, con los cupos.
 //   - TrustedTime(): la última hora confiable.
 //   - ObserveTime(t, fuente): sube la última hora confiable; nunca la baja.
-//   - ReplaceTrustedTime(t, motivo): la reemplaza, también hacia atrás. Solo §6.3 y §6.4.
+//   - ReplaceTrustedTime(t, motivo): la reemplaza, también hacia atrás. Solo el desbloqueo (desde la etapa L2, la
+//     §6.3 ya no: D-9).
 //   - Accept(jws): verifica y guarda una licencia (respuesta en línea o archivo .lic).
 //   - LocalClock(): el reloj local inyectado, para que la puerta y los cupos usen el mismo.
 type Manager struct {
@@ -145,7 +152,7 @@ type Manager struct {
 	logger    *slog.Logger
 
 	// timeMutex ordena las lecturas y escrituras de la copia de la base de la última hora confiable (revisión R2, hallazgos
-	// R2-3 y R2-4): una subida o una lectura que empezó antes de una baja (§6.3 o §6.4) nunca llega después de ella. Se
+	// R2-3 y R2-4): una subida o una lectura que empezó antes de una baja (el desbloqueo) nunca llega después de ella. Se
 	// toma siempre antes que mutex. La subida de cada minuto escribe en la base sin mutex, para que Status nunca espere a
 	// la base.
 	timeMutex sync.Mutex
@@ -347,13 +354,13 @@ func (manager *Manager) recordInstallation() bool {
 //
 // La última hora confiable vive en estado.json (L1-D9) y tiene una segunda copia en app.license_trusted_time (0028,
 // sección «Fase A (revisión R1)»). La que vale es el **máximo** de las dos: editar estado.json no la baja, porque manda
-// la de la base, y restaurar un respaldo viejo de la base tampoco, porque manda la de identity/. Solo la §6.3 y la §6.4
-// bajan las dos (replaceTrustedTimeLocked).
+// la de la base, y restaurar un respaldo viejo de la base tampoco, porque manda la de identity/. Solo el desbloqueo
+// baja las dos (replaceTrustedTimeLocked); desde la etapa L2, «Comprobar la hora con internet» ya no (D-9).
 //
 //   - Al arrancar (Load) se lee la copia de la base y se sube la de estado.json hasta ella.
 //   - La última actividad de la auditoría (max(audit_events.occurred_at)) sigue siendo la semilla de L1-D15: se usa solo
 //     si falta alguna de las dos copias (la primera vez que arranca la 0.15.0, un estado.json dañado o una base de
-//     antes de la 0028). Con las dos copias no se vuelve a leer: si no, la corrección de la §6.3 no podría bajarla.
+//     antes de la 0028). Con las dos copias no se vuelve a leer: si no, el desbloqueo no podría bajarla.
 //   - Si la base no responde al arrancar, la lectura queda pendiente y el trabajador la reintenta cada minuto antes de
 //     observar el reloj (R2-4). Mientras tanto, el reloj local y las operaciones no se vuelven la primera hora
 //     confiable (ObserveTime): la actividad ya registrada podría estar por delante.
@@ -427,7 +434,7 @@ func (manager *Manager) databaseTimePendingLocked() bool {
 }
 
 // retryDatabaseTime reintenta la lectura pendiente (R2-4). La consulta corre sin el mutex; timeMutex impide que una baja
-// de la §6.3 o la §6.4 quede en medio y se pierda al subir con lo leído antes.
+// del desbloqueo quede en medio y se pierda al subir con lo leído antes.
 func (manager *Manager) retryDatabaseTime(ctx context.Context) {
 	manager.timeMutex.Lock()
 	defer manager.timeMutex.Unlock()
@@ -496,7 +503,7 @@ func (manager *Manager) raiseTrustedCopyLocked(ctx context.Context, target Trust
 // las dos copias: primero la de la base y después estado.json. Si falla la de la base, no cambia nada. Si falla
 // estado.json después, la base ya bajó, pero vale el máximo de las dos, así que tampoco cambió nada: la copia de la
 // base se vuelve a subir en el momento o, si no se puede, en el siguiente minuto (Flush). Se llama con timeMutex y
-// mutex tomados; solo la usan la §6.3 y la §6.4.
+// mutex tomados; solo la usa el desbloqueo.
 func (manager *Manager) replaceTrustedTimeLocked(next storedState) error {
 	replaced := *next.TrustedTime
 	if manager.options.Database != nil {
@@ -812,10 +819,11 @@ func (manager *Manager) ObserveTime(instant time.Time, source TimeSource) {
 
 // ReplaceTrustedTime reemplaza la última hora confiable, también hacia atrás, y la guarda de inmediato en las dos
 // copias, la de la base y estado.json (revisión R2, hallazgo R2-3). Devuelve el valor anterior para la auditoría. Solo
-// la usan la §6.3 (ReplaceByInternetCheck) y la §6.4 (ReplaceBySupportUnlock); es lo único que la baja. Si no se puede
-// guardar, no cambia nada (ErrStateNotSaved). La ruta audita la baja antes de llamarla (R2-1).
+// la usa el desbloqueo (ReplaceBySupportUnlock); es lo único que la baja. Desde la etapa L2, «Comprobar la hora con
+// internet» ya no la baja (D-9) y su antiguo motivo, internet_check, se rechaza. Si no se puede guardar, no cambia
+// nada (ErrStateNotSaved). La ruta audita la baja antes de llamarla (R2-1).
 func (manager *Manager) ReplaceTrustedTime(instant time.Time, reason ReplaceReason) (time.Time, error) {
-	if reason != ReplaceByInternetCheck && reason != ReplaceBySupportUnlock {
+	if reason != ReplaceBySupportUnlock {
 		return time.Time{}, errors.New("motivo desconocido para reemplazar la última hora confiable")
 	}
 	if instant.IsZero() {

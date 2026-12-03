@@ -31,29 +31,28 @@ import (
 // hora no cambió. Lo único que puede quedar es una auditoría de una baja que no llegó a aplicarse si el servidor se
 // apaga justo en medio; nunca una baja sin su auditoría.
 
-// LicenseServerClock entrega la hora del servidor de licencias para la §6.3 (L1-D5): con activación, el `server_time`
-// de la consulta de actualización (refresh, contractual); sin ella, el `expires_at` del desafío menos 300 s. Lo
-// implementa el cliente de la Fase B. Un error que ya es un *Fault se publica tal cual; cualquier otro se informa como
-// LICENSE_SERVER_UNAVAILABLE.
+// LicenseServerClock entrega la hora del servidor de licencias para la §6.3 (etapa L2, Fase C; D-9): el `server_time` de
+// un desafío que no se usa (`refresh` con activación, `activate` sin ella) o, de un servidor de licencias 1.0 sin él, su
+// `expires_at` menos 300 s. Es solo orientativa (contrato 1.1, §8.1): sirve para avisar, nunca para cambiar la última
+// hora confiable. Lo implementa el cliente en línea (licensing.Client.ServerTime). Un error que ya es un *Fault se
+// publica tal cual; cualquier otro se informa como LICENSE_SERVER_UNAVAILABLE.
 type LicenseServerClock interface {
 	ServerTime(ctx context.Context) (time.Time, error)
 }
 
-// timeCheckTimeout limita la consulta al servidor de licencias: el cliente de la Fase B hace el desafío y la consulta,
-// con sus reintentos, dentro del plazo de las rutas de la licencia (licenseTimeout).
+// timeCheckTimeout limita la consulta al servidor de licencias: el cliente pide el desafío, con sus reintentos, dentro
+// del plazo de las rutas de la licencia (licenseTimeout).
 const timeCheckTimeout = 60 * time.Second
 
 // clockAuditTimeout limita cada transacción corta de la auditoría de estas rutas.
 const clockAuditTimeout = 10 * time.Second
 
-// futureOperationsLimit es cuántos identificadores de cada tipo se listan en la auditoría de la §6.3.
-const futureOperationsLimit = 20
-
-// Acciones de la auditoría de estas rutas. (Las del desbloqueo de soporte retirado, license.support_*, se quedan en el
-// historial y en sus nombres del escritorio, auditActions.ts, pero ya no se escriben.)
+// Acciones de la auditoría de estas rutas. Hasta la etapa L1, la §6.3 también escribía license.clock_corrected cuando
+// bajaba la hora; desde la L2 ya no la baja (D-9) y esa acción solo queda en las auditorías anteriores. Las del
+// desbloqueo de soporte retirado (license.support_*) también se quedan en el historial y en sus nombres del escritorio
+// (auditActions.ts), pero ya no se escriben.
 const (
-	timeCheckAction     = "license.clock_internet_check"
-	timeCorrectedAction = "license.clock_corrected"
+	timeCheckAction = "license.clock_internet_check"
 )
 
 // licenseClockRoute indica si la ruta es de este archivo.
@@ -178,16 +177,20 @@ func (service *Service) checkTimeWithInternet(ctx context.Context, tx pgx.Tx, re
 	return &timeCheck{principal: principal}, nil
 }
 
-// completeTimeCheck compara la hora del servidor de licencias con el reloj de la computadora principal:
+// completeTimeCheck compara la hora del servidor de licencias con el reloj de la computadora principal y solo avisa
+// (etapa L2, Fase C; D-9 y L2-D1): nunca cambia la última hora confiable, ni hacia atrás ni hacia adelante. Esa hora no
+// va firmada (contrato 1.1, §8.1) y la §5.6 solo permite bajar la última hora confiable con el desbloqueo.
 //
-//   - Si coinciden dentro del margen, el reloj está bien. Si la última hora confiable estaba en el futuro, se reemplaza
-//     por el server_time (el único caso, con el desbloqueo de soporte, en que baja) y se audita con los dos valores. Las
-//     operaciones registradas con fecha futura no se modifican: se listan en esa auditoría para que el propietario
-//     decida.
-//   - Si no coinciden, se rechaza con LICENSE_TIME_MISMATCH y la hora del servidor, para corregir el reloj a esa hora.
+//   - Si no coinciden (± ClockMargin), se rechaza con LICENSE_TIME_MISMATCH y la hora del servidor, para corregir el
+//     reloj a esa hora.
+//   - Si coinciden, el reloj está bien. Si aun así sigue «Hora no confiable», la última hora confiable quedó en el
+//     futuro (por ejemplo, la computadora tuvo la fecha adelantada y registró algo): la respuesta lo dice con
+//     unlock_required, porque solo un archivo de desbloqueo la corrige. Si no, ya no hay nada que hacer.
 //
-// La auditoría va en una transacción corta aparte, después de la consulta. Cuando la hora baja, esa auditoría se
-// confirma antes de bajarla (R2-1, ver arriba).
+// La respuesta conserva los campos de la L1 por compatibilidad (replaced siempre es false). Cada comprobación queda en
+// la auditoría (license.clock_internet_check, con success solo si coincide), en una transacción corta aparte, después
+// de la consulta: la red nunca retiene una conexión de la base. Una instalación que ya bajó su hora con la L1 conserva
+// lo que tiene: aquí no se escribe nada de la hora.
 func (service *Service) completeTimeCheck(ctx context.Context, check *timeCheck) (any, error) {
 	serverContext, cancel := context.WithTimeout(ctx, timeCheckTimeout)
 	serverTime, err := service.LicenseServerClock.ServerTime(serverContext)
@@ -203,16 +206,14 @@ func (service *Service) completeTimeCheck(ctx context.Context, check *timeCheck)
 	serverTime = serverTime.UTC()
 	manager := service.License
 	// El server_time no va firmado (solo lo protege el TLS). Como piso, nunca puede ser anterior a la emisión de la
-	// licencia vigente, que sí está firmada por el mismo servidor: una respuesta así no se usa para bajar la hora.
+	// licencia vigente, que sí está firmada por el mismo servidor: una hora así no se usa ni para avisar.
 	if status := manager.Status(); status.HasLicense() && serverTime.Before(status.IssuedAt.Add(-licensing.ClockMargin)) {
 		return nil, &Fault{Status: 502, Code: "LICENSE_RESPONSE_INVALID",
 			Message: "La hora que respondió el servidor de licencias no es válida. Inténtalo más tarde o comunícate con soporte."}
 	}
-	// Antes de preparar una posible baja se guarda la última hora confiable que está en memoria, en sus dos copias: el
-	// valor anterior que registra la auditoría es el que queda guardado si la baja no se aplica (R2-1). Si no se puede
-	// guardar, el trabajador lo reintenta cada minuto, y la baja tampoco se podría guardar.
-	_ = manager.Flush()
-	before := manager.Clock()
+	clock := manager.Clock()
+	matches := licensing.ServerTimeMatches(clock.LocalTime, serverTime)
+	unlockRequired := matches && clock.Blocked
 	auditContext, cancelAudit := context.WithTimeout(context.WithoutCancel(ctx), clockAuditTimeout)
 	defer cancelAudit()
 	tx, err := service.Pool.Begin(auditContext)
@@ -225,77 +226,50 @@ func (service *Service) completeTimeCheck(ctx context.Context, check *timeCheck)
 		return nil, err
 	}
 	details := map[string]any{
-		"local_time":         before.LocalTime,
+		"local_time":         clock.LocalTime,
 		"server_time":        serverTime,
-		"last_activity_time": nullableTime(before.LastActivity),
+		"last_activity_time": nullableTime(clock.LastActivity),
 		"margin_minutes":     int(licensing.ClockMargin / time.Minute),
+		"matches":            matches,
+		"blocked":            clock.Blocked,
+		"unlock_required":    unlockRequired,
 	}
-	if !licensing.ServerTimeMatches(before.LocalTime, serverTime) {
-		details["matches"] = false
-		if err := audit(auditContext, tx, check.principal, timeCheckAction, "license", nil, nil, details, false); err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(auditContext); err != nil {
-			return nil, err
-		}
-		difference := before.LocalTime.Sub(serverTime)
+	if err := audit(auditContext, tx, check.principal, timeCheckAction, "license", nil, nil, details, matches); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(auditContext); err != nil {
+		return nil, err
+	}
+	if !matches {
+		difference := clock.LocalTime.Sub(serverTime)
 		return nil, &Fault{Status: 409, Code: "LICENSE_TIME_MISMATCH",
 			Message: "La fecha y hora de esta computadora no coinciden con la de internet. Corrígela a " +
 				licensing.ScreenTime(serverTime, location) + " y vuelve a comprobar.",
 			Details: map[string]any{
 				"server_time":        serverTime,
-				"local_time":         before.LocalTime,
+				"local_time":         clock.LocalTime,
 				"server_time_text":   licensing.ScreenTime(serverTime, location),
-				"local_time_text":    licensing.ScreenTime(before.LocalTime, location),
+				"local_time_text":    licensing.ScreenTime(clock.LocalTime, location),
 				"difference_minutes": int(difference / time.Minute),
 				"timezone":           timezone,
 			}}
 	}
-	details["matches"] = true
-	replaced := !before.LastActivity.IsZero() && before.LastActivity.After(serverTime)
-	if replaced {
-		// La baja (R2-1): primero las operaciones con fecha futura y la auditoría con los dos valores, confirmadas; después
-		// la hora, en sus dos copias. Si la auditoría no se confirma, no se baja nada.
-		future, err := futureOperations(auditContext, tx, serverTime.Add(licensing.ClockMargin))
-		if err != nil {
-			return nil, err
-		}
-		previous := map[string]any{"last_activity_time": before.LastActivity}
-		details["previous_last_activity_time"] = before.LastActivity
-		details["future_operations"] = future
-		if err := audit(auditContext, tx, check.principal, timeCorrectedAction, "license", nil, previous, details, true); err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(auditContext); err != nil {
-			return nil, err
-		}
-		if _, err := manager.ReplaceTrustedTime(serverTime, licensing.ReplaceByInternetCheck); err != nil {
-			service.auditNotApplied(ctx, check.principal, timeCorrectedAction, previous, details, "not_saved")
-			return nil, stateNotSaved()
-		}
-	} else {
-		if err := audit(auditContext, tx, check.principal, timeCheckAction, "license", nil, nil, details, true); err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(auditContext); err != nil {
-			return nil, err
-		}
-	}
-	// Las terminales se enteran en el momento (el vigilante también lo vería en su siguiente revisión).
+	// Si el reloj se acaba de corregir, las terminales se enteran en el momento (el vigilante también lo vería en su
+	// siguiente revisión).
 	service.notifyLicense(ctx)
 	return map[string]any{
 		"matches":                     true,
-		"replaced":                    replaced,
+		"replaced":                    false,
+		"unlock_required":             unlockRequired,
 		"server_time":                 serverTime,
 		"server_time_text":            licensing.ScreenTime(serverTime, location),
-		"previous_last_activity_time": nullableTime(before.LastActivity),
-		"clock":                       clockDetails(manager.Clock(), manager.Status(), location, timezone),
+		"previous_last_activity_time": nullableTime(clock.LastActivity),
+		"clock":                       clockDetails(clock, manager.Status(), location, timezone),
 	}, nil
 }
 
-// licenseClientClock adapta el cliente del servidor de licencias de la Fase B (licensing.Client.ServerTime: refresh
-// con activación; sin ella, el desafío, L1-D5) a LicenseServerClock, con los códigos de error de la Fase B
-// (licenseFault).
+// licenseClientClock adapta el cliente del servidor de licencias (licensing.Client.ServerTime: solo un desafío, D-9) a
+// LicenseServerClock, con los códigos de error de las rutas de la licencia (licenseFault).
 type licenseClientClock struct {
 	client *licensing.Client
 }
@@ -337,47 +311,4 @@ func nullableTime(instant time.Time) *time.Time {
 		return nil
 	}
 	return &instant
-}
-
-// futureOperation es un tipo de registro con fecha posterior a la hora corregida.
-type futureOperation struct {
-	Kind  string     `json:"kind"`
-	Count int        `json:"count"`
-	First *time.Time `json:"first"`
-	Last  *time.Time `json:"last"`
-	IDs   []string   `json:"ids"`
-}
-
-// futureOperationsQuery lista, sin modificarlos, los registros de operación con fecha posterior a $1 (la hora
-// corregida más el margen): cuentas, pedidos, cobros, turnos (abiertos o cerrados) y movimientos de inventario, con
-// hasta $2 identificadores de cada tipo.
-const futureOperationsQuery = `WITH future AS (
-        SELECT 'accounts' AS kind, id, created_at AS recorded_at FROM app.restaurant_accounts WHERE created_at > $1
-        UNION ALL SELECT 'orders', id, created_at FROM app.restaurant_orders WHERE created_at > $1
-        UNION ALL SELECT 'payments', id, created_at FROM app.payments WHERE created_at > $1
-        UNION ALL SELECT 'cash_shifts', id, greatest(opened_at, coalesce(closed_at, opened_at)) FROM app.cash_shifts
-            WHERE opened_at > $1 OR closed_at > $1
-        UNION ALL SELECT 'inventory_movements', id, recorded_at FROM app.inventory_movements WHERE recorded_at > $1
-    )
-    SELECT kind, count(*)::int, min(recorded_at), max(recorded_at),
-        (array_agg(id::text ORDER BY recorded_at, id))[1:$2::int]
-    FROM future GROUP BY kind ORDER BY kind`
-
-func futureOperations(ctx context.Context, tx pgx.Tx, after time.Time) ([]futureOperation, error) {
-	rows, err := tx.Query(ctx, futureOperationsQuery, after, futureOperationsLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	listed := []futureOperation{}
-	for rows.Next() {
-		var item futureOperation
-		var first, last time.Time
-		if err := rows.Scan(&item.Kind, &item.Count, &first, &last, &item.IDs); err != nil {
-			return nil, err
-		}
-		item.First, item.Last = &first, &last
-		listed = append(listed, item)
-	}
-	return listed, rows.Err()
 }

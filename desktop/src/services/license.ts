@@ -28,8 +28,9 @@ export type LicenseSeat = 'cash_registers' | 'order_takers' | 'kitchen_displays'
 
 export const licenseSeats: LicenseSeat[] = ['cash_registers', 'order_takers', 'kitchen_displays'];
 
-// Hora de la computadora principal (LicenseClock de Go, Fase C): con blocked, «Hora del equipo incorrecta». Las dos
-// fechas ya vienen completas, en la zona horaria del restaurante (local_time_text y last_activity_time_text).
+// Hora de la computadora principal (LicenseClock de Go, Fase C): con blocked, «Hora no confiable» (§6 del contrato; en la
+// L1, «Hora del equipo incorrecta»). Las dos fechas ya vienen completas, en la zona horaria del restaurante
+// (local_time_text y last_activity_time_text).
 export interface LicenseClock {
   blocked: boolean;
   local_time: string;
@@ -625,6 +626,20 @@ export function clockWhatHappened(clock: LicenseClock) {
     lastActivity: clock.last_activity_time_text,
   };
 }
+
+// Etapa L2, Fase C (D-9): «Comprobar la hora con internet» solo compara y avisa; nunca cambia la última actividad. Si no
+// coincide, Go responde LICENSE_TIME_MISMATCH con la hora de internet (licenseErrorText). Si coincide pero el sistema
+// sigue detenido, la última actividad quedó con una fecha adelantada y solo la quita un archivo de desbloqueo
+// (unlock_required). Un servidor sin unlock_required no cambia nada en esta pantalla: se decide por clock.blocked.
+export function clockCheckNeedsUnlock(result: { unlock_required?: boolean; clock: LicenseClock }) {
+  return result.unlock_required ?? result.clock.blocked;
+}
+
+export const clockCheckUnlockText =
+  'La hora de esta computadora es correcta: coincide con la de internet. El sistema sigue detenido porque la última actividad quedó registrada con una fecha adelantada. Para quitar el bloqueo hace falta un archivo de desbloqueo de soporte: comunícate con soporte.';
+
+export const clockCheckMatchesText =
+  'La hora de esta computadora coincide con la de internet. El sistema ya funciona con normalidad.';
 
 export const clockWhyText =
   'Para proteger tus cortes y reportes: si se registran ventas o cobros con una fecha atrasada, quedarían fuera de orden y los cortes no cuadrarían.';

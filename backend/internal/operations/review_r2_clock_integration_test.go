@@ -4,6 +4,7 @@ package operations_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,12 +65,19 @@ func TestReviewR2DefectClockLoweringIsNotAtomicWithItsAudit(t *testing.T) {
 		return fixture.send("POST", route, body)
 	}
 
-	t.Run("§6.3: la hora confiable baja aunque la petición falle y no queda la auditoría", func(t *testing.T) {
+	// Etapa L2, Fase C (D-9): «Comprobar la hora con internet» ya no baja la hora confiable, así que R2-1 ya no le aplica.
+	// Lo que queda de la prueba: aunque la auditoría no se pueda escribir, la hora no cambia, ni al fallar ni al
+	// reintentar, y la subprueba siguiente parte con el reloj después de la última actividad.
+	t.Run("§6.3: con la auditoría bloqueada la petición falla y la hora confiable no cambia", func(t *testing.T) {
 		// La fecha saltó dos días al futuro, se registró actividad con esa fecha y después se corrigió el reloj.
 		real := fixture.clock.Now()
 		fixture.clock.Set(real.Add(48 * time.Hour))
 		fixture.allowed(t, "POST", "catalog/categories", map[string]any{"name": "R2 futuro", "active": true}, 200)
 		future := fixture.manager.TrustedTime()
+		// Las operaciones con fecha se guardan cada minuto: aquí, en el momento, para comparar también estado.json.
+		if err := fixture.manager.Flush(); err != nil {
+			t.Fatal(err)
+		}
 		fixture.clock.Set(real)
 		if !fixture.manager.Clock().Blocked {
 			t.Fatal("preparación: el reloj corregido debía quedar bloqueado")
@@ -82,23 +90,16 @@ func TestReviewR2DefectClockLoweringIsNotAtomicWithItsAudit(t *testing.T) {
 		if failed.status == 200 {
 			t.Fatalf("preparación: con la auditoría bloqueada la petición debía fallar: %s", failed.body)
 		}
-		audited := fixture.count(t, "SELECT count(*)::int FROM app.audit_events WHERE action='license.clock_corrected'")
-		onDisk := fixture.licenses.Start().TrustedTime()
-		t.Logf("petición: %d %s; hora confiable antes %s, en memoria %s, en estado.json %s; license.clock_corrected: %d",
-			failed.status, failed.code, future.Format(time.RFC3339), fixture.manager.TrustedTime().Format(time.RFC3339), onDisk.Format(time.RFC3339), audited)
-		if audited == 0 && (!fixture.manager.TrustedTime().Equal(future) || !onDisk.Equal(future)) {
-			t.Errorf("R2-1: la petición falló, la última hora confiable bajó de %s a %s (también en estado.json) y no "+
-				"quedó license.clock_corrected con los dos valores ni las operaciones con fecha futura",
-				future.Format(time.RFC3339), onDisk.Format(time.RFC3339))
+		if !fixture.manager.TrustedTime().Equal(future) || !fixture.licenses.Start().TrustedTime().Equal(future) {
+			t.Fatalf("la petición falló y la hora confiable no cambió: en memoria %s, en estado.json %s",
+				fixture.manager.TrustedTime().Format(time.RFC3339), fixture.licenses.Start().TrustedTime().Format(time.RFC3339))
 		}
-		// Corrección de R2-1: la persona vuelve a intentar sin el lock y la baja se aplica, con su auditoría (las dos
-		// juntas). Así la subprueba siguiente parte de la hora corregida, como antes de la corrección.
 		retry := fixture.send("POST", "license/time-check", map[string]any{})
-		corrected := fixture.count(t, "SELECT count(*)::int FROM app.audit_events WHERE action='license.clock_corrected' AND success")
-		if retry.status != 200 || corrected != 1 || !fixture.manager.TrustedTime().Equal(server.instant.UTC()) ||
-			!fixture.licenses.Start().TrustedTime().Equal(server.instant.UTC()) {
-			t.Fatalf("al reintentar, la baja se aplica con su auditoría: %d %s; license.clock_corrected: %d", retry.status,
-				retry.body, corrected)
+		if retry.status != 200 || !strings.Contains(string(retry.body), `"unlock_required":true`) ||
+			!fixture.manager.TrustedTime().Equal(future) || !fixture.licenses.Start().TrustedTime().Equal(future) {
+			t.Fatalf("al reintentar, solo avisa: %d %s", retry.status, retry.body)
 		}
+		// Sin el archivo de desbloqueo, la subprueba siguiente parte con el reloj después de la última actividad.
+		fixture.clock.Set(future.Add(time.Minute))
 	})
 }

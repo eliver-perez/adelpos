@@ -47,9 +47,12 @@ export function regenerateIdentity() {
 
 // --- La fecha y hora (Fase C) ----------------------------------------------------------------------------------------
 
+// «Comprobar la hora con internet» (etapa L2, Fase C: solo compara y avisa). replaced siempre es false desde la L2;
+// unlock_required dice que la hora coincide pero sigue detenido y hace falta un archivo de desbloqueo.
 export interface TimeCheck {
   matches: boolean;
   replaced: boolean;
+  unlock_required?: boolean;
   server_time_text: string;
   clock: LicenseClock;
 }

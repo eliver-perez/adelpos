@@ -135,14 +135,13 @@ const (
 	TimeFromAudit TimeSource = "audit"
 )
 
-// ReplaceReason es el motivo por el que la última hora confiable se reemplaza (y puede bajar). Solo hay
-// dos (L1-D15): la corrección con internet (§6.3) y el desbloqueo de soporte (§6.4).
+// ReplaceReason es el motivo por el que la última hora confiable se reemplaza (y puede bajar). Desde la etapa L2
+// (Fase C) solo hay uno: el desbloqueo (§5.6 del contrato: es la única excepción a «el valor más reciente»).
+// «Comprobar la hora con internet» ya no la baja (D-9); la fuente que dejaba hasta la L1 se sigue leyendo
+// (legacyInternetCheckSource, manager.go).
 type ReplaceReason string
 
 const (
-	// ReplaceByInternetCheck es «Comprobar la hora con internet» (§6.3): el reloj coincide con el
-	// `server_time` y la última hora confiable estaba en el futuro.
-	ReplaceByInternetCheck ReplaceReason = "internet_check"
 	// ReplaceBySupportUnlock es la respuesta firmada del desbloqueo de soporte (§6.4).
 	ReplaceBySupportUnlock ReplaceReason = "support_unlock"
 )
