@@ -68,6 +68,17 @@ contrato v1.1.1, manda el contrato: anótalo en el avance y sigue con el contrat
   `license-unlock-v1` y `license-cloud-v1`; sin consulta extra antes del `until`; el código comercial con el `pattern`
   de `openapi.yaml`; el `.unlock` se rechaza en una instalación copiada o sin huella).
 
+- **L2-D7 · Se aceptan las decisiones propuestas de la Fase A**: una condición mal formada queda en cero (no cambia
+  ninguna evaluación y la Fase E no muestra datos de una condición que no vale); `Unlock` lleva `Kid` y `SHA256` y
+  `openJWS` devuelve el `kid`, para la auditoría; `licensingtest` firma 1.1 por omisión (la 1.0 sigue cubierta por los
+  vectores y por `SchemaVersion: "1.0"`); la prueba R1 «schema 1.7» de la L1 lleva ahora `feature_terms`, que el
+  contrato exige desde la 1.1.
+- **L2-D8 · Cómo se agrupan los rechazos del `.unlock` en los mensajes** (D-7 de la Fase 0, sugerencia de la Fase A):
+  un archivo editado a mano casi siempre falla la firma, así que «el archivo fue alterado» cubre `invalid_signature` y
+  los rechazos de contenido o formato; «firmado con una llave no confiable» cubre `unknown_kid` y
+  `environment_mismatch`; «de otra computadora», «vencido» (y «antes de corregir el reloj»), «ya usado» y los de D-14
+  tienen su propio mensaje.
+
 ## Fase 0 · Verificación y diferencias con la L1
 
 Árbol `$SP/wt/l2-0` (rama `etapa-l2-0`, desde `d4a6310`), `ISO_TAG=Z`. Fase de solo lectura: **sin cambios de código ni
@@ -649,3 +660,167 @@ No se corrieron pruebas de integración, Playwright, Vitest, `cargo` ni Android 
 - `$SP/l2/estado-0.md` (punto de control) y `$SP/l2/fase0-resultado.txt` (salida de la prueba temporal).
 - Las copias temporales `$SP/l2/fase0-prueba/` y `$SP/l2/v100/` (la `v1.0.0` para comparar) ya se borraron. La caché
   de Go de la prueba quedó en `$SP/cache/go-Z`.
+
+## Fase A · Contrato v1.1.1 y verificador
+
+Árbol `$SP/wt/l2-a`, rama `etapa-l2-a` (desde `473c67b7`), `ISO_TAG=A`, puertos 8301–8306. En paralelo con la Fase D.
+Las rutas son relativas a la raíz del repositorio.
+
+### Qué se hizo
+
+1. **Copia exacta del contrato v1.1.1** (`f3fec620`).
+   - `contracts/licencias/v1/` reemplazada completa por `contracts/v1/` de la etiqueta `v1.1.1` (`git archive`): 55
+     archivos, 21 nuevos (`unlock.schema.json`, `verify/features.go`, `verify/unlock.go`, `fixtures/unlocks/valid.unlock`
+     y 18 `.lic`), ninguno quitado. `docs/licencias/CONTRATO_LICENCIAS_ADEL_POS.md` (SHA-256 `4c9ca4f6…ef0`) e
+     `INTEGRACION_ADEL_POS.md` (`137b89e6…8dfc`) de la misma etiqueta.
+   - Idénticos byte por byte: `diff -r`/`cmp` contra el `git archive`, y el blob de git de cada uno de los 57 archivos
+     (en el árbol y en el índice) contra el de la etiqueta. Sin CR ni cambios de fin de línea (`.gitattributes`).
+   - `contracts/licencias/ORIGEN.md`: repositorio, etiqueta `v1.1.1` (objeto `414d1eed…`), commit `52537a23…`
+     (02/12/2026, «Etapa 7, Fase 3: cierre de la etapa y versión 1.1.1»), copia del 02/12/2026 en la Fase A de la L2, que
+     reemplaza a la `v1.0.0`, y la tabla de bytes y SHA-256 de los 57 archivos con el mismo formato: su comando de
+     comprobación da 57 «OK».
+   - `.prettierignore`: solo el comentario (ya no dice «v1.0.0»); las exclusiones de `.prettierignore` y `.editorconfig`
+     ya cubrían las rutas, y `fmt-check` solo pasa `gofmt` por `backend/` (además, `gofmt -l` de
+     `contracts/licencias/v1/verify/` no reporta nada). `format` no tocó ningún archivo copiado.
+   - `vectors_test.go` y `licensetest/fixtures.go` exigen `fixture_version` `"1.1"` en el mismo commit.
+2. **Verificador de funciones** (`edc0ba63`), tomado de la referencia `verify/license.go` y `verify/features.go`:
+   - `backend/internal/licensing/verify.go:142` `openJWS(jws, typ)`: los pasos 1 a 4 de la §10 con el `typ` esperado
+     (licencia o desbloqueo); devuelve también el `kid`.
+   - `verify.go:286-295`: `feature_terms` se trata como `{}` en una licencia `"1.0"` (comparación exacta, como la
+     referencia) y desde `"1.1"` es obligatorio y objeto (falta, `null` o lista → `invalid_content`); adentro nunca
+     rechaza. `License.FeatureTerms`.
+   - `backend/internal/licensing/features.go`: `FeatureTerm` (bien formada solo con exactamente `source` no vacía,
+     `until` de la §3 y `grace_days` 0–30, C1 y C2 del Anexo C), `EvaluateFeature` (`features.go:105`) con los mismos
+     motivos que la referencia (`active`, `grace`, `license_revoked`, `license_expired`, `not_in_features`,
+     `without_terms`, `malformed_terms`, `expired`), `FeatureCloud`, `FeatureSourcePlan`/`FeatureSourceAddon` y
+     `FeatureTerm.GraceLimit()`.
+   - Las licencias 1.0 se siguen aceptando (los 20 casos 1.0 y `legacy_compatibility`).
+3. **Verificación pura del `.unlock`** (`33c36f7b`), `backend/internal/licensing/unlockverify.go` (el `unlock.go` de la
+   L1 sigue: lo quita la Fase B):
+   - `VerifyUnlock(jws, latest, usedIDs, localClock)` (`unlockverify.go:72`), en el orden de la referencia: `typ`
+     `adelpos-unlock+jws`, encabezado exacto, llave de confianza del entorno y firma; contenido exacto de 10 campos con
+     `schema_version` `"1.1"` (otra `1.x` → `invalid_content`, otra mayor → `incompatible_schema`); `product_id`;
+     entorno de la llave; `server_id` e `installation_public_key`; `license_id` y `activation_id` de la licencia aceptada
+     más reciente (`nil` → `other_activation`); `unlock_id` no usado (recibido como dato); hora local en
+     `[issued_at − 10 min, expires_at)`.
+   - `TrustedTimeAfterUnlock` (su `issued_at`, aunque sea menor). `Unlock.Kid` y `Unlock.SHA256` para la auditoría.
+   - Constantes `UnlockJWSType`, `UnlockEarliness` y los motivos `ErrOtherActivation`, `ErrUnlockReused`,
+     `ErrUnlockNotYetValid`, `ErrUnlockExpired`.
+   - La herramienta de soporte de la L1 no pasa: el código de solicitud → `malformed_jws`; la respuesta firmada con la
+     llave de soporte → `unknown_kid`; la misma firmada con una llave de licencias → `invalid_content`
+     (`unlockverify_test.go`, sin usar el código de la L1, para que siga valiendo cuando la Fase B lo quite).
+4. **`vectors_test.go`** con `fixture_version` `"1.1"` y todas las secciones, con sus conteos exactos: las 67 de la 1.0 y
+   109 de la 1.1 (8 `feature_licenses`, 10 `feature_edge_licenses`, 6 `feature_negative_licenses`, 39
+   `feature_cases`, 18 + 3 de `legacy_compatibility`, 1 `unlocks`, 23 `unlock_cases`, 1 `request_conflicts` con 4
+   pasos); los 25 `cloud_charges` solo se cuentan (son del servidor). El contenido verificado se compara también en
+   `features`, `schema_version` y las condiciones bien formadas (`source`, `until`, `grace_days`).
+5. **Herramientas de prueba** (`d1e94a97`, decisión D-2: todas aquí):
+   - `licensetest.Issue` (`issue.go`) firma `"1.1"` siempre con `feature_terms`, o `"1.0"` (`SchemaVersion`), y la
+     función `cloud` con `CloudOptions{Source, Until, GraceDays}` (`issue.go:282`, valores por omisión de la §11.5: por
+     plan `until` = `expires_at` y la tolerancia de la licencia; agregado u otro origen, 5 días; en perpetua `until` =
+     emisión + 1 mes). Una `source` vacía o una tolerancia fuera de rango firman una condición mal formada.
+   - Simulador (`server.go`): el desafío trae `server_time` (`server.go:521-529`); `SetChallengeTime` lo desfasa, lo fija o
+     lo quita sin mover la hora de las licencias ni de las demás respuestas; `SetCloud` (`server.go:224`) agrega, cambia o
+     quita `cloud` con una revisión nueva (el agregado sin `until` toma un mes, sin pasar del vencimiento); `Snapshot`
+     informa `cloud_source`. La §8.7 **ya se cumplía** (la búsqueda del `request_id` va antes de verificar la prueba y
+     de consumir el desafío): ahora hay una prueba paso por paso como `request_conflicts`.
+   - Controles nuevos (`control.go`): `POST /_prueba/hora-desafio` (`{"desfase":"72h"}`, `{"instante":"<RFC 3339>"}`,
+     `{"omitir":true}`, `{}` para volver) y `POST /_prueba/nube` (`{"license_key","origen","hasta","tolerancia"}`; sin
+     `origen`, la quita; `hasta` en RFC 3339 o duración desde la hora del servidor).
+   - `licensetest.IssueUnlock` (`unlock.go:89`) y la orden **`license-test unlock`** (`cmd/license-test/main.go:217`).
+   - `license-test issue`: `--schema-version 1.1|1.0`, `--cloud plan|addon|<texto>`, `--cloud-until`,
+     `--cloud-grace-days`.
+   - `licensingtest` (`internal/licensing/licensingtest`): licencias 1.1 por omisión (o `SchemaVersion: "1.0"`), con
+     `Claims.Cloud`; `SignUnlock(UnlockClaims)` (`licensingtest.go:364`) para la instalación y la licencia de la
+     prueba (`LicenseID`/`ActivationID` exportados), con otro destinatario, fechas o una llave no confiable; ya no usa
+     `licensing.EncodeSupportPublicKey` (la Fase B puede quitarla sin tocar `New`).
+
+### Guía de uso para las fases B, C y E
+
+```sh
+# Licencia 1.1 con «Reportes en línea» por plan (suscripción que vence en 30 días) para un Go temporal
+ADEL_TEST_MODE=1 license-test issue --identity <identity> --fixtures <vectors.json> \
+  --type subscription --expires-at 30d --cloud plan
+# Agregado en su tolerancia (until hace 2 días, 5 de tolerancia) y licencia 1.0
+license-test issue --identity <identity> --cloud addon --cloud-until -2d --cloud-grace-days 5
+license-test issue --identity <identity> --schema-version 1.0
+
+# Desbloqueo de hora para la licencia vigente de esa instalación (lee identity/licencia/estado.json)
+ADEL_TEST_MODE=1 license-test unlock --identity <identity> --fixtures <vectors.json> --output prueba.unlock
+#   --issued-at <RFC 3339 | 2h | -1d>   --expires-at …   --unlock-id <uuid>
+#   --case valid | other-installation | other-activation | expired | untrusted-key | altered | invalid-content
+#   (o --server-id --public-key --license-id --activation-id en lugar de --identity)
+```
+
+La línea JSON de `unlock`: `{"event":"unlock","output":…,"license_id":…,"unlock_id":…,"issued_at":…,"expires_at":…,
+"expected":…}`; `expected` es lo que respondería `VerifyUnlock` con la hora local real de ahora (`accepted` o el
+motivo). «Repetido» se prueba importando el mismo archivo dos veces (o con el mismo `--unlock-id`).
+
+| `--case`             | Qué tiene                                                            | Motivo de `VerifyUnlock` |
+| -------------------- | -------------------------------------------------------------------- | ------------------------ |
+| `valid`              | Instalación y licencia vigente; `issued_at` = ahora; 24 h            | `accepted`               |
+| `other-installation` | Otro `server_id` y otra llave                                        | `other_installation`     |
+| `other-activation`   | Otra `activation_id`                                                 | `other_activation`       |
+| `expired`            | `issued_at` = ahora − 25 h                                           | `unlock_expired`         |
+| `untrusted-key`      | Firmado con una llave que nadie conoce (`adelpos-test-no-confiable`) | `unknown_kid`            |
+| `altered`            | Vencimiento cambiado a mano después de firmar                        | `invalid_signature`      |
+| `invalid-content`    | Bien firmado con un campo de más (`motivo`)                          | `invalid_content`        |
+
+Simulador (Playwright: `licenseServerControl` de `desktop/e2e/native-driver.ts`):
+`/_prueba/hora-desafio {"desfase":"72h"}` (un desafío con la hora en el futuro, para la Fase C);
+`/_prueba/nube {"license_key":"MNS-…","origen":"addon"}` y después «Buscar actualización» (Fase E).
+
+### Decisiones propuestas
+
+- **Una condición mal formada queda en cero** (`FeatureTerm{}`), mientras que la referencia conserva lo que pudo leer.
+  No cambia ninguna evaluación (los 39 casos pasan) y evita que la Fase E muestre un `until` de una condición que no
+  vale.
+- **`Unlock` lleva `Kid` y `SHA256`**, y `openJWS` devuelve el `kid`: no son del contenido, pero la auditoría de la Fase B
+  (D13 de la Fase 0) los pide. El orden y los motivos de la referencia no cambian.
+- **`licensingtest` firma 1.1 por omisión**: todas las pruebas de Go de otros paquetes usan desde ahora licencias como las
+  de la v1.1.1; la 1.0 sigue cubierta por los vectores y por `SchemaVersion: "1.0"`.
+- **La prueba R1 «`schema_version` 1.7 con un campo desconocido»** (`review_r1_test.go:224-239`) ahora lleva
+  `feature_terms`, y la misma sin él se rechaza: lo exige el contrato (`feature_terms` obligatorio desde la 1.1; vector
+  `v1-2-without-feature-terms`). No es un cambio de comportamiento para las licencias reales: el servidor siempre lo
+  firma.
+- **Para la Fase B (observación, no decido)**: un `.unlock` editado a mano da `invalid_signature`, no `invalid_content`.
+  Si la Fase B agrupa `invalid_signature` con «firma inválida» (D12 de la Fase 0), el texto «alterado» solo saldría con
+  un archivo dañado o mal formado. Sugerencia: «alterado» para `invalid_signature` y los de contenido o formato, y
+  «llave no confiable» para `unknown_kid` y `environment_mismatch`. `license-test unlock` fabrica los dos casos
+  (`altered` e `invalid-content`).
+
+### Pruebas
+
+| Prueba                                                                                                                                                                                                     | Resultado                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `diff -r`/`cmp` de la copia contra `git archive v1.1.1`, y blob de git de los 57 archivos (árbol e índice) contra la etiqueta                                                                              | Idénticos                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Comando de comprobación de `ORIGEN.md` (`shasum -a 256 -c`)                                                                                                                                                | 57 «OK»                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Verificador de referencia copiado (`go run -C contracts/licencias/v1/verify . ../fixtures/vectors.json`, `GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off`, Go 1.27.3 de `.tools`)                               | OK: 20 licencias, 17 negativos, 10 revisiones, 13 estados, 4 pruebas, 3 `.licreq`; de la V1.1: 8, 10, 6, 39, 21, 1, 23 y 1                                                                                                                                                                                                                                                                                                 |
+| `TestContractVectors` (`internal/licensing`)                                                                                                                                                               | 176 casos (67 de la 1.0 y 109 de la 1.1) + 25 `cloud_charges` contados: pasa                                                                                                                                                                                                                                                                                                                                               |
+| `ISO_TAG=A iso.sh go-unit` (vet normal e integración, `test -race` de todo el backend, compilación y vet para Windows)                                                                                     | Aprobado (41 paquetes con pruebas, `ok`)                                                                                                                                                                                                                                                                                                                                                                                   |
+| `go test -race` de `./internal/licensing/...`, `./internal/licensetest/...` y `./cmd/license-test/...` (dentro de go-unit y aparte)                                                                        | Pasan, incluidas las nuevas: `TestVerifyUnlockRejectsTheL1SupportTool`, `TestVerifyUnlockKeepsTheLicenseUntouched`, `TestFeatureTermsAsSigned`, `TestFixtureSignsContractV11`, `TestIssueContractV11`, `TestIssueUnlockCases`, `TestSimulatedServerRequestConflict`, `TestSimulatedServerChallengeServerTime`, `TestSimulatedServerCloud`, `TestLicenseTestIssueCloud`, `TestLicenseTestUnlock` y `TestTestToolsNeverShip` |
+| `go-int ./internal/licensing`                                                                                                                                                                              | Estado 0 (14 s)                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `go-int ./internal/apicontract` y `./internal/administration` (usan `licensingtest`, que ahora firma 1.1)                                                                                                  | Estado 0 (57 s y 309 s)                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `go-int ./internal/operations` con `ISO_RUN` = las tres pruebas que usan `licensingtest` (`TestReviewR2DefectClockLoweringIsNotAtomicWithItsAudit`, `TestStageL1LicenseGate`, `TestStageK1KitchenDisplay`) | Estado 0 (75 s)                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Playwright Chromium `workflow-stagel1-` con `ISO_LICENSE_SIM=1` (simulador 8304, sin activar 8305, Go 8301, vista previa 8303)                                                                             | 5 de 5 pasan (activación ×2, hora, avisos, cupos), 1,1 min                                                                                                                                                                                                                                                                                                                                                                 |
+| `format`, `fmt-check`, `sync-check`                                                                                                                                                                        | Sin cambios en los archivos copiados; «All matched files use Prettier code style!»; «Metadatos coherentes»                                                                                                                                                                                                                                                                                                                 |
+| `md5 -q docs/etapas/ETAPA_L2_LICENCIAS_V1_1.md` antes y después                                                                                                                                            | `0ab8633ab14a76c149337b83c97fe880` las dos veces                                                                                                                                                                                                                                                                                                                                                                           |
+
+No verificado aquí: WebKit (Fase G), `go-int ./cmd/ad-el-pos-server` (no cambió nada que use; `license_test.go` de ese
+paquete es unitario y pasó en go-unit), el resto de `go-int ./internal/operations`, Vitest, `cargo` y Android (sin
+cambios de escritorio ni de las aplicaciones). No se llamó a `licensing.sicrat.com` ni se leyó el archivo de códigos.
+
+### Commits
+
+| Commit     | Título                                                                                              |
+| ---------- | --------------------------------------------------------------------------------------------------- |
+| `f3fec620` | copia exacta del contrato de licencias v1.1.1 (contracts/licencias/v1, contrato y guía) y ORIGEN.md |
+| `edc0ba63` | verificador de funciones (contrato v1.1.1 §4 y §4.1)                                                |
+| `33c36f7b` | verificación pura del desbloqueo de hora .unlock (contrato v1.1.1 §9.3)                             |
+| `d1e94a97` | herramientas de prueba del contrato v1.1.1 (issue 1.1 con cloud, simulador y license-test unlock)   |
+| `060ef171` | comentario del server_time omitido en el desafío del simulador                                      |
+
+### Lo que no se hizo (de otras fases)
+
+Aceptar el `.unlock` en el gestor, guardarlo, la ruta, quitar `unlock.go`/la herramienta (B); el `server_time` del
+cliente (C); `license/status` con `cloud` (E); documentación (`INTEGRACION.md`, `CLAUDE.md`: G); versiones.

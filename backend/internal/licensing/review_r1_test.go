@@ -220,13 +220,21 @@ func TestReviewR1ContentIsStrict(t *testing.T) {
 			t.Errorf("%s: se aceptó", name)
 		}
 	}
-	// Una versión 1.x y los campos desconocidos sí se aceptan (§4: «ignora los campos adicionales»).
+	// Una versión 1.x y los campos desconocidos sí se aceptan (§4: «ignora los campos adicionales»). Desde la 1.1,
+	// con su «feature_terms» (etapa L2: obligatorio en «1.1» y posteriores, contrato v1.1.1 §4).
 	accepted := mutate(func(content map[string]any) {
 		content["schema_version"] = "1.7"
+		content["feature_terms"] = map[string]any{}
 		content["campo_nuevo"] = map[string]any{"x": json.Number("1")}
 	})
 	if _, err := verifier.Verify(accepted, nil); err != nil {
 		t.Fatalf("schema_version 1.7 con un campo desconocido: %v", err)
+	}
+	withoutTerms := mutate(func(content map[string]any) {
+		content["schema_version"] = "1.7"
+	})
+	if _, err := verifier.Verify(withoutTerms, nil); codeOf(err) != ErrInvalidContent {
+		t.Fatalf("schema_version 1.7 sin feature_terms: %s", codeOf(err))
 	}
 }
 

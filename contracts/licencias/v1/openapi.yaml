@@ -2,10 +2,10 @@ openapi: 3.1.0
 jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
 info:
   title: API de licencias de AD-EL POS
-  version: '1.0'
-  summary: API en línea del contrato de licencias V1.0 entre el servidor de licencias y AD-EL POS.
+  version: '1.1'
+  summary: API en línea del contrato de licencias V1.1 entre el servidor de licencias y AD-EL POS.
   description: |
-    Especificación formal de la sección 8 del contrato de licencias V1.0
+    Especificación formal de la sección 8 del contrato de licencias V1.1
     (`docs/CONTRATO_LICENCIAS_ADEL_POS.md`). Si este archivo y el contrato difieren, manda el contrato.
 
     **Reglas comunes**
@@ -16,6 +16,11 @@ info:
     - Los reintentos se identifican por `product_id` y `request_id`. Un reintento idéntico recibe
       exactamente la misma respuesta. Reutilizar un `request_id` con otro contenido recibe
       `409 REQUEST_CONFLICT`.
+    - **Orden del `409 REQUEST_CONFLICT` (sección 8.7):** si el `request_id` ya existe, el servidor
+      compara primero el contenido con el guardado. Si es distinto (otro `challenge_id`, otra `proof`
+      o cualquier otro campo), responde `409 REQUEST_CONFLICT` **sin verificar la prueba** y sin
+      consumir el desafío nuevo. Si es idéntico, devuelve la respuesta guardada. Para reintentar con
+      un desafío nuevo, AD-EL POS genera un `request_id` nuevo.
     - Los errores tienen siempre el formato `Error`. AD-EL POS decide por `code`; `message` es
       solo informativo.
     - `request_id` de un error: el que envió el cliente si es un UUID válido; `null` en el desafío
@@ -26,6 +31,15 @@ info:
     Llevan el código `INVALID_REQUEST` con su HTTP estándar: `404` si la ruta no existe, `405` si
     el método no es `POST` (con el encabezado `Allow: POST`), `415` si el tipo de contenido no es
     JSON y `413` si el cuerpo pasa de 16 KiB.
+
+    **Contenido de lo que se firma**
+
+    - La licencia (`license_jws`, y el archivo `.lic`) cumple `license.schema.json`
+      (`LicenseContent`), en sus versiones `"1.0"` y `"1.1"`. Su encabezado lleva
+      `"typ":"adelpos-lic+jws"`.
+    - El desbloqueo de hora (sección 9.3) no viaja por esta API: es un archivo `.unlock` que genera el
+      panel. Su contenido cumple `unlock.schema.json` (`UnlockContent`) y su encabezado lleva
+      `"typ":"adelpos-unlock+jws"`. Quien espera una licencia rechaza un desbloqueo, y al revés.
 
     **Transferencia por autoservicio**
 
@@ -48,6 +62,11 @@ paths:
       description: |
         Cada desafío es de un solo uso, dura 5 minutos y solo sirve para la acción, el producto y
         la instalación que lo pidieron.
+
+        La respuesta trae `server_time` (nuevo en 1.1), la hora del servidor al responder. Es solo
+        orientativo y no va firmado: AD-EL POS puede usarlo para avisar que la hora del equipo está
+        mal, pero nunca para actualizar su última hora confiable, corregir su reloj ni salir del estado
+        «hora no confiable». Un cliente 1.0 lo ignora.
       requestBody:
         required: true
         content:
@@ -86,6 +105,7 @@ paths:
                     challenge_id: 55555555-5555-4555-8555-555555555555
                     nonce: 3q2-7wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
                     expires_at: '2026-11-16T06:35:00.000000Z'
+                    server_time: '2026-11-16T06:30:00.000000Z'
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '413':
@@ -124,6 +144,17 @@ paths:
                   challenge_id: 55555555-5555-4555-8555-555555555555
                   proof: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
                   app_version: 0.12.0
+              codigoSinGuiones:
+                summary: El mismo código, en minúsculas, sin guiones y con espacios en los extremos.
+                value:
+                  request_id: 44444444-4444-4444-8444-444444444441
+                  product_id: adel_pos
+                  license_key: ' k7m9r3x6tvp8chd '
+                  server_id: 22222222-2222-4222-8222-222222222222
+                  installation_public_key: QBDclj1ZjqhgQl7bGqAcZppsXkiD6Da4oeGCVepMWYw
+                  challenge_id: 55555555-5555-4555-8555-555555555555
+                  proof: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+                  app_version: 0.12.0
       responses:
         '200':
           $ref: '#/components/responses/License'
@@ -147,8 +178,8 @@ paths:
                       details: {}
         '404':
           description: |
-            `LICENSE_NOT_FOUND`: código inexistente, retirado o de otro producto. La respuesta es la
-            misma en todos los casos.
+            `LICENSE_NOT_FOUND`: código inexistente, mal formado (no cumple el formato de
+            `license_key`), retirado o de otro producto. La respuesta es la misma en todos los casos.
           content:
             application/json:
               schema:
@@ -165,7 +196,7 @@ paths:
           description: |
             `ACTIVATION_LIMIT`: la licencia ya está activa en otra instalación; `details.transfer_available`
             indica si puede transferirse por autoservicio. `REQUEST_CONFLICT`: el `request_id` ya se
-            usó con otro contenido.
+            usó con otro contenido; se responde antes de verificar la prueba y sin consumir el desafío.
           content:
             application/json:
               schema:
@@ -215,7 +246,7 @@ paths:
 
         Las reglas se aplican en este orden:
 
-        1. Código inexistente, retirado o de otro producto: `404 LICENSE_NOT_FOUND`.
+        1. Código inexistente, mal formado, retirado o de otro producto: `404 LICENSE_NOT_FOUND`.
         2. Licencia revocada: `403 REVOKED`.
         3. La misma instalación ya está activa: recibe su revisión vigente. No es una transferencia.
         4. Sin ninguna activación vigente: es una activación normal, que no cuenta como
@@ -225,8 +256,8 @@ paths:
            con `refresh` o `deactivate` y recibe su revisión de cierre.
 
         Transferir nunca cambia las fechas de la licencia: la revisión nueva lleva las mismas
-        fechas, cupos, plan y módulos. Una prueba o suscripción vencida se transfiere, pero sigue
-        vencida.
+        fechas, cupos, plan, funciones y condiciones de las funciones. Una prueba o suscripción
+        vencida se transfiere, pero sigue vencida.
       requestBody:
         required: true
         content:
@@ -267,8 +298,8 @@ paths:
                       details: {}
         '404':
           description: |
-            `LICENSE_NOT_FOUND`: código inexistente, retirado o de otro producto. La respuesta es la
-            misma en todos los casos.
+            `LICENSE_NOT_FOUND`: código inexistente, mal formado (no cumple el formato de
+            `license_key`), retirado o de otro producto. La respuesta es la misma en todos los casos.
           content:
             application/json:
               schema:
@@ -285,7 +316,8 @@ paths:
           description: |
             `TRANSFER_LIMIT`: hay una transferencia por autoservicio pendiente de confirmar; en
             AD-EL POS, «Comunícate con soporte». El intento genera una alerta en el panel.
-            `REQUEST_CONFLICT`: el `request_id` ya se usó con otro contenido.
+            `REQUEST_CONFLICT`: el `request_id` ya se usó con otro contenido; se responde antes de
+            verificar la prueba y sin consumir el desafío.
           content:
             application/json:
               schema:
@@ -320,7 +352,8 @@ paths:
       summary: Consultar actualización
       description: |
         Devuelve la revisión vigente de la activación, que puede ser más nueva por un cambio de
-        derechos o por una revocación. Si la activación ya terminó, devuelve su revisión de cierre.
+        derechos, un cambio de funciones (como ADEL POS Cloud) o una revocación. Si la activación ya
+        terminó, devuelve su revisión de cierre.
 
         Si terminó por una transferencia por autoservicio pendiente, esta consulta la confirma: la
         computadora anterior demostró con su llave que es ella y recibió su cierre, y el contador
@@ -467,7 +500,10 @@ components:
                   request_id: 44444444-4444-4444-8444-444444444442
                   details: {}
     RequestConflict:
-      description: '`REQUEST_CONFLICT`: el `request_id` ya se usó con otro contenido.'
+      description: |
+        `REQUEST_CONFLICT`: el `request_id` ya se usó con otro contenido. Se compara antes de
+        verificar la prueba: no la verifica ni consume el desafío nuevo. Para un desafío nuevo,
+        AD-EL POS genera un `request_id` nuevo.
       content:
         application/json:
           schema:
@@ -551,12 +587,22 @@ components:
       description: |
         Licencia firmada: JWS Compact con encabezado exacto
         `{"alg":"EdDSA","kid":"<kid>","typ":"adelpos-lic+jws"}`. Su contenido cumple
-        `LicenseContent`. Es el mismo texto que lleva un archivo `.lic`.
+        `LicenseContent`. Es el mismo texto que lleva un archivo `.lic`. Un JWS con el `typ` de un
+        desbloqueo de hora (`adelpos-unlock+jws`) nunca es una licencia.
       type: string
       pattern: '^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$'
     LicenseContent:
-      description: Contenido de la licencia firmada (sección 4 del contrato).
+      description: |
+        Contenido de la licencia firmada (secciones 4 y 4.1 del contrato), en sus versiones `"1.0"` y
+        `"1.1"`. El servidor firma `"1.1"`, siempre con `features` y `feature_terms`.
       $ref: 'license.schema.json'
+    UnlockContent:
+      description: |
+        Contenido del desbloqueo de hora (sección 9.3 del contrato). No viaja por esta API: es el
+        archivo `.unlock`, un JWS Compact con encabezado exacto
+        `{"alg":"EdDSA","kid":"<kid>","typ":"adelpos-unlock+jws"}`, firmado con la llave activa del
+        entorno. Se publica aquí para que los dos contenidos firmados estén en un solo lugar.
+      $ref: 'unlock.schema.json'
     ChallengeRequest:
       type: object
       additionalProperties: false
@@ -576,7 +622,7 @@ components:
     ChallengeResponse:
       type: object
       additionalProperties: false
-      required: [challenge_id, nonce, expires_at]
+      required: [challenge_id, nonce, expires_at, server_time]
       properties:
         challenge_id:
           $ref: '#/components/schemas/Uuid'
@@ -585,6 +631,13 @@ components:
           type: string
           pattern: '^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'
         expires_at:
+          $ref: '#/components/schemas/Instant'
+        server_time:
+          description: |
+            Nuevo en 1.1. Hora del servidor al responder (sección 8.1). Es solo orientativa y no va
+            firmada: AD-EL POS puede usarla para avisar que la hora del equipo está mal, pero nunca para
+            actualizar su última hora confiable, corregir su reloj ni salir del estado «hora no
+            confiable». Un cliente 1.0 la ignora.
           $ref: '#/components/schemas/Instant'
     ActivationRequest:
       description: Petición de `activate` y de `transfer`.
@@ -605,10 +658,21 @@ components:
         product_id:
           $ref: '#/components/schemas/ProductId'
         license_key:
-          description: Código comercial. Nunca se escribe en los registros del servidor.
+          description: |
+            Código comercial (sección 8.3). Nunca se escribe en los registros del servidor.
+
+            Son 15 símbolos del alfabeto `23456789ABCDEFGHJKMNPQRSTUVWXYZ` (sin `0`, `1`, `I`, `L` ni
+            `O`), sin dígito de control. Se muestra en grupos de 3, 4, 4 y 4 separados por guiones
+            (`K7M-9R3X-6TVP-8CHD`). Se acepta con o sin guiones (exactamente en esa agrupación, o los
+            15 símbolos seguidos), en mayúsculas o minúsculas y con espacios al inicio o al final; el
+            servidor lo normaliza antes de buscarlo.
+
+            Un texto de hasta 256 caracteres que no cumple este formato no es un error de la petición:
+            es un código mal formado y recibe `404 LICENSE_NOT_FOUND`, la misma respuesta que un código
+            desconocido. Más de 256 caracteres es `400 INVALID_REQUEST`.
           type: string
-          minLength: 1
           maxLength: 256
+          pattern: '^ *(?:[2-9A-HJKMNP-Za-hjkmnp-z]{3}-[2-9A-HJKMNP-Za-hjkmnp-z]{4}-[2-9A-HJKMNP-Za-hjkmnp-z]{4}-[2-9A-HJKMNP-Za-hjkmnp-z]{4}|[2-9A-HJKMNP-Za-hjkmnp-z]{15}) *$'
         server_id:
           $ref: '#/components/schemas/ServerId'
         installation_public_key:

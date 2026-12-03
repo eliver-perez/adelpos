@@ -1,8 +1,9 @@
 //go:build !adelpos_production
 
-// Package licensetest son las herramientas **solo de pruebas** de las licencias (etapa L1, Fase B): el emisor de
-// licencias de prueba y el servidor de licencias simulado, firmados con las llaves públicas y deterministas de
-// contracts/licencias/v1/fixtures/vectors.json (contrato §13).
+// Package licensetest son las herramientas **solo de pruebas** de las licencias (etapa L1, Fase B; contrato v1.1.1
+// desde la etapa L2, Fase A): el emisor de licencias y de desbloqueos de hora de prueba y el servidor de licencias
+// simulado, firmados con las llaves públicas y deterministas de contracts/licencias/v1/fixtures/vectors.json (contrato
+// §13).
 //
 // Nunca forma parte del servidor ni de un instalador: solo lo importan las pruebas de Go y la orden de pruebas
 // cmd/license-test (que exige ADEL_TEST_MODE=1). Una compilación de producción no lo compila (etiqueta), y
@@ -18,6 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+
+	"local/ad-el-pos/server/internal/licensing"
 )
 
 // DefaultKid es la llave de firma de prueba con que se firma por omisión (entorno «test»).
@@ -59,8 +62,8 @@ func LoadFixtures(filename string) (Fixtures, error) {
 			PublicKey string `json:"public_key"`
 		} `json:"installations"`
 	}
-	if err := json.Unmarshal(raw, &set); err != nil || set.Version != "1.0" {
-		return Fixtures{}, errors.New("vectors.json no es la versión 1.0 de los archivos de prueba")
+	if err := json.Unmarshal(raw, &set); err != nil || set.Version != "1.1" {
+		return Fixtures{}, errors.New("vectors.json no es la versión 1.1 de los archivos de prueba")
 	}
 	fixtures := Fixtures{SigningKeys: map[string]ed25519.PrivateKey{}, Installations: map[string]FixtureInstallation{}}
 	for _, key := range set.SigningKeys {
@@ -108,14 +111,33 @@ func encode(raw []byte) string {
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-// SignJWS firma un contenido con una llave de prueba y el encabezado exacto del contrato (§3).
+// licenseJWSType es el «typ» de una licencia firmada (§3).
+const licenseJWSType = "adelpos-lic+jws"
+
+// SignJWS firma un contenido de licencia con una llave de prueba y el encabezado exacto del contrato (§3).
 func (fixtures Fixtures) SignJWS(kid string, content []byte) (string, error) {
 	private, ok := fixtures.SigningKeys[kid]
 	if !ok {
 		return "", errors.New("llave de prueba desconocida: " + kid)
 	}
+	return signCompact(private, kid, licenseJWSType, content), nil
+}
+
+// SignUnlockJWS firma el contenido de un desbloqueo de hora (§9.3) con una llave de prueba: el mismo formato que una
+// licencia, con «typ» adelpos-unlock+jws.
+func (fixtures Fixtures) SignUnlockJWS(kid string, content []byte) (string, error) {
+	private, ok := fixtures.SigningKeys[kid]
+	if !ok {
+		return "", errors.New("llave de prueba desconocida: " + kid)
+	}
+	return signCompact(private, kid, licensing.UnlockJWSType, content), nil
+}
+
+// signCompact arma un JWS Compact del contrato: encabezado exacto {"alg","kid","typ"} y firma Ed25519 sobre
+// «encabezado.contenido».
+func signCompact(private ed25519.PrivateKey, kid, typ string, content []byte) string {
 	kidJSON, _ := json.Marshal(kid)
-	header := encode([]byte(`{"alg":"EdDSA","kid":` + string(kidJSON) + `,"typ":"adelpos-lic+jws"}`))
+	header := encode([]byte(`{"alg":"EdDSA","kid":` + string(kidJSON) + `,"typ":"` + typ + `"}`))
 	body := encode(content)
-	return header + "." + body + "." + encode(ed25519.Sign(private, []byte(header+"."+body))), nil
+	return header + "." + body + "." + encode(ed25519.Sign(private, []byte(header+"."+body)))
 }

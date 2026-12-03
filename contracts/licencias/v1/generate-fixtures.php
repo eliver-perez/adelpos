@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /*
- * Genera los archivos de prueba compartidos del contrato de licencias V1.0 (sección 13).
+ * Genera los archivos de prueba compartidos del contrato de licencias V1.1 (sección 13).
  *
  *   php contracts/v1/generate-fixtures.php           escribe contracts/v1/fixtures/
  *   php contracts/v1/generate-fixtures.php --check   comprueba que lo escrito es idéntico, sin tocarlo
@@ -21,6 +21,7 @@ if (!extension_loaded('sodium')) {
 
 const SEED_PREFIX = 'ADELPOS LICENSE PUBLIC TEST ONLY V1 ';
 const JWS_TYPE = 'adelpos-lic+jws';
+const UNLOCK_TYPE = 'adelpos-unlock+jws';
 const PROOF_PREFIX = 'ADELPOS-LIC-V1';
 const REQUEST_PREFIX = "ADELPOS-LICREQ-V1\n";
 
@@ -51,10 +52,13 @@ function sign(array $key, string $message): string
 	return base64Url(sodium_crypto_sign_detached($message, $key['secret']));
 }
 
-/** JWS Compact con el encabezado exacto del contrato (sección 3). */
-function jws(string $kid, array $signingKey, array $content): array
+/**
+ * JWS Compact con el encabezado exacto del contrato (sección 3): el de una licencia o, con UNLOCK_TYPE,
+ * el de un desbloqueo de hora.
+ */
+function jws(string $kid, array $signingKey, array $content, string $type = JWS_TYPE): array
 {
-	$headerJson = jsonText(['alg' => 'EdDSA', 'kid' => $kid, 'typ' => JWS_TYPE]);
+	$headerJson = jsonText(['alg' => 'EdDSA', 'kid' => $kid, 'typ' => $type]);
 	$contentJson = jsonText($content);
 	$signingInput = base64Url($headerJson) . '.' . base64Url($contentJson);
 	$jws = $signingInput . '.' . sign($signingKey, $signingInput);
@@ -1289,6 +1293,1552 @@ foreach (['activate', 'renew', 'deactivate'] as $index => $action) {
 	];
 }
 
+// =============================================================================================
+// Contrato V1.1 (Anexo B). Todo lo que sigue es nuevo: los casos de la 1.0 no cambian.
+// =============================================================================================
+
+// ---------------------------------------------------------------------------------------------
+// Funciones y sus condiciones (secciones 4 y 4.1)
+// ---------------------------------------------------------------------------------------------
+
+// Una licencia 1.1 lleva los 21 campos de la 1.0 y, al final, «feature_terms». Cada condición lleva
+// «source», «until» y «grace_days», en ese orden. Todas van a la instalación a, con la llave a.
+$version11 = array_replace($subscription, ['schema_version' => '1.1']) + ['feature_terms' => new stdClass()];
+$term = fn(string $source, string $until, int $graceDays): array => [
+	'source' => $source,
+	'until' => $until,
+	'grace_days' => $graceDays,
+];
+$withCloud = fn(array $condition): array => [
+	'features' => ['cloud' => true],
+	'feature_terms' => ['cloud' => $condition],
+];
+$basicPlan = [
+	'plan' => ['plan_id' => 'basico', 'name' => 'Plan básico', 'custom' => false],
+	'limits' => ['cash_registers' => 1, 'order_takers' => 0, 'kitchen_displays' => 0],
+];
+$perpetualTerms = ['license_type' => 'perpetual', 'billing_period' => null, 'expires_at' => null, 'grace_days' => 0];
+// Condición de ADEL POS Cloud por plan en la suscripción mensual: el vencimiento y la tolerancia de la licencia.
+$cloudTerm = $term('plan', '2026-12-16T06:30:00.000000Z', 5);
+// Suscripción trimestral del plan básico, que no incluye la función (del 16 de noviembre al 16 de febrero).
+$quarterly = array_replace($version11, $basicPlan, [
+	'billing_period' => 'quarterly',
+	'expires_at' => '2027-02-16T06:30:00.000000Z',
+	'updates_until' => '2027-02-16T06:30:00.000000Z',
+]);
+
+// Licencias 1.1 que el servidor puede firmar. Las fechas están calculadas a mano con las reglas de §11.5.
+$featureContents = [
+	// El ejemplo de la sección 4 del contrato: una suscripción mensual cuyo plan incluye ADEL POS Cloud.
+	'cloud-by-plan' => array_replace(
+		$version11,
+		[
+			'license_id' => '10000000-0000-4000-8000-000000000101',
+			'activation_id' => '30000000-0000-4000-8000-000000000101',
+		],
+		$withCloud($cloudTerm),
+	),
+	// El 1 de diciembre a las 12:00 se paga el agregado en la trimestral: vale hasta el siguiente corte de la
+	// licencia (su día ancla y su hora local), el 16 de diciembre a las 00:30, con 5 días de tolerancia.
+	'cloud-addon-subscription' => array_replace(
+		$quarterly,
+		[
+			'license_id' => '10000000-0000-4000-8000-000000000102',
+			'activation_id' => '30000000-0000-4000-8000-000000000102',
+			'license_revision' => 2,
+			'issued_at' => '2026-12-01T18:00:00.000000Z',
+		],
+		$withCloud($term('addon', '2026-12-16T06:30:00.000000Z', 5)),
+	),
+	// Una perpetua paga el agregado el 1 de diciembre a las 12:00: un mes completo, hasta el 1 de enero a la
+	// misma hora. El ancla de sus cortes es ese pago.
+	'cloud-addon-perpetual' => array_replace(
+		$version11,
+		$perpetualTerms,
+		[
+			'license_id' => '10000000-0000-4000-8000-000000000103',
+			'activation_id' => '30000000-0000-4000-8000-000000000103',
+			'license_revision' => 2,
+			'issued_at' => '2026-12-01T18:00:00.000000Z',
+			'updates_until' => '2027-05-16T06:30:00.000000Z',
+		],
+		$withCloud($term('addon', '2027-01-01T18:00:00.000000Z', 5)),
+	),
+	// Sin funciones: los dos objetos vacíos.
+	'without-features' => array_replace($version11, [
+		'license_id' => '10000000-0000-4000-8000-000000000104',
+		'activation_id' => '30000000-0000-4000-8000-000000000104',
+	]),
+	// La trimestral con el agregado hasta el 16 de diciembre, sin pagar el mes siguiente, se renueva por
+	// adelantado el 18 de diciembre a las 12:00 (§5.3: desde su vencimiento, el 16 de febrero). La revisión
+	// renovada conserva la condición del agregado, que ese día está en su tolerancia.
+	'cloud-in-grace' => array_replace(
+		$quarterly,
+		[
+			'license_id' => '10000000-0000-4000-8000-000000000105',
+			'activation_id' => '30000000-0000-4000-8000-000000000105',
+			'license_revision' => 3,
+			'issued_at' => '2026-12-18T18:00:00.000000Z',
+			'period_starts_at' => '2027-02-16T06:30:00.000000Z',
+			'expires_at' => '2027-05-16T06:30:00.000000Z',
+			'updates_until' => '2027-05-16T06:30:00.000000Z',
+		],
+		$withCloud($term('addon', '2026-12-16T06:30:00.000000Z', 5)),
+	),
+	// La misma historia, renovada el 10 de enero: el agregado ya pasó su tolerancia (21 de diciembre).
+	'cloud-expired' => array_replace(
+		$quarterly,
+		[
+			'license_id' => '10000000-0000-4000-8000-000000000106',
+			'activation_id' => '30000000-0000-4000-8000-000000000106',
+			'license_revision' => 3,
+			'issued_at' => '2027-01-10T18:00:00.000000Z',
+			'period_starts_at' => '2027-02-16T06:30:00.000000Z',
+			'expires_at' => '2027-05-16T06:30:00.000000Z',
+			'updates_until' => '2027-05-16T06:30:00.000000Z',
+		],
+		$withCloud($term('addon', '2026-12-16T06:30:00.000000Z', 5)),
+	),
+	// Una función que este cliente no conoce, con su condición. El cliente la ignora sin habilitar nada, y
+	// «cloud» se evalúa igual.
+	'unknown-feature' => array_replace(
+		$version11,
+		[
+			'license_id' => '10000000-0000-4000-8000-000000000107',
+			'activation_id' => '30000000-0000-4000-8000-000000000107',
+		],
+		[
+			'features' => ['cloud' => true, 'otra_funcion' => true],
+			'feature_terms' => [
+				'cloud' => $cloudTerm,
+				'otra_funcion' => $term('plan', '2026-12-16T06:30:00.000000Z', 0),
+			],
+		],
+	),
+];
+// El cierre «deactivated» de la licencia con ADEL POS Cloud por plan conserva la función y su condición,
+// pero una licencia revocada no tiene ninguna función activa.
+$featureContents['cloud-closing-deactivated'] = array_replace($featureContents['cloud-by-plan'], $closing, [
+	'status_reason' => 'deactivated',
+]);
+
+// Contenidos que el servidor nunca firma, pero que un cliente 1.1 acepta y evalúa con la regla de §4.1:
+// un problema dentro de «feature_terms» solo deja inactiva esa función. «schema_valid» dice si cumplen
+// license.schema.json, que describe lo que firma el servidor.
+$malformedTerms = [
+	// La única sana: los problemas de las demás no la afectan.
+	'cloud' => ['condición bien formada', $cloudTerm, 'active'],
+	'sin_grace_days' => [
+		'falta «grace_days»',
+		['source' => 'plan', 'until' => '2026-12-16T06:30:00.000000Z'],
+		'malformed_terms',
+	],
+	'campo_sobrante' => ['sobra un campo', $cloudTerm + ['price' => '300.00'], 'malformed_terms'],
+	'until_con_desfase' => [
+		'«until» con desfase horario en lugar de UTC terminado en «Z»',
+		array_replace($cloudTerm, ['until' => '2026-12-16T00:30:00.000000-06:00']),
+		'malformed_terms',
+	],
+	'until_nulo' => ['«until» vacío (null)', array_replace($cloudTerm, ['until' => null]), 'malformed_terms'],
+	'until_inexistente' => [
+		'«until» en una fecha que no existe',
+		array_replace($cloudTerm, ['until' => '2026-02-30T06:30:00.000000Z']),
+		'malformed_terms',
+	],
+	'grace_31' => ['«grace_days» mayor que 30', array_replace($cloudTerm, ['grace_days' => 31]), 'malformed_terms'],
+	'grace_negativo' => ['«grace_days» negativo', array_replace($cloudTerm, ['grace_days' => -1]), 'malformed_terms'],
+	'grace_texto' => ['«grace_days» como texto', array_replace($cloudTerm, ['grace_days' => '5']), 'malformed_terms'],
+	// Contrato §4.1 (C1 y C2): una «source» que no es texto, o que está vacía, deja la condición mal formada; un
+	// texto desconocido no desactiva la función.
+	'source_numero' => ['«source» que no es texto', array_replace($cloudTerm, ['source' => 1]), 'malformed_terms'],
+	'source_vacia' => ['«source» vacía', array_replace($cloudTerm, ['source' => '']), 'malformed_terms'],
+	'source_otro_texto' => [
+		'«source» con un texto desconocido: no desactiva la función',
+		array_replace($cloudTerm, ['source' => 'promocion']),
+		'active',
+	],
+	'condicion_no_objeto' => ['la condición no es un objeto', true, 'malformed_terms'],
+];
+$edgeContents = [
+	'v1-0-cloud-without-terms' => [
+		'Licencia 1.0 con «cloud» y sin «feature_terms»: un cliente 1.1 trata las condiciones como vacías, así ' .
+		'que ninguna función está activa.',
+		true,
+		array_replace($subscription, [
+			'license_id' => '10000000-0000-4000-8000-000000000111',
+			'activation_id' => '30000000-0000-4000-8000-000000000111',
+			'features' => ['cloud' => true],
+		]),
+	],
+	'v1-0-with-feature-terms' => [
+		'Licencia 1.0 que trae «feature_terms»: en la 1.0 es un campo desconocido y se trata como vacío.',
+		true,
+		array_replace($subscription, [
+			'license_id' => '10000000-0000-4000-8000-000000000112',
+			'activation_id' => '30000000-0000-4000-8000-000000000112',
+			'features' => ['cloud' => true],
+		]) + ['feature_terms' => ['cloud' => $cloudTerm]],
+	],
+	'cloud-beyond-license' => [
+		'La condición de «cloud» dura un mes más que la licencia. Al vencer la licencia, la función tampoco ' .
+		'está activa (condición 2).',
+		true,
+		array_replace(
+			$version11,
+			[
+				'license_id' => '10000000-0000-4000-8000-000000000113',
+				'activation_id' => '30000000-0000-4000-8000-000000000113',
+			],
+			$withCloud($term('addon', '2027-01-16T06:30:00.000000Z', 5)),
+		),
+	],
+	'cloud-terms-without-feature' => [
+		'«cloud» está en «feature_terms» pero no en «features». Un esquema no puede detectarlo.',
+		true,
+		array_replace(
+			$version11,
+			[
+				'license_id' => '10000000-0000-4000-8000-000000000114',
+				'activation_id' => '30000000-0000-4000-8000-000000000114',
+			],
+			['feature_terms' => ['cloud' => $cloudTerm]],
+		),
+	],
+	'cloud-feature-without-terms' => [
+		'«cloud» está en «features» pero no en «feature_terms». Un esquema no puede detectarlo.',
+		true,
+		array_replace(
+			$version11,
+			[
+				'license_id' => '10000000-0000-4000-8000-000000000115',
+				'activation_id' => '30000000-0000-4000-8000-000000000115',
+			],
+			['features' => ['cloud' => true]],
+		),
+	],
+	'malformed-terms' => [
+		'Una función por cada forma de condición mal formada, más «cloud» bien formada y una «source» con un ' .
+		'texto desconocido. La licencia se acepta; cada función se evalúa por separado.',
+		false,
+		array_replace(
+			$version11,
+			[
+				'license_id' => '10000000-0000-4000-8000-000000000116',
+				'activation_id' => '30000000-0000-4000-8000-000000000116',
+			],
+			[
+				'features' => array_fill_keys(array_keys($malformedTerms), true),
+				'feature_terms' => array_map(fn(array $item): mixed => $item[1], $malformedTerms),
+			],
+		),
+	],
+	// Contrato §4.1 (C1 y C2, etapa 7): el problema está en la condición de «cloud» misma. Una «source»
+	// desconocida no la apaga; una vacía, un campo de más o «grace_days» fuera de rango la dejan inactiva, y la
+	// licencia se acepta igual. El verificador de v1.0.0 también las acepta.
+	'cloud-source-unknown' => [
+		'«cloud» con una «source» que el cliente no conoce: la función se evalúa igual y está activa.',
+		true,
+		array_replace(
+			$version11,
+			[
+				'license_id' => '10000000-0000-4000-8000-000000000117',
+				'activation_id' => '30000000-0000-4000-8000-000000000117',
+			],
+			$withCloud(array_replace($cloudTerm, ['source' => 'promocion'])),
+		),
+	],
+	'cloud-source-empty' => [
+		'«cloud» con «source» vacía: la condición está mal formada, la función queda inactiva y la licencia se acepta.',
+		false,
+		array_replace(
+			$version11,
+			[
+				'license_id' => '10000000-0000-4000-8000-000000000118',
+				'activation_id' => '30000000-0000-4000-8000-000000000118',
+			],
+			$withCloud(array_replace($cloudTerm, ['source' => ''])),
+		),
+	],
+	'cloud-terms-extra-field' => [
+		'«cloud» con un campo de más en su condición: la condición está mal formada, la función queda inactiva y la ' .
+		'licencia se acepta.',
+		false,
+		array_replace(
+			$version11,
+			[
+				'license_id' => '10000000-0000-4000-8000-000000000119',
+				'activation_id' => '30000000-0000-4000-8000-000000000119',
+			],
+			$withCloud($cloudTerm + ['price' => '300.00']),
+		),
+	],
+	'cloud-grace-out-of-range' => [
+		'«cloud» con «grace_days» de 31, fuera de 0 a 30: la condición está mal formada, la función queda inactiva y ' .
+		'la licencia se acepta.',
+		false,
+		array_replace(
+			$version11,
+			[
+				'license_id' => '10000000-0000-4000-8000-000000000120',
+				'activation_id' => '30000000-0000-4000-8000-000000000120',
+			],
+			$withCloud(array_replace($cloudTerm, ['grace_days' => 31])),
+		),
+	],
+];
+
+$licenseEntry = fn(string $name, array $content): array => [
+	'name' => $name,
+	'kid' => $kid,
+	'installation' => $installationOf[$content['server_id']],
+	'content' => $content,
+] + jws($kid, $signingKeys[$kid], $content);
+$featureLicenses = [];
+foreach ($featureContents as $name => $content) {
+	$featureLicenses[$name] = $licenseEntry($name, $content);
+}
+$edgeLicenses = [];
+foreach ($edgeContents as $name => [$description, $schemaValid, $content]) {
+	// El nombre primero, después su descripción y si cumple el esquema, y luego lo mismo que las demás.
+	$edgeLicenses[$name] = array_merge(
+		['name' => $name, 'description' => $description, 'schema_valid' => $schemaValid],
+		$licenseEntry($name, $content),
+	);
+}
+
+// Contenidos que se rechazan por completo: los mismos motivos de la 1.0 aplicados a las funciones.
+$cloudByPlan = $featureContents['cloud-by-plan'];
+$withoutTerms = $cloudByPlan;
+unset($withoutTerms['feature_terms']);
+$featureNegative = [
+	[
+		'name' => 'feature-value-false',
+		'description' => '«features.cloud» vale false: tipo incorrecto, como en la 1.0.',
+		'jws' => $signed(array_replace($cloudByPlan, ['features' => ['cloud' => false]])),
+		'verifier' => $testA,
+		'expected_error' => 'invalid_content',
+		'schema_valid' => false,
+	],
+	[
+		'name' => 'feature-value-text',
+		'description' => '«features.cloud» vale "true", como texto.',
+		'jws' => $signed(array_replace($cloudByPlan, ['features' => ['cloud' => 'true']])),
+		'verifier' => $testA,
+		'expected_error' => 'invalid_content',
+		'schema_valid' => false,
+	],
+	[
+		'name' => 'v1-1-without-feature-terms',
+		'description' => 'Licencia 1.1 sin «feature_terms»: desde la 1.1 es obligatorio.',
+		'jws' => $signed($withoutTerms),
+		'verifier' => $testA,
+		'expected_error' => 'invalid_content',
+		'schema_valid' => false,
+	],
+	[
+		'name' => 'v1-2-without-feature-terms',
+		'description' => 'Una versión posterior (1.2) sin «feature_terms»: también es obligatorio.',
+		'jws' => $signed(array_replace($withoutTerms, ['schema_version' => '1.2'])),
+		'verifier' => $testA,
+		'expected_error' => 'invalid_content',
+		'schema_valid' => false,
+	],
+	[
+		'name' => 'feature-terms-is-a-list',
+		'description' => '«feature_terms» llega como lista vacía en lugar de objeto.',
+		'jws' => $signed(array_replace($featureContents['without-features'], ['feature_terms' => []])),
+		'verifier' => $testA,
+		'expected_error' => 'invalid_content',
+		'schema_valid' => false,
+	],
+	[
+		'name' => 'feature-terms-is-null',
+		'description' => '«feature_terms» vacío (null) en lugar de objeto.',
+		'jws' => $signed(array_replace($featureContents['without-features'], ['feature_terms' => null])),
+		'verifier' => $testA,
+		'expected_error' => 'invalid_content',
+		'schema_valid' => false,
+	],
+];
+
+// Evaluación de una función en un instante exacto (§4.1). «expected_reason» dice qué condición decide:
+// active (antes de «until»), grace (en su tolerancia), license_revoked (1), license_expired (2),
+// not_in_features, without_terms o malformed_terms (3) y expired (4). Las dos primeras son «activa».
+$evaluation = fn(string $name, string $license, string $feature, string $now, string $reason): array => [
+	'name' => $name,
+	'license' => $license,
+	'feature' => $feature,
+	'now' => $now,
+	'expected_active' => in_array($reason, ['active', 'grace'], true),
+	'expected_reason' => $reason,
+];
+$featureCases = [
+	// Por plan: hasta el 16 de diciembre a las 06:30 UTC, con 5 días de tolerancia, igual que la licencia.
+	$evaluation(
+		'por plan, un microsegundo antes de su «until»',
+		'cloud-by-plan',
+		'cloud',
+		'2026-12-16T06:29:59.999999Z',
+		'active',
+	),
+	$evaluation(
+		'por plan, en su «until» empieza su tolerancia',
+		'cloud-by-plan',
+		'cloud',
+		'2026-12-16T06:30:00.000000Z',
+		'grace',
+	),
+	$evaluation(
+		'por plan, un microsegundo antes de agotar su tolerancia',
+		'cloud-by-plan',
+		'cloud',
+		'2026-12-21T06:29:59.999999Z',
+		'grace',
+	),
+	// La licencia y la función vencen en el mismo instante: decide la condición 2.
+	$evaluation(
+		'por plan, al vencer la licencia',
+		'cloud-by-plan',
+		'cloud',
+		'2026-12-21T06:30:00.000000Z',
+		'license_expired',
+	),
+	// Agregado en una suscripción vigente hasta febrero: la función vence sola, en el borde exacto.
+	$evaluation(
+		'agregado en suscripción, un microsegundo antes de su corte',
+		'cloud-addon-subscription',
+		'cloud',
+		'2026-12-16T06:29:59.999999Z',
+		'active',
+	),
+	$evaluation(
+		'agregado en suscripción, en su tolerancia',
+		'cloud-addon-subscription',
+		'cloud',
+		'2026-12-16T06:30:00.000000Z',
+		'grace',
+	),
+	$evaluation(
+		'agregado en suscripción, un microsegundo antes de until + 5 días',
+		'cloud-addon-subscription',
+		'cloud',
+		'2026-12-21T06:29:59.999999Z',
+		'grace',
+	),
+	$evaluation(
+		'agregado en suscripción, justo en until + 5 días: vencida',
+		'cloud-addon-subscription',
+		'cloud',
+		'2026-12-21T06:30:00.000000Z',
+		'expired',
+	),
+	// Agregado en una perpetua, que no vence.
+	$evaluation(
+		'agregado en perpetua, vigente',
+		'cloud-addon-perpetual',
+		'cloud',
+		'2026-12-31T18:00:00.000000Z',
+		'active',
+	),
+	$evaluation(
+		'agregado en perpetua, un microsegundo antes de until + 5 días',
+		'cloud-addon-perpetual',
+		'cloud',
+		'2027-01-06T17:59:59.999999Z',
+		'grace',
+	),
+	$evaluation(
+		'agregado en perpetua, justo en until + 5 días: vencida',
+		'cloud-addon-perpetual',
+		'cloud',
+		'2027-01-06T18:00:00.000000Z',
+		'expired',
+	),
+	$evaluation('sin funciones', 'without-features', 'cloud', '2026-11-20T00:00:00.000000Z', 'not_in_features'),
+	$evaluation(
+		'renovada con el agregado en su tolerancia',
+		'cloud-in-grace',
+		'cloud',
+		'2026-12-18T18:00:00.000000Z',
+		'grace',
+	),
+	$evaluation('renovada con el agregado vencido', 'cloud-expired', 'cloud', '2027-01-10T18:00:00.000000Z', 'expired'),
+	$evaluation(
+		'una función desconocida no cambia «cloud»',
+		'unknown-feature',
+		'cloud',
+		'2026-11-20T00:00:00.000000Z',
+		'active',
+	),
+	$evaluation(
+		'licencia revocada con «cloud» vigente',
+		'cloud-closing-deactivated',
+		'cloud',
+		'2026-11-21T00:00:00.000000Z',
+		'license_revoked',
+	),
+	// Contenidos que el servidor nunca firma.
+	$evaluation(
+		'licencia 1.0 con «cloud» y sin condiciones',
+		'v1-0-cloud-without-terms',
+		'cloud',
+		'2026-11-20T00:00:00.000000Z',
+		'without_terms',
+	),
+	$evaluation(
+		'licencia 1.0 que trae «feature_terms»',
+		'v1-0-with-feature-terms',
+		'cloud',
+		'2026-11-20T00:00:00.000000Z',
+		'without_terms',
+	),
+	$evaluation(
+		'licencia en su tolerancia con «cloud» vigente',
+		'cloud-beyond-license',
+		'cloud',
+		'2026-12-21T06:29:59.999999Z',
+		'active',
+	),
+	$evaluation(
+		'licencia vencida con «cloud» vigente',
+		'cloud-beyond-license',
+		'cloud',
+		'2026-12-21T06:30:00.000000Z',
+		'license_expired',
+	),
+	$evaluation(
+		'«cloud» en «feature_terms» sin pareja en «features»',
+		'cloud-terms-without-feature',
+		'cloud',
+		'2026-11-20T00:00:00.000000Z',
+		'not_in_features',
+	),
+	$evaluation(
+		'«cloud» en «features» sin pareja en «feature_terms»',
+		'cloud-feature-without-terms',
+		'cloud',
+		'2026-11-20T00:00:00.000000Z',
+		'without_terms',
+	),
+];
+foreach ($malformedTerms as $feature => [$description, , $reason]) {
+	$featureCases[] = $evaluation($description, 'malformed-terms', $feature, '2026-11-20T00:00:00.000000Z', $reason);
+}
+// La condición de «cloud» misma (etapa 7), en el mismo instante, dentro de su until.
+foreach (
+	[
+		'cloud-source-unknown' => ['«cloud» con una «source» desconocida', 'active'],
+		'cloud-source-empty' => ['«cloud» con «source» vacía', 'malformed_terms'],
+		'cloud-terms-extra-field' => ['«cloud» con un campo de más en su condición', 'malformed_terms'],
+		'cloud-grace-out-of-range' => ['«cloud» con «grace_days» fuera de rango', 'malformed_terms'],
+	]
+	as $license => [$description, $reason]
+) {
+	$featureCases[] = $evaluation($description, $license, 'cloud', '2026-11-20T00:00:00.000000Z', $reason);
+}
+
+// Compatibilidad (§13): el verificador de la etiqueta v1.0.0 acepta todas las licencias de las dos listas
+// anteriores, con y sin «cloud», y rechaza por el mismo motivo lo que rechaza el verificador 1.1. Lo
+// comprueba tests/Unit/LegacyVerifierCompatibilityTest.php con ese verificador, sacado de la etiqueta.
+$legacy = [
+	'tag' => 'v1.0.0',
+	'verifier' => 'contracts/v1/verify/',
+	'accepted_licenses' => [...array_keys($featureLicenses), ...array_keys($edgeLicenses)],
+	'rejected_licenses' => [],
+];
+
+// ---------------------------------------------------------------------------------------------
+// Desbloqueo de hora «.unlock» (secciones 3, 5.6 y 9.3)
+// ---------------------------------------------------------------------------------------------
+
+// Para la instalación a y su licencia aceptada más reciente, «cloud-by-plan». Firmado el 30 de noviembre a
+// las 18:00 UTC; vale 24 horas.
+$unlockContent = [
+	'schema_version' => '1.1',
+	'product_id' => 'adel_pos',
+	'environment' => 'test',
+	'unlock_id' => '77777777-7777-4777-8777-777777777701',
+	'license_id' => $cloudByPlan['license_id'],
+	'activation_id' => $cloudByPlan['activation_id'],
+	'server_id' => $installations['a']['server_id'],
+	'installation_public_key' => $installations['a']['public_key'],
+	'issued_at' => '2026-11-30T18:00:00.000000Z',
+	'expires_at' => '2026-12-01T18:00:00.000000Z',
+];
+$unlocks = [
+	'valid' =>
+		[
+			'name' => 'valid',
+			'kid' => $kid,
+			'installation' => 'installation-fixture-a',
+			'license' => 'cloud-by-plan',
+			'content' => $unlockContent,
+		] + jws($kid, $signingKeys[$kid], $unlockContent, UNLOCK_TYPE),
+];
+$validUnlock = $unlocks['valid']['jws'];
+$signedUnlock = fn(array $content, string $withKid = 'adelpos-test-fixture-a', ?string $withKey = null): string => jws(
+	$withKid,
+	$signingKeys[$withKey ?? $withKid],
+	$content,
+	UNLOCK_TYPE,
+)['jws'];
+$otherUnlock = fn(string $number, array $changes): string => $signedUnlock(
+	array_replace($unlockContent, ['unlock_id' => '77777777-7777-4777-8777-7777777777' . $number], $changes),
+);
+[$unlockHeader, $unlockSegment, $unlockSignature] = explode('.', $validUnlock);
+$badUnlockSignature = sodium_base642bin($unlockSignature, SODIUM_BASE64_VARIANT_URLSAFE_NO_PADDING);
+$badUnlockSignature[0] = chr(ord($badUnlockSignature[0]) ^ 1);
+$withoutExpiry = $unlockContent;
+unset($withoutExpiry['expires_at']);
+
+// La instalación tiene una última hora confiable adelantada (1 de marzo de 2027). «expected_last_trusted_time»
+// es la que queda: la «issued_at» del desbloqueo si se acepta, aunque sea menor, o la misma si se rechaza.
+// La hora local del equipo debe estar entre issued_at − 10 minutos (incluido) y expires_at (excluido).
+// «schema_valid» dice si el contenido cumple el esquema de lo que dice ser: unlock.schema.json, o
+// license.schema.json si se presenta como licencia.
+$unlockCase = function (
+	string $name,
+	string $description,
+	string $jws,
+	string $clock,
+	string $expected,
+	bool $schemaValid,
+	array $changes = [],
+): array {
+	$trusted = '2027-03-01T00:00:00.000000Z';
+	return array_replace(
+		[
+			'name' => $name,
+			'description' => $description,
+			'presented_as' => 'unlock',
+			'jws' => $jws,
+			'verifier' => ['environment' => 'test', 'installation' => 'installation-fixture-a'],
+			'latest_license' => 'cloud-by-plan',
+			'used_unlock_ids' => [],
+			'local_clock' => $clock,
+			'last_trusted_time' => $trusted,
+			'expected' => $expected,
+			'expected_last_trusted_time' => $expected === 'accepted' ? '2026-11-30T18:00:00.000000Z' : $trusted,
+			'schema_valid' => $schemaValid,
+		],
+		$changes,
+	);
+};
+$fiveAfter = '2026-11-30T18:05:00.000000Z';
+$unlockCases = [
+	$unlockCase(
+		'valid',
+		'Desbloqueo válido: la última hora confiable pasa a ser «issued_at», aunque sea menor que la guardada.',
+		$validUnlock,
+		$fiveAfter,
+		'accepted',
+		true,
+	),
+	$unlockCase(
+		'local-clock-at-issued-at-minus-10-minutes',
+		'La hora local está justo 10 minutos antes de «issued_at»: el extremo se incluye.',
+		$validUnlock,
+		'2026-11-30T17:50:00.000000Z',
+		'accepted',
+		true,
+	),
+	$unlockCase(
+		'local-clock-before-issued-at-minus-10-minutes',
+		'La hora local está un microsegundo antes de issued_at − 10 minutos.',
+		$validUnlock,
+		'2026-11-30T17:49:59.999999Z',
+		'unlock_not_yet_valid',
+		true,
+	),
+	$unlockCase(
+		'local-clock-one-microsecond-before-expiry',
+		'La hora local está un microsegundo antes de «expires_at».',
+		$validUnlock,
+		'2026-12-01T17:59:59.999999Z',
+		'accepted',
+		true,
+	),
+	$unlockCase(
+		'expired',
+		'La hora local llegó a «expires_at»: es exclusivo, como todos los vencimientos del contrato.',
+		$validUnlock,
+		'2026-12-01T18:00:00.000000Z',
+		'unlock_expired',
+		true,
+	),
+	$unlockCase(
+		'altered-signature',
+		'Un bit de la firma cambiado.',
+		$unlockHeader . '.' . $unlockSegment . '.' . base64Url($badUnlockSignature),
+		$fiveAfter,
+		'invalid_signature',
+		true,
+	),
+	$unlockCase(
+		'other-installation',
+		'Desbloqueo válido presentado en otra computadora: otra identidad y otra llave.',
+		$validUnlock,
+		$fiveAfter,
+		'other_installation',
+		true,
+		['verifier' => ['environment' => 'test', 'installation' => 'installation-fixture-b']],
+	),
+	$unlockCase(
+		'other-server-id',
+		'La llave de la instalación con la identidad de otra computadora.',
+		$otherUnlock('02', ['server_id' => $installations['b']['server_id']]),
+		$fiveAfter,
+		'other_installation',
+		true,
+	),
+	$unlockCase(
+		'other-installation-key',
+		'La identidad de la instalación con la llave de otra computadora.',
+		$otherUnlock('03', ['installation_public_key' => $installations['b']['public_key']]),
+		$fiveAfter,
+		'other_installation',
+		true,
+	),
+	$unlockCase(
+		'other-activation',
+		'La misma licencia con otra activación, por ejemplo la anterior a una transferencia.',
+		$otherUnlock('04', ['activation_id' => '30000000-0000-4000-8000-000000000199']),
+		$fiveAfter,
+		'other_activation',
+		true,
+	),
+	$unlockCase(
+		'other-license',
+		'Otra licencia con la misma activación.',
+		$otherUnlock('05', ['license_id' => '10000000-0000-4000-8000-000000000199']),
+		$fiveAfter,
+		'other_activation',
+		true,
+	),
+	$unlockCase(
+		'no-accepted-license',
+		'La instalación no ha aceptado ninguna licencia: no hay licencia con qué compararlo.',
+		$validUnlock,
+		$fiveAfter,
+		'other_activation',
+		true,
+		['latest_license' => null],
+	),
+	$unlockCase(
+		'reused-unlock-id',
+		'El mismo «unlock_id» ya se usó en esta instalación.',
+		$validUnlock,
+		$fiveAfter,
+		'unlock_reused',
+		true,
+		['used_unlock_ids' => [$unlockContent['unlock_id']]],
+	),
+	$unlockCase(
+		'test-unlock-on-production-installation',
+		'Un desbloqueo de prueba presentado a una instalación de producción.',
+		$validUnlock,
+		$fiveAfter,
+		'unknown_kid',
+		true,
+		['verifier' => ['environment' => 'production', 'installation' => 'installation-fixture-a']],
+	),
+	$unlockCase(
+		'environment-does-not-match-kid',
+		'El contenido dice «production» y lo firma una llave de pruebas.',
+		$otherUnlock('06', ['environment' => 'production']),
+		$fiveAfter,
+		'environment_mismatch',
+		true,
+	),
+	$unlockCase(
+		'other-product',
+		'Desbloqueo bien firmado de otro producto.',
+		$otherUnlock('07', ['product_id' => 'otro_producto']),
+		$fiveAfter,
+		'other_product',
+		false,
+	),
+	$unlockCase(
+		'extra-field',
+		'Sobra un campo: el contenido de un desbloqueo es exacto.',
+		$otherUnlock('08', ['reason' => 'Equipo con la fecha adelantada']),
+		$fiveAfter,
+		'invalid_content',
+		false,
+	),
+	$unlockCase(
+		'missing-field',
+		'Falta «expires_at».',
+		$signedUnlock(array_replace($withoutExpiry, ['unlock_id' => '77777777-7777-4777-8777-777777777709'])),
+		$fiveAfter,
+		'invalid_content',
+		false,
+	),
+	$unlockCase(
+		'local-time-with-offset',
+		'«issued_at» con desfase horario en lugar de UTC terminado en «Z».',
+		$otherUnlock('10', ['issued_at' => '2026-11-30T12:00:00.000000-06:00']),
+		$fiveAfter,
+		'invalid_content',
+		false,
+	),
+	$unlockCase(
+		'schema-version-1-0',
+		'«schema_version» 1.0: el desbloqueo existe desde la 1.1 y su contenido es exacto.',
+		$otherUnlock('11', ['schema_version' => '1.0']),
+		$fiveAfter,
+		'invalid_content',
+		false,
+	),
+	$unlockCase(
+		'schema-version-2',
+		'«schema_version» 2.0: incompatible, como en una licencia.',
+		$otherUnlock('12', ['schema_version' => '2.0']),
+		$fiveAfter,
+		'incompatible_schema',
+		false,
+	),
+	// El «typ» cruzado, en los dos sentidos (§3).
+	$unlockCase(
+		'license-presented-as-unlock',
+		'Una licencia válida de la instalación presentada como desbloqueo.',
+		$featureLicenses['cloud-by-plan']['jws'],
+		$fiveAfter,
+		'invalid_header',
+		false,
+	),
+	$unlockCase(
+		'unlock-presented-as-license',
+		'Un desbloqueo válido presentado como licencia.',
+		$validUnlock,
+		$fiveAfter,
+		'invalid_header',
+		false,
+		[
+			'presented_as' => 'license',
+			'latest_license' => null,
+			'local_clock' => null,
+			'last_trusted_time' => null,
+			'expected_last_trusted_time' => null,
+		],
+	),
+];
+// El verificador de v1.0.0 tampoco acepta un valor de «features» distinto de true, ni un desbloqueo como licencia.
+$negativeByName = array_column($featureNegative, null, 'name');
+$unlockCaseByName = array_column($unlockCases, null, 'name');
+$legacy['rejected_licenses'] = [
+	[
+		'name' => 'feature-value-false',
+		'jws' => $negativeByName['feature-value-false']['jws'],
+		'expected_error' => 'invalid_content',
+	],
+	[
+		'name' => 'feature-value-text',
+		'jws' => $negativeByName['feature-value-text']['jws'],
+		'expected_error' => 'invalid_content',
+	],
+	[
+		'name' => 'unlock-presented-as-license',
+		'jws' => $unlockCaseByName['unlock-presented-as-license']['jws'],
+		'expected_error' => 'invalid_header',
+	],
+];
+
+// ---------------------------------------------------------------------------------------------
+// Reintentos (sección 8.7): el mismo «request_id» con otro desafío responde 409 REQUEST_CONFLICT
+// ---------------------------------------------------------------------------------------------
+
+// El servidor compara el contenido con el guardado antes de verificar la prueba: no la verifica ni consume
+// el desafío nuevo. Los desafíos los crea el servidor al azar, así que el caso no se puede repetir tal cual
+// contra un servidor real: documenta los pasos y el resultado esperado. Las cuatro pruebas son válidas.
+$conflictChallenge = fn(int $number, string $serverTime, string $expires): array => [
+	'challenge_id' => '55555555-5555-4555-8555-55555555556' . $number,
+	'nonce' => base64Url(hash('sha256', 'ADELPOS LICENSE PUBLIC TEST NONCE conflict ' . $number, true)),
+	'expires_at' => $expires,
+	'server_time' => $serverTime,
+];
+$firstChallenge = $conflictChallenge(1, '2026-11-16T06:30:00.000000Z', '2026-11-16T06:35:00.000000Z');
+$secondChallenge = $conflictChallenge(2, '2026-11-16T06:31:00.000000Z', '2026-11-16T06:36:00.000000Z');
+$conflictStep = function (
+	string $description,
+	array $challenge,
+	string $requestId,
+	int $status,
+	?array $error,
+	?int $sameAs,
+) use ($installations): array {
+	$request = [
+		'request_id' => $requestId,
+		'product_id' => 'adel_pos',
+		'license_key' => 'K7M-9R3X-6TVP-8CHD',
+		'server_id' => $installations['a']['server_id'],
+		'installation_public_key' => $installations['a']['public_key'],
+		'challenge_id' => $challenge['challenge_id'],
+		'proof' => '',
+		'app_version' => '0.12.0',
+	];
+	$message = implode("\n", [
+		PROOF_PREFIX,
+		'activate',
+		$challenge['challenge_id'],
+		$challenge['nonce'],
+		'adel_pos',
+		$request['server_id'],
+		'-',
+	]);
+	$request['proof'] = sign($installations['a'], $message);
+	return [
+		'description' => $description,
+		'challenge' => $challenge,
+		'proof_message' => $message,
+		'request' => $request,
+		'request_json' => jsonText($request),
+		'expected_status' => $status,
+		'expected_error' => $error,
+		'expected_same_response_as_step' => $sameAs,
+	];
+};
+$requestConflicts = [
+	[
+		'name' => 'same-request-id-other-challenge',
+		'description' =>
+			'Dos peticiones de activate con el mismo request_id, desafíos distintos y pruebas válidas. La segunda ' .
+			'recibe 409 REQUEST_CONFLICT sin verificar su prueba y sin consumir su desafío. «message» es ' .
+			'informativo y no se compara. Los pasos se numeran desde 0.',
+		'path' => '/v1/activations',
+		'action' => 'activate',
+		'installation' => 'installation-fixture-a',
+		'steps' => [
+			$conflictStep(
+				'Primera petición con el desafío 1: activa y guarda la respuesta.',
+				$firstChallenge,
+				'44444444-4444-4444-8444-444444444451',
+				200,
+				null,
+				null,
+			),
+			$conflictStep(
+				'El mismo request_id con el desafío 2, bien firmado: otro contenido. 409 REQUEST_CONFLICT; el desafío 2 ' .
+					'sigue sin usar.',
+				$secondChallenge,
+				'44444444-4444-4444-8444-444444444451',
+				409,
+				[
+					'code' => 'REQUEST_CONFLICT',
+					'request_id' => '44444444-4444-4444-8444-444444444451',
+					'details' => new stdClass(),
+				],
+				null,
+			),
+			$conflictStep(
+				'Reintento idéntico a la primera petición: la misma respuesta guardada, byte por byte.',
+				$firstChallenge,
+				'44444444-4444-4444-8444-444444444451',
+				200,
+				null,
+				0,
+			),
+			$conflictStep(
+				'Para usar el desafío 2, AD-EL POS genera un request_id nuevo: el desafío sigue disponible y la misma ' .
+					'instalación recibe su revisión vigente.',
+				$secondChallenge,
+				'44444444-4444-4444-8444-444444444452',
+				200,
+				null,
+				null,
+			),
+		],
+	],
+];
+
+// ---------------------------------------------------------------------------------------------
+// Cobros de ADEL POS Cloud (secciones 5.1 y 11.5). Los calcula solo el servidor: cada resultado está
+// calculado a mano, como las fechas y las bonificaciones.
+//
+//   Suscripción: los cortes son los de la licencia (su día ancla y su hora local, cada mes).
+//     Primer pago: c = primer corte cuya fecha local es posterior a la del pago; c0 = c − 1 mes;
+//     días_restantes = de la fecha del pago (incluida) a la de c (excluida); días_periodo = de c0 a c;
+//     monto = precio × días_restantes ÷ días_periodo, al centavo con la mitad hacia arriba; until = c.
+//   Perpetua: primer pago por el mes completo; el ancla es el instante del pago; until = pago + 1 mes.
+//   Pagos siguientes: límite = until + 5 × 24 h, exclusivo. Antes del límite, until + 1 mes con el ancla, por
+//     el precio completo, desde el until anterior. Desde el límite: en suscripción, otra vez proporcional;
+//     en perpetua, ancla nueva en el pago y until = pago + 1 mes.
+//   Tope: en suscripción, un until posterior a «expires_at» de la licencia se rechaza; igual sí se permite.
+//
+// En un pago rechazado, los demás campos son el cálculo que lo hizo rechazar.
+// Monterrey va en UTC-6 todo el año. Nueva York cambia al horario de verano el 14 de marzo de 2027 a las
+// 02:00 (07:00 UTC, las 02:30 no existen) y vuelve el 7 de noviembre de 2027 a las 02:00 (06:00 UTC, la hora
+// de 01:00 a 02:00 se repite).
+// ---------------------------------------------------------------------------------------------
+
+$newYork = 'America/New_York';
+$subscriptionAnchor = fn(string $expires, int $day, string $time): array => [
+	'license_type' => 'subscription',
+	'expires_at' => $expires,
+	'anchor_day' => $day,
+	'anchor_local_time' => $time,
+];
+$perpetualLicense = ['license_type' => 'perpetual'];
+$addonState = fn(string $until, int $day, string $time): array => [
+	'until' => $until,
+	'anchor_day' => $day,
+	'anchor_local_time' => $time,
+];
+$cloudCharge = fn(
+	string $name,
+	string $description,
+	string $zone,
+	?string $price,
+	array $license,
+	?array $addon,
+	string $paid,
+	array $expected,
+): array => [
+	'name' => $name,
+	'description' => $description,
+	'time_zone' => $zone,
+	'monthly_price' => $price,
+	'license' => $license,
+	'addon' => $addon,
+	'paid_at' => $paid,
+	'expected' => $expected,
+];
+// $days es [días_restantes, días_periodo] si el cobro es proporcional, o null si no.
+$quote = fn(
+	string $result,
+	string $kind,
+	?array $days,
+	?string $amount,
+	string $from,
+	string $until,
+	int $day,
+	string $time,
+): array => [
+	'result' => $result,
+	'reason' => $result === 'refused' ? 'exceeds_license_period' : null,
+	'kind' => $kind,
+	'prorated' => $days !== null,
+	'days_remaining' => $days[0] ?? null,
+	'days_period' => $days[1] ?? null,
+	'amount' => $amount,
+	'covers_from' => $from,
+	'until' => $until,
+	'anchor_day' => $day,
+	'anchor_local_time' => $time,
+];
+// Licencias con cortes el 16 a las 10:00 de Monterrey (16:00 UTC).
+$annual16 = $subscriptionAnchor('2027-11-16T16:00:00.000000Z', 16, $ten);
+$leap16 = $subscriptionAnchor('2028-11-16T16:00:00.000000Z', 16, $ten);
+$quarterly16 = $subscriptionAnchor('2027-02-16T16:00:00.000000Z', 16, $ten);
+// Cortes el 31 a las 10:00 de Monterrey: 31 de enero, 28 de febrero, 31 de marzo…
+$annual31 = $subscriptionAnchor('2028-01-31T16:00:00.000000Z', 31, $ten);
+// Cortes el 14 a las 02:30 de Nueva York.
+$newYork14 = $subscriptionAnchor('2027-11-14T07:30:00.000000Z', 14, '02:30:00.000000');
+$noon = '12:00:00.000000';
+$cloudCharges = [
+	// Primer pago en suscripción, proporcional.
+	$cloudCharge(
+		'primer pago en suscripción, periodo de 30 días',
+		'El ejemplo de §11.5. c = 16 de diciembre; c0 = 16 de noviembre: 30 días. Del 1 al 16 de diciembre: 15 ' .
+			'días. 300.00 × 15 ÷ 30 = 150.00.',
+		$monterrey,
+		'300.00',
+		$annual16,
+		null,
+		'2026-12-01T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'first',
+			[15, 30],
+			'150.00',
+			'2026-12-01T18:00:00.000000Z',
+			'2026-12-16T16:00:00.000000Z',
+			16,
+			$ten,
+		),
+	),
+	$cloudCharge(
+		'primer pago en suscripción, periodo de 28 días',
+		'c = 16 de marzo de 2027; c0 = 16 de febrero: 28 días. Del 3 al 16 de marzo: 13 días. 300.00 × 13 ÷ 28 ' .
+			'= 139.2857… → 139.29.',
+		$monterrey,
+		'300.00',
+		$annual16,
+		null,
+		'2027-03-03T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'first',
+			[13, 28],
+			'139.29',
+			'2027-03-03T18:00:00.000000Z',
+			'2027-03-16T16:00:00.000000Z',
+			16,
+			$ten,
+		),
+	),
+	$cloudCharge(
+		'primer pago en suscripción, periodo de 29 días',
+		'Año bisiesto. c = 16 de marzo de 2028; c0 = 16 de febrero: 29 días. Del 20 de febrero al 16 de marzo: 25 ' .
+			'días. 300.00 × 25 ÷ 29 = 258.6206… → 258.62.',
+		$monterrey,
+		'300.00',
+		$leap16,
+		null,
+		'2028-02-20T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'first',
+			[25, 29],
+			'258.62',
+			'2028-02-20T18:00:00.000000Z',
+			'2028-03-16T16:00:00.000000Z',
+			16,
+			$ten,
+		),
+	),
+	$cloudCharge(
+		'primer pago en suscripción, periodo de 31 días',
+		'c = 16 de enero de 2027; c0 = 16 de diciembre: 31 días. Del 31 de diciembre al 16 de enero: 16 días. ' .
+			'300.00 × 16 ÷ 31 = 154.8387… → 154.84.',
+		$monterrey,
+		'300.00',
+		$annual16,
+		null,
+		'2026-12-31T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'first',
+			[16, 31],
+			'154.84',
+			'2026-12-31T18:00:00.000000Z',
+			'2027-01-16T16:00:00.000000Z',
+			16,
+			$ten,
+		),
+	),
+	$cloudCharge(
+		'pago el mismo día del corte, después de su hora',
+		'Pagar el día del corte cubre el periodo completo: la fecha del 16 de diciembre no es posterior a la del ' .
+			'pago, así que c = 16 de enero. 31 de 31 días: 300.00.',
+		$monterrey,
+		'300.00',
+		$annual16,
+		null,
+		'2026-12-16T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'first',
+			[31, 31],
+			'300.00',
+			'2026-12-16T18:00:00.000000Z',
+			'2027-01-16T16:00:00.000000Z',
+			16,
+			$ten,
+		),
+	),
+	$cloudCharge(
+		'pago el mismo día del corte, antes de su hora',
+		'A las 08:00 del 16 de diciembre, antes del corte de las 10:00: se comparan fechas, no instantes, y c = ' .
+			'16 de enero. 31 de 31 días: 300.00.',
+		$monterrey,
+		'300.00',
+		$annual16,
+		null,
+		'2026-12-16T14:00:00.000000Z',
+		$quote(
+			'charged',
+			'first',
+			[31, 31],
+			'300.00',
+			'2026-12-16T14:00:00.000000Z',
+			'2027-01-16T16:00:00.000000Z',
+			16,
+			$ten,
+		),
+	),
+	$cloudCharge(
+		'pago el día anterior al corte',
+		'c = 16 de diciembre; c0 = 16 de noviembre: 30 días. Del 15 al 16 de diciembre: 1 día. 300.00 × 1 ÷ 30 ' .
+			'= 10.00.',
+		$monterrey,
+		'300.00',
+		$annual16,
+		null,
+		'2026-12-15T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'first',
+			[1, 30],
+			'10.00',
+			'2026-12-15T18:00:00.000000Z',
+			'2026-12-16T16:00:00.000000Z',
+			16,
+			$ten,
+		),
+	),
+	$cloudCharge(
+		'precio vacío',
+		'El mismo cálculo del primer caso sin precio del agregado: no hay monto sugerido.',
+		$monterrey,
+		null,
+		$annual16,
+		null,
+		'2026-12-01T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'first',
+			[15, 30],
+			null,
+			'2026-12-01T18:00:00.000000Z',
+			'2026-12-16T16:00:00.000000Z',
+			16,
+			$ten,
+		),
+	),
+	// Pagos siguientes en suscripción. El agregado vale hasta el 16 de diciembre a las 10:00; el límite de su
+	// tolerancia es el 21 de diciembre a las 10:00 (16:00 UTC), exclusivo.
+	$cloudCharge(
+		'pago siguiente en suscripción, antes del corte',
+		'Antes del límite: un mes más con el ancla de la licencia, por el precio completo, desde el until anterior.',
+		$monterrey,
+		'300.00',
+		$annual16,
+		$addonState('2026-12-16T16:00:00.000000Z', 16, $ten),
+		'2026-12-14T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'next',
+			null,
+			'300.00',
+			'2026-12-16T16:00:00.000000Z',
+			'2027-01-16T16:00:00.000000Z',
+			16,
+			$ten,
+		),
+	),
+	$cloudCharge(
+		'pago siguiente en suscripción, un microsegundo antes del límite',
+		'Todavía dentro de la tolerancia: cuenta como pago en tiempo.',
+		$monterrey,
+		'300.00',
+		$annual16,
+		$addonState('2026-12-16T16:00:00.000000Z', 16, $ten),
+		'2026-12-21T15:59:59.999999Z',
+		$quote(
+			'charged',
+			'next',
+			null,
+			'300.00',
+			'2026-12-16T16:00:00.000000Z',
+			'2027-01-16T16:00:00.000000Z',
+			16,
+			$ten,
+		),
+	),
+	$cloudCharge(
+		'pago siguiente en suscripción, justo en el límite: fuera de tolerancia',
+		'El límite es exclusivo: se cobra otra vez proporcional, con los cortes de la licencia. c = 16 de enero; ' .
+			'c0 = 16 de diciembre: 31 días. Del 21 de diciembre al 16 de enero: 26 días. 300.00 × 26 ÷ 31 = ' .
+			'251.6129… → 251.61.',
+		$monterrey,
+		'300.00',
+		$annual16,
+		$addonState('2026-12-16T16:00:00.000000Z', 16, $ten),
+		'2026-12-21T16:00:00.000000Z',
+		$quote(
+			'charged',
+			'late',
+			[26, 31],
+			'251.61',
+			'2026-12-21T16:00:00.000000Z',
+			'2027-01-16T16:00:00.000000Z',
+			16,
+			$ten,
+		),
+	),
+	// Perpetua: el ancla es el primer pago, el 1 de diciembre a las 12:00 de Monterrey.
+	$cloudCharge(
+		'primer pago en perpetua',
+		'Mes completo. El ancla es el instante del pago: día 1 a las 12:00. until = 1 de enero a las 12:00.',
+		$monterrey,
+		'300.00',
+		$perpetualLicense,
+		null,
+		'2026-12-01T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'first',
+			null,
+			'300.00',
+			'2026-12-01T18:00:00.000000Z',
+			'2027-01-01T18:00:00.000000Z',
+			1,
+			$noon,
+		),
+	),
+	$cloudCharge(
+		'pago siguiente en perpetua, dentro de la tolerancia',
+		'Vence el 1 de enero; límite el 6 de enero a las 12:00. El 4 de enero es pago en tiempo: un mes más con ' .
+			'el ancla del agregado.',
+		$monterrey,
+		'300.00',
+		$perpetualLicense,
+		$addonState('2027-01-01T18:00:00.000000Z', 1, $noon),
+		'2027-01-04T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'next',
+			null,
+			'300.00',
+			'2027-01-01T18:00:00.000000Z',
+			'2027-02-01T18:00:00.000000Z',
+			1,
+			$noon,
+		),
+	),
+	$cloudCharge(
+		'pago siguiente en perpetua, fuera de tolerancia',
+		'El 10 de enero a las 14:00 ya pasó el límite: el ancla nueva es el pago (día 10 a las 14:00) y until = ' .
+			'10 de febrero a las 14:00, por el precio completo.',
+		$monterrey,
+		'300.00',
+		$perpetualLicense,
+		$addonState('2027-01-01T18:00:00.000000Z', 1, $noon),
+		'2027-01-10T20:00:00.000000Z',
+		$quote(
+			'charged',
+			'late',
+			null,
+			'300.00',
+			'2027-01-10T20:00:00.000000Z',
+			'2027-02-10T20:00:00.000000Z',
+			10,
+			'14:00:00.000000',
+		),
+	),
+	// Tope de «expires_at»: la licencia trimestral vence el 16 de febrero de 2027 a las 10:00.
+	$cloudCharge(
+		'tope: el primer corte coincide con el vencimiento de la licencia',
+		'c = 16 de febrero, igual a «expires_at»: se permite. c0 = 16 de enero: 31 días. Del 1 al 16 de febrero: ' .
+			'15 días. 300.00 × 15 ÷ 31 = 145.1612… → 145.16.',
+		$monterrey,
+		'300.00',
+		$quarterly16,
+		null,
+		'2027-02-01T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'first',
+			[15, 31],
+			'145.16',
+			'2027-02-01T18:00:00.000000Z',
+			'2027-02-16T16:00:00.000000Z',
+			16,
+			$ten,
+		),
+	),
+	$cloudCharge(
+		'tope: el pago siguiente llega justo al vencimiento de la licencia',
+		'De 16 de enero a 16 de febrero, igual a «expires_at»: se permite.',
+		$monterrey,
+		'300.00',
+		$quarterly16,
+		$addonState('2027-01-16T16:00:00.000000Z', 16, $ten),
+		'2027-01-14T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'next',
+			null,
+			'300.00',
+			'2027-01-16T16:00:00.000000Z',
+			'2027-02-16T16:00:00.000000Z',
+			16,
+			$ten,
+		),
+	),
+	$cloudCharge(
+		'tope: el primer corte pasaría del vencimiento de la licencia',
+		'Se paga el 16 de febrero a las 08:00, el día del corte: c = 16 de marzo, después de «expires_at». No se ' .
+			'registra; primero hay que renovar la licencia.',
+		$monterrey,
+		'300.00',
+		$quarterly16,
+		null,
+		'2027-02-16T14:00:00.000000Z',
+		$quote(
+			'refused',
+			'first',
+			[28, 28],
+			'300.00',
+			'2027-02-16T14:00:00.000000Z',
+			'2027-03-16T16:00:00.000000Z',
+			16,
+			$ten,
+		),
+	),
+	$cloudCharge(
+		'tope: el pago siguiente pasaría del vencimiento de la licencia',
+		'El agregado ya llega al 16 de febrero: un mes más sería el 16 de marzo, después de «expires_at». No se ' .
+			'registra.',
+		$monterrey,
+		'300.00',
+		$quarterly16,
+		$addonState('2027-02-16T16:00:00.000000Z', 16, $ten),
+		'2027-02-10T18:00:00.000000Z',
+		$quote(
+			'refused',
+			'next',
+			null,
+			'300.00',
+			'2027-02-16T16:00:00.000000Z',
+			'2027-03-16T16:00:00.000000Z',
+			16,
+			$ten,
+		),
+	),
+	// Día ancla 31.
+	$cloudCharge(
+		'día ancla 31 en suscripción, primer pago en febrero',
+		'Cortes el 31: en febrero de 2027, el 28. c = 28 de febrero; c0 = 31 de enero: 28 días. Del 10 al 28 de ' .
+			'febrero: 18 días. 300.00 × 18 ÷ 28 = 192.8571… → 192.86.',
+		$monterrey,
+		'300.00',
+		$annual31,
+		null,
+		'2027-02-10T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'first',
+			[18, 28],
+			'192.86',
+			'2027-02-10T18:00:00.000000Z',
+			'2027-02-28T16:00:00.000000Z',
+			31,
+			$ten,
+		),
+	),
+	$cloudCharge(
+		'día ancla 31 en suscripción, pago siguiente vuelve al 31',
+		'El ancla no se recorre: del 28 de febrero al 31 de marzo.',
+		$monterrey,
+		'300.00',
+		$annual31,
+		$addonState('2027-02-28T16:00:00.000000Z', 31, $ten),
+		'2027-02-25T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'next',
+			null,
+			'300.00',
+			'2027-02-28T16:00:00.000000Z',
+			'2027-03-31T16:00:00.000000Z',
+			31,
+			$ten,
+		),
+	),
+	$cloudCharge(
+		'día ancla 31 en perpetua, primer pago',
+		'Pago el 31 de enero a las 12:00: el ancla es el día 31 y until = 28 de febrero, el último día del mes.',
+		$monterrey,
+		'300.00',
+		$perpetualLicense,
+		null,
+		'2027-01-31T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'first',
+			null,
+			'300.00',
+			'2027-01-31T18:00:00.000000Z',
+			'2027-02-28T18:00:00.000000Z',
+			31,
+			$noon,
+		),
+	),
+	$cloudCharge(
+		'día ancla 31 en perpetua, pago siguiente vuelve al 31',
+		'Pago en tiempo el 26 de febrero: del 28 de febrero al 31 de marzo.',
+		$monterrey,
+		'300.00',
+		$perpetualLicense,
+		$addonState('2027-02-28T18:00:00.000000Z', 31, $noon),
+		'2027-02-26T18:00:00.000000Z',
+		$quote(
+			'charged',
+			'next',
+			null,
+			'300.00',
+			'2027-02-28T18:00:00.000000Z',
+			'2027-03-31T18:00:00.000000Z',
+			31,
+			$noon,
+		),
+	),
+	// Cambios de horario en la zona del cliente.
+	$cloudCharge(
+		'cambio de horario: el corte cae en una hora que no existe',
+		'Cortes el 14 a las 02:30 de Nueva York. El 14 de marzo de 2027 las 02:30 no existen: el corte es el ' .
+			'primer instante después del salto, las 03:00 EDT (07:00 UTC). c0 = 14 de febrero: 28 días. Del 1 al 14 ' .
+			'de marzo: 13 días. 250.00 × 13 ÷ 28 = 116.0714… → 116.07.',
+		$newYork,
+		'250.00',
+		$newYork14,
+		null,
+		'2027-03-01T17:00:00.000000Z',
+		$quote(
+			'charged',
+			'first',
+			[13, 28],
+			'116.07',
+			'2027-03-01T17:00:00.000000Z',
+			'2027-03-14T07:00:00.000000Z',
+			14,
+			'02:30:00.000000',
+		),
+	),
+	$cloudCharge(
+		'cambio de horario: el pago siguiente conserva la hora ancla',
+		'El corte de marzo cayó a las 03:00, pero el ancla sigue siendo las 02:30: el de abril es el 14 a las ' .
+			'02:30 EDT (06:30 UTC).',
+		$newYork,
+		'250.00',
+		$newYork14,
+		$addonState('2027-03-14T07:00:00.000000Z', 14, '02:30:00.000000'),
+		'2027-03-15T16:00:00.000000Z',
+		$quote(
+			'charged',
+			'next',
+			null,
+			'250.00',
+			'2027-03-14T07:00:00.000000Z',
+			'2027-04-14T06:30:00.000000Z',
+			14,
+			'02:30:00.000000',
+		),
+	),
+	$cloudCharge(
+		'cambio de horario: el corte cae en una hora repetida',
+		'Primer pago de una perpetua el 7 de octubre de 2027 a la 01:30 EDT: el 7 de noviembre la 01:30 se repite ' .
+			'y se usa la primera, en EDT (05:30 UTC).',
+		$newYork,
+		'250.00',
+		$perpetualLicense,
+		null,
+		'2027-10-07T05:30:00.000000Z',
+		$quote(
+			'charged',
+			'first',
+			null,
+			'250.00',
+			'2027-10-07T05:30:00.000000Z',
+			'2027-11-07T05:30:00.000000Z',
+			7,
+			'01:30:00.000000',
+		),
+	),
+];
+
 // ---------------------------------------------------------------------------------------------
 // Archivos
 // ---------------------------------------------------------------------------------------------
@@ -1314,8 +2864,8 @@ foreach ($installations as $name => $installation) {
 	];
 }
 $vectors = [
-	'fixture_version' => '1.0',
-	'contract' => 'Contrato de licencias de AD-EL POS V1.0',
+	'fixture_version' => '1.1',
+	'contract' => 'Contrato de licencias de AD-EL POS V1.1',
 	'warning' => 'SOLO PARA PRUEBAS. Las llaves son públicas: nunca se debe confiar en ellas en producción.',
 	'signing_keys' => $publicKeys,
 	'installations' => $publicInstallations,
@@ -1327,14 +2877,28 @@ $vectors = [
 	'temporal_states' => $temporalStates,
 	'proofs' => $proofs,
 	'offline_requests' => $requests,
+	// Nuevos en la V1.1.
+	'feature_licenses' => array_values($featureLicenses),
+	'feature_edge_licenses' => array_values($edgeLicenses),
+	'feature_negative_licenses' => $featureNegative,
+	'feature_cases' => $featureCases,
+	'legacy_compatibility' => $legacy,
+	'unlocks' => array_values($unlocks),
+	'unlock_cases' => $unlockCases,
+	'request_conflicts' => $requestConflicts,
+	'cloud_charges' => $cloudCharges,
 ];
 
 $directory = __DIR__ . '/fixtures';
-foreach ($licenses as $license) {
+$allLicenses = [...array_values($licenses), ...array_values($featureLicenses), ...array_values($edgeLicenses)];
+foreach ($allLicenses as $license) {
 	writeFixture($directory . '/licenses/' . $license['name'] . '.lic', $license['jws']);
 }
 foreach ($requests as $request) {
 	writeFixture($directory . '/requests/' . $request['action'] . '.licreq', $request['envelope_json']);
+}
+foreach ($unlocks as $unlock) {
+	writeFixture($directory . '/unlocks/' . $unlock['name'] . '.unlock', $unlock['jws']);
 }
 writeFixture(
 	$directory . '/vectors.json',
@@ -1344,11 +2908,14 @@ writeFixture(
 
 // Ningún archivo de una versión anterior debe quedar en la carpeta.
 $expected = ['vectors.json'];
-foreach ($licenses as $license) {
+foreach ($allLicenses as $license) {
 	$expected[] = 'licenses/' . $license['name'] . '.lic';
 }
 foreach ($requests as $request) {
 	$expected[] = 'requests/' . $request['action'] . '.licreq';
+}
+foreach ($unlocks as $unlock) {
+	$expected[] = 'unlocks/' . $unlock['name'] . '.unlock';
 }
 $found = [];
 $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS));
@@ -1376,4 +2943,20 @@ printf(
 	count($temporalStates),
 	count($proofs),
 	count($requests),
+);
+printf(
+	'%s, de la V1.1: %d licencias con funciones, %d licencias que solo evalúa el cliente, ' .
+		'%d casos negativos de funciones, %d evaluaciones de funciones, %d licencias para el verificador v1.0.0, ' .
+		'%d desbloqueo válido, %d casos de desbloqueo, %d caso de reintento y %d cobros de ADEL POS Cloud.' .
+		"\n",
+	in_array('--check', $argv, true) ? 'Comprobado' : 'Generado',
+	count($featureLicenses),
+	count($edgeLicenses),
+	count($featureNegative),
+	count($featureCases),
+	count($legacy['accepted_licenses']),
+	count($unlocks),
+	count($unlockCases),
+	count($requestConflicts),
+	count($cloudCharges),
 );

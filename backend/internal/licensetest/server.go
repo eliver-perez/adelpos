@@ -34,6 +34,11 @@ import (
 // comporta (Behaviors). Además, las pruebas piden errores concretos con FailNext, una respuesta perdida con DropNext,
 // una licencia alterada con AlterNext, y revocan o renuevan como lo haría el panel. La orden de pruebas expone lo mismo
 // en /_prueba/* (control.go).
+//
+// Contrato v1.1.1 (etapa L2, Fase A): firma licencias 1.1 con «feature_terms»; agrega o quita la función «cloud» como
+// el panel (SetCloud, con una revisión nueva); el desafío trae «server_time», que las pruebas pueden desfasar, fijar u
+// omitir sin mover la hora de las demás respuestas (SetChallengeTime); y un request_id repetido con otro contenido
+// recibe 409 REQUEST_CONFLICT antes de verificar la prueba y sin consumir el desafío (§8.7).
 
 // Behaviors es el primer grupo del código comercial y lo que hace la licencia. Un prefijo desconocido es un código
 // inexistente (404 LICENSE_NOT_FOUND).
@@ -68,16 +73,17 @@ type Server struct {
 	// de la §6.3).
 	Now func() time.Time
 
-	mutex       sync.Mutex
-	offset      time.Duration
-	licenses    map[string]*simLicense
-	activations map[string]*simActivation
-	challenges  map[string]*simChallenge
-	replies     map[string]*simReply
-	scripted    []Scripted
-	alterNext   bool
-	dropNext    map[string]bool
-	calls       []Call
+	mutex         sync.Mutex
+	offset        time.Duration
+	challengeTime ChallengeTime
+	licenses      map[string]*simLicense
+	activations   map[string]*simActivation
+	challenges    map[string]*simChallenge
+	replies       map[string]*simReply
+	scripted      []Scripted
+	alterNext     bool
+	dropNext      map[string]bool
+	calls         []Call
 }
 
 // Scripted es un error que el servidor responde a la siguiente petición de una acción (FailNext).
@@ -115,6 +121,8 @@ type simLicense struct {
 	current      *simActivation
 	pendingFrom  *simActivation
 	licenseeName string
+	// cloud es la función «cloud» de la licencia (nil, sin ella); se firma en cada revisión.
+	cloud *CloudOptions
 }
 
 type simActivation struct {
@@ -191,6 +199,61 @@ func (server *Server) SetOffset(offset time.Duration) {
 	server.offset = offset
 }
 
+// ChallengeTime es el «server_time» del desafío (§8.1), solo orientativo. Por omisión es la hora del servidor; las
+// pruebas lo mueven sin tocar la hora de las licencias ni de las demás respuestas (por ejemplo, un desafío con la hora
+// en el futuro que nunca debe subir la última hora confiable).
+type ChallengeTime struct {
+	// Offset se suma a la hora del servidor (que ya incluye SetOffset).
+	Offset time.Duration
+	// Fixed, si no es cero, es el valor exacto (Offset no cuenta).
+	Fixed time.Time
+	// Omit quita el campo, como un servidor de licencias 1.0.
+	Omit bool
+}
+
+// SetChallengeTime fija el «server_time» de los desafíos siguientes. ChallengeTime{} vuelve a la hora del servidor.
+func (server *Server) SetChallengeTime(setting ChallengeTime) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.challengeTime = setting
+}
+
+// SetCloud es agregar, cambiar o quitar (nil) la función «cloud» en el panel: la licencia la firma desde ahora y, si
+// tiene una activación vigente, esta recibe una revisión nueva al consultar (§11.5). Un agregado sin «until» toma el
+// siguiente mes desde ahora, sin pasar del vencimiento de la licencia; por plan sigue el vencimiento de la licencia.
+func (server *Server) SetCloud(licenseKey string, cloud *CloudOptions) error {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	key, err := licensing.NormalizeLicenseKey(licenseKey)
+	if err != nil {
+		return errors.New("el servidor simulado no conoce esa licencia")
+	}
+	license := server.licenses[key]
+	if license == nil {
+		return errors.New("el servidor simulado no conoce esa licencia")
+	}
+	if cloud != nil {
+		copied := *cloud
+		if copied.Source != licensing.FeatureSourcePlan && copied.Until.IsZero() {
+			copied.Until = server.now().AddDate(0, 1, 0)
+			if !license.expiresAt.IsZero() && license.expiresAt.Before(copied.Until) {
+				copied.Until = license.expiresAt
+			}
+		}
+		cloud = &copied
+	}
+	license.cloud = cloud
+	if license.current == nil {
+		return nil
+	}
+	jws, err := server.sign(license, license.current, "")
+	if err != nil {
+		return err
+	}
+	license.current.jws = jws
+	return nil
+}
+
 // Calls son las peticiones recibidas.
 func (server *Server) Calls() []Call {
 	server.mutex.Lock()
@@ -250,6 +313,8 @@ type LicenseState struct {
 	Revoked         bool   `json:"revoked"`
 	ActiveServerID  string `json:"active_server_id"`
 	PendingTransfer bool   `json:"pending_transfer"`
+	// CloudSource es el origen de la función «cloud» que firma (vacío, sin ella).
+	CloudSource string `json:"cloud_source,omitempty"`
 }
 
 // Snapshot es el estado de las licencias simuladas.
@@ -267,6 +332,9 @@ func (server *Server) Snapshot() State {
 		}
 		if license.current != nil {
 			item.ActiveServerID = license.current.serverID
+		}
+		if license.cloud != nil {
+			item.CloudSource = license.cloud.Source
 		}
 		state.Licenses = append(state.Licenses, item)
 	}
@@ -445,11 +513,21 @@ func (server *Server) challenge(body []byte) (int, http.Header, []byte) {
 	}
 	server.challenges[id] = challenge
 	server.record("challenge", "", http.StatusOK, "OK", false)
-	return jsonResponse(http.StatusOK, map[string]string{
+	reply := map[string]string{
 		"challenge_id": id,
 		"nonce":        challenge.nonce,
 		"expires_at":   instant(challenge.expiresAt),
-	})
+	}
+	// server_time (nuevo en 1.1): la hora del servidor al responder, salvo que la prueba la mueva o la quite.
+	switch setting := server.challengeTime; {
+	case setting.Omit:
+		// Sin el campo, como un servidor de licencias 1.0.
+	case !setting.Fixed.IsZero():
+		reply["server_time"] = instant(setting.Fixed)
+	default:
+		reply["server_time"] = instant(server.now().Add(setting.Offset))
+	}
+	return jsonResponse(http.StatusOK, reply)
 }
 
 // operationRequest son los campos de activate, transfer, refresh y deactivate.
@@ -672,6 +750,7 @@ func (server *Server) sign(license *simLicense, activation *simActivation, reaso
 		LicenseID:      license.id,
 		ActivationID:   activation.id,
 		LicenseeName:   license.licenseeName,
+		Cloud:          license.cloud,
 	}
 	if reason != "" {
 		options.Status = "revoked"

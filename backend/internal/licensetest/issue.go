@@ -16,6 +16,10 @@ import (
 // Emisor de licencias de prueba: un .lic firmado con una llave de vectors.json para una instalación concreta (su
 // server_id y su llave pública), con el contenido exacto de la §4. Sirve para poner el Go temporal de las pruebas en
 // cualquier estado importándolo por license/import: vigente, tolerancia, vencida, revocada o con 0 comanderos.
+//
+// Desde la etapa L2 firma el contenido 1.1 (contrato v1.1.1): siempre con «feature_terms» y, si se pide, con la
+// función «cloud» por plan, por agregado o con cualquier otro origen (CloudOptions). También firma licencias 1.0 (sin
+// «feature_terms»), como las que ya están activadas en una instalación de la L1.
 
 // Tipos de licencia (§4).
 const (
@@ -68,6 +72,24 @@ type IssueOptions struct {
 	ActivationID string
 	// LicenseeName (por omisión «Restaurante de prueba»).
 	LicenseeName string
+	// SchemaVersion: «1.1» (por omisión, lo que firma el servidor de licencias v1.1.1) o «1.0» (sin «feature_terms»).
+	SchemaVersion string
+	// Cloud es la función «cloud» (§4.1 y §11.5); nil, sin la función.
+	Cloud *CloudOptions
+}
+
+// CloudOptions es la condición de la función «cloud». En una licencia 1.0 solo se firma «features.cloud» (sin
+// condición): un cliente 1.1 la trata como inactiva.
+type CloudOptions struct {
+	// Source: licensing.FeatureSourcePlan, licensing.FeatureSourceAddon o cualquier otro texto (también vacío, que es
+	// una condición mal formada: la licencia se acepta y la función queda inactiva).
+	Source string
+	// Until es el fin exclusivo. Por omisión, el expires_at de la licencia (suscripción y prueba, como firma el
+	// servidor por plan y como tope del agregado) o issued_at + 1 mes (perpetua, el agregado).
+	Until time.Time
+	// GraceDays es la tolerancia propia (0 a 30). nil toma la del servidor: por plan, la de la licencia (5 en
+	// suscripción, 0 en prueba y perpetua); por agregado u otro origen, 5.
+	GraceDays *int
 }
 
 // licenseContent es el contenido de la §4, con los campos en su orden.
@@ -93,6 +115,15 @@ type licenseContent struct {
 	Plan                  contentPlan     `json:"plan"`
 	Limits                contentLimits   `json:"limits"`
 	Features              map[string]bool `json:"features"`
+	// FeatureTerms va siempre en la 1.1 (vacío si no hay funciones) y nunca en la 1.0: por eso es un puntero.
+	FeatureTerms *map[string]contentFeatureTerm `json:"feature_terms,omitempty"`
+}
+
+// contentFeatureTerm es la condición de una función (§4.1), con sus campos en su orden.
+type contentFeatureTerm struct {
+	Source    string `json:"source"`
+	Until     string `json:"until"`
+	GraceDays int    `json:"grace_days"`
 }
 
 type contentPlan struct {
@@ -155,8 +186,15 @@ func (options IssueOptions) content() (licenseContent, error) {
 		limits = *options.Limits
 		custom = limits != plan.limits
 	}
+	schemaVersion := options.SchemaVersion
+	if schemaVersion == "" {
+		schemaVersion = "1.1"
+	}
+	if schemaVersion != "1.0" && schemaVersion != "1.1" {
+		return licenseContent{}, errors.New("versión del contenido desconocida: usa 1.0 o 1.1")
+	}
 	content := licenseContent{
-		SchemaVersion:         "1.0",
+		SchemaVersion:         schemaVersion,
 		ProductID:             licensing.ProductID,
 		Environment:           "test",
 		LicenseID:             options.LicenseID,
@@ -233,7 +271,48 @@ func (options IssueOptions) content() (licenseContent, error) {
 	default:
 		return licenseContent{}, errors.New("estado desconocido: usa active o revoked")
 	}
+	if err := options.addCloud(&content, issued); err != nil {
+		return licenseContent{}, err
+	}
 	return content, nil
+}
+
+// addCloud agrega «features» y «feature_terms» con la función «cloud», con los valores por omisión del servidor de
+// licencias (§11.5). En la 1.1 «feature_terms» siempre va, aunque esté vacío.
+func (options IssueOptions) addCloud(content *licenseContent, issued time.Time) error {
+	terms := map[string]contentFeatureTerm{}
+	if content.SchemaVersion != "1.0" {
+		content.FeatureTerms = &terms
+	}
+	cloud := options.Cloud
+	if cloud == nil {
+		return nil
+	}
+	content.Features[licensing.FeatureCloud] = true
+	if content.SchemaVersion == "1.0" {
+		return nil
+	}
+	until := cloud.Until
+	if until.IsZero() {
+		if content.ExpiresAt != nil {
+			parsed, err := time.Parse(time.RFC3339Nano, *content.ExpiresAt)
+			if err != nil {
+				return err
+			}
+			until = parsed
+		} else {
+			until = issued.AddDate(0, 1, 0)
+		}
+	}
+	grace := 5
+	if cloud.Source == licensing.FeatureSourcePlan {
+		grace = content.GraceDays
+	}
+	if cloud.GraceDays != nil {
+		grace = *cloud.GraceDays
+	}
+	terms[licensing.FeatureCloud] = contentFeatureTerm{Source: cloud.Source, Until: instant(until), GraceDays: grace}
+	return nil
 }
 
 // Issue firma la licencia y devuelve el JWS (el contenido de un .lic). Antes la verifica con la §10, como lo hará el
