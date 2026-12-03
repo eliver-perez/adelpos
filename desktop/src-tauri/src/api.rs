@@ -172,9 +172,9 @@ fn route(operation: &str, id: Option<&str>) -> Result<(Method, String), String> 
         "devices_pairing_requests" => Some((Method::GET, "devices/pairing-requests")),
         "devices_sessions_summary" => Some((Method::GET, "devices/sessions-summary")),
         // Etapa L1 (Fase E): licencia del servidor principal (Configuración › Licencia, la activación y la pantalla
-        // de la fecha y hora). Go exige «Administrar la licencia» para cambiarla y la escucha local para la hora y
-        // el desbloqueo de soporte. La solicitud sin internet (.licreq) y la importación de archivos (.lic y la
-        // respuesta de soporte) no están aquí: solo las envía license_files.rs con los diálogos nativos.
+        // de la fecha y hora). Go exige «Administrar la licencia» para cambiarla y la escucha local para la hora. La
+        // solicitud sin internet (.licreq) y la importación del archivo de licencia (.lic) no están aquí: solo las envía
+        // license_files.rs con los diálogos nativos. (Etapa L2, Fase R: el desbloqueo de soporte de la L1 se retiró.)
         "license_status" => Some((Method::GET, "license/status")),
         "license_activate" => Some((Method::POST, "license/activate")),
         "license_transfer" => Some((Method::POST, "license/transfer")),
@@ -182,8 +182,6 @@ fn route(operation: &str, id: Option<&str>) -> Result<(Method, String), String> 
         "license_deactivate" => Some((Method::POST, "license/deactivate")),
         "license_identity_regenerate" => Some((Method::POST, "license/identity/regenerate")),
         "license_time_check" => Some((Method::POST, "license/time-check")),
-        "license_support_request" => Some((Method::POST, "license/support-request")),
-        "license_support_unlock" => Some((Method::POST, "license/support-unlock")),
         "sessions" => Some((Method::GET, "sessions")),
         "audit" => Some((Method::GET, "audit")),
         "preferences" => Some((Method::GET, "preferences")),
@@ -2806,16 +2804,6 @@ mod tests {
                 "license/identity/regenerate",
             ),
             ("license_time_check", Method::POST, "license/time-check"),
-            (
-                "license_support_request",
-                Method::POST,
-                "license/support-request",
-            ),
-            (
-                "license_support_unlock",
-                Method::POST,
-                "license/support-unlock",
-            ),
             ("kitchen_display_mode", Method::POST, "kitchen/display-mode"),
         ] {
             assert_eq!(
@@ -2845,7 +2833,6 @@ mod tests {
         assert!(license_online("license_deactivate"));
         assert!(license_online("license_time_check"));
         assert!(!license_online("license_status"));
-        assert!(!license_online("license_support_unlock"));
         assert!(allowed_query_keys("license_status").is_empty());
     }
 

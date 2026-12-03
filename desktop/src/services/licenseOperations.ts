@@ -58,27 +58,6 @@ export function checkTimeWithInternet() {
   return api<TimeCheck>('license_time_check', { body: {} });
 }
 
-export interface SupportRequest {
-  request_code: string;
-  expires_at: string;
-  expires_at_text: string;
-  last_activity_time_text: string;
-  reused: boolean;
-}
-
-export function requestSupportCode(renew = false) {
-  return api<SupportRequest>('license_support_request', { body: renew ? { renew: true } : {} });
-}
-
-export interface SupportUnlock {
-  accepted: boolean;
-  clock: LicenseClock;
-}
-
-export function unlockWithSupportText(response: string) {
-  return api<SupportUnlock>('license_support_unlock', { body: { response, source: 'text' } });
-}
-
 // --- Cupos (Fase D) --------------------------------------------------------------------------------------------------
 
 export function releaseDeviceSeat(deviceID: string) {
@@ -146,11 +125,4 @@ export type LicenseImport =
 // importLicenseFile es «Importar archivo de licencia»: Rust abre el diálogo, lee el .lic y lo envía a Go.
 export async function importLicenseFile() {
   return (await bridge('license_import_file')) as LicenseImport;
-}
-
-export type UnlockImport = { result: 'cancelled' } | { result: 'unlocked'; unlock: SupportUnlock };
-
-// importSupportResponse es «Importar la respuesta» del desbloqueo de soporte (archivo .desbloqueo).
-export async function importSupportResponse() {
-  return (await bridge('license_import_unlock_file')) as UnlockImport;
 }

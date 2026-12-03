@@ -9,8 +9,8 @@
 // - «Importar archivo de licencia»: Rust abre el diálogo para elegir el .lic, lo lee (texto UTF-8 pequeño) y lo envía a
 //   Go (POST license/import), que lo verifica como una respuesta en línea (§10 del contrato de licencias). React recibe
 //   solo la respuesta de Go.
-// - «Importar la respuesta de soporte» (desbloqueo de la fecha y hora, §6.4): igual, con el archivo .desbloqueo (POST
-//   license/support-unlock con source «file»).
+//
+// (Etapa L2, Fase R: «Importar la respuesta» del desbloqueo de soporte de la L1 se retiró.)
 //
 // Ninguna de estas rutas está en route() de api.rs. El código de la licencia nunca se escribe en registros ni en
 // mensajes: solo viaja en el cuerpo de la petición a Go.
@@ -25,11 +25,9 @@ use tauri_plugin_dialog::DialogExt;
 
 const REQUEST_EXTENSION: &str = "licreq";
 const LICENSE_EXTENSION: &str = "lic";
-const UNLOCK_EXTENSION: &str = "desbloqueo";
-// Una licencia firmada mide unos pocos KiB (el contrato limita los cuerpos a 16 KiB) y la respuesta de soporte, unos
-// 600 caracteres: los topes dejan margen para los espacios y saltos de línea que agregue quien la copia.
+// Una licencia firmada mide unos pocos KiB (el contrato limita los cuerpos a 16 KiB): el tope deja margen para los
+// espacios y saltos de línea que agregue quien la copia.
 const MAX_LICENSE_FILE_BYTES: u64 = 64 * 1024;
-const MAX_UNLOCK_FILE_BYTES: u64 = 16 * 1024;
 // El código de la licencia tiene 15 símbolos con sus guiones; Go valida el formato. Aquí solo se descarta un texto que
 // no puede ser un código antes de enviarlo.
 const MAX_LICENSE_KEY_CHARS: usize = 64;
@@ -157,12 +155,6 @@ pub(crate) const LICENSE_FILE: FileKind = FileKind {
     extension: LICENSE_EXTENSION,
     limit: MAX_LICENSE_FILE_BYTES,
     wrong_file: "Elige el archivo de licencia (un archivo terminado en .lic) que te enviaron.",
-};
-
-pub(crate) const UNLOCK_FILE: FileKind = FileKind {
-    extension: UNLOCK_EXTENSION,
-    limit: MAX_UNLOCK_FILE_BYTES,
-    wrong_file: "Elige la respuesta de soporte (un archivo terminado en .desbloqueo).",
 };
 
 // read_text_file lee el archivo elegido: con su extensión, no vacío, dentro del tope y con texto UTF-8. Go lo vuelve a
@@ -312,46 +304,6 @@ pub async fn license_import_file(
     })
 }
 
-// license_import_unlock_file es «Importar la respuesta» del desbloqueo de soporte (solo en la computadora principal:
-// Go exige la escucha local).
-#[tauri::command]
-pub async fn license_import_unlock_file(
-    app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
-    state: State<'_, TerminalState>,
-) -> Result<HTTPResult, String> {
-    let _guard = ChoosingGuard::acquire()?;
-    let chosen = tauri::async_runtime::spawn_blocking(move || {
-        pick_file(
-            app,
-            window,
-            "Elegir la respuesta de soporte",
-            "Respuesta de soporte",
-            UNLOCK_EXTENSION,
-        )
-    })
-    .await
-    .map_err(|_| "No se pudo abrir el diálogo para elegir la respuesta de soporte.")?;
-    let Some(path) = chosen else {
-        return Ok(cancelled());
-    };
-    let response_text = read_text_file(&path, &UNLOCK_FILE)?;
-    let response = legacy_migration::call(
-        &state,
-        Method::POST,
-        "license/support-unlock",
-        Some(&json!({ "response": response_text, "source": "file" })),
-    )
-    .await?;
-    if response.status != 200 {
-        return Ok(response);
-    }
-    Ok(HTTPResult {
-        status: 200,
-        body: json!({"result": "unlocked", "unlock": response.body}),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,12 +403,6 @@ mod tests {
         let binary = folder.join("binaria.lic");
         std::fs::write(&binary, [0xff, 0xfe, 0x00, 0x41]).unwrap();
         assert!(read_text_file(&binary, &LICENSE_FILE).is_err());
-        // La respuesta de soporte tiene su propia extensión.
-        let unlock = folder.join("respuesta.desbloqueo");
-        std::fs::write(&unlock, b"eyJ.e30.firma").unwrap();
-        assert!(read_text_file(&unlock, &UNLOCK_FILE).is_ok());
-        assert!(read_text_file(&unlock, &LICENSE_FILE).is_err());
-        assert!(read_text_file(&license, &UNLOCK_FILE).is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -476,11 +422,7 @@ mod tests {
             assert!(!capability.contains(forbidden), "{forbidden}");
             assert!(!permissions.contains(forbidden), "{forbidden}");
         }
-        for command in [
-            "license_save_request",
-            "license_import_file",
-            "license_import_unlock_file",
-        ] {
+        for command in ["license_save_request", "license_import_file"] {
             assert!(permissions.contains(&format!("\"{command}\"")), "{command}");
         }
     }

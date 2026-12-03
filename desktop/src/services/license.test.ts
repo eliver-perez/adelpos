@@ -154,7 +154,8 @@ describe('textos por código de error', () => {
     expect(licenseErrorText('LICENSE_SERVER_BUSY', { retry_after_seconds: 90 })).toContain(
       '2 minutos',
     );
-    expect(licenseErrorText('SUPPORT_UNLOCK_INVALID', { reason: 'used' })).toContain('ya se usó');
+    // Etapa L2, Fase R: el desbloqueo de soporte de la L1 se retiró y su código ya no tiene texto propio.
+    expect(licenseErrorText('SUPPORT_UNLOCK_INVALID', { reason: 'used' })).toBeNull();
     expect(
       licenseErrorText('LICENSE_TIME_MISMATCH', { server_time_text: 'lunes 23 nov 2026, 12:40' }),
     ).toContain('Corrígela a lunes 23 nov 2026, 12:40');

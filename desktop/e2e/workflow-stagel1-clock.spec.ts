@@ -38,12 +38,11 @@ import { openSection, topBar } from './navigation';
 //
 // 1. Con el reloj 3 horas atrás, la computadora principal abre sola «Sistema detenido por la fecha y hora de la
 //    computadora» con sus cinco partes: qué pasó (las dos fechas que da Go), por qué se detiene, qué sí se puede hacer,
-//    cómo resolverlo (Mac, Windows, «Comprobar la hora con internet» y el desbloqueo de soporte) y «Tu licencia está
+//    cómo resolverlo (Mac, Windows, «Comprobar la hora con internet» y comunicarse con soporte) y «Tu licencia está
 //    bien…». Reportes sigue disponible, con el aviso fijo para volver.
 // 2. «Comprobar la hora con internet» con la hora de internet correcta: no coincide y dice a qué hora corregirla.
-// 3. El desbloqueo de soporte: el código de solicitud, una respuesta pegada que no es válida y un archivo que no es la
-//    respuesta. (Una respuesta válida necesita la llave privada de soporte, que nunca está en las pruebas: la aceptan
-//    las pruebas de Go de la Fase C.)
+// 3. El desbloqueo de soporte de la L1 (el código de solicitud y la respuesta pegada) ya no está: se retiró en la etapa
+//    L2, Fase R.
 // 4. En otra terminal: el aviso fijo con la misma causa y, al capturar, «No se puede registrar: …», nunca un error
 //    genérico.
 // 5. Corregir el reloj quita el bloqueo solo, en las dos terminales. Con el reloj otra vez atrás y la misma hora en
@@ -55,7 +54,7 @@ import { openSection, topBar } from './navigation';
 const clockTerminalMessage =
   'No se puede registrar: la computadora principal tiene la fecha y hora incorrectas. Avisa al encargado.';
 
-test('bloqueo por la fecha y hora: pantalla completa, comprobar con internet, desbloqueo de soporte y terminales', async ({
+test('bloqueo por la fecha y hora: pantalla completa, comprobar con internet y terminales', async ({
   page,
   browser,
 }, testInfo) => {
@@ -146,32 +145,11 @@ test('bloqueo por la fecha y hora: pantalla completa, comprobar con internet, de
       { timeout: 60000 },
     );
 
-    // 3. El desbloqueo de soporte: el código de solicitud, una respuesta pegada que no vale y un archivo equivocado.
-    await how.getByRole('button', { name: /Desbloqueo de soporte/ }).click();
-    const support = page.getByRole('region', { name: 'Desbloqueo de soporte' });
-    const code = support.getByLabel('Código de solicitud');
-    await expect(code).toBeVisible();
-    expect(((await code.textContent()) ?? '').replace(/[^0-9A-Z]/g, '')).toHaveLength(24);
-    await expect(support).toContainText(/Vale hasta el .+ y solo para esta computadora\./);
-    await support.getByLabel('Respuesta de soporte').fill('respuesta copiada a medias');
-    await support.getByRole('button', { name: /Desbloquear/ }).click();
-    await expect(
-      notice(page, 'La respuesta de soporte no es válida. Revisa que se haya copiado completa.'),
-    ).toBeVisible();
-    driver.license.nextUnlockFile(driver.license.writeFile('respuesta.txt', 'no es la respuesta'));
-    await support.getByRole('button', { name: /Importar la respuesta/ }).click();
-    await expect(
-      notice(page, 'Elige la respuesta de soporte (un archivo terminado en .desbloqueo).'),
-    ).toBeVisible();
-    driver.license.nextUnlockFile(
-      driver.license.writeFile('respuesta.desbloqueo', 'respuesta dañada de soporte'),
-    );
-    await support.getByRole('button', { name: /Importar la respuesta/ }).click();
-    await expect(
-      notice(page, 'La respuesta de soporte no es válida. Revisa que se haya copiado completa.'),
-    ).toHaveCount(1, { timeout: 15000 });
+    // 3. El desbloqueo de soporte de la L1 ya no está (etapa L2, Fase R): ni su botón ni el código de solicitud.
+    await expect(how.getByRole('button', { name: /Desbloqueo de soporte/ })).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Desbloqueo de soporte' })).toHaveCount(0);
+    await expect(page.getByLabel('Código de solicitud')).toHaveCount(0);
     await expect(screenTitle).toBeVisible();
-    await shot(page, testInfo, 'hora-desbloqueo-soporte');
     await dismissNotices(page);
 
     // Reportes sigue disponible, con el aviso fijo para volver a la pantalla.

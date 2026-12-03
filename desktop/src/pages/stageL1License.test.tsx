@@ -417,7 +417,9 @@ describe('Sistema detenido por la fecha y hora de la computadora (§6.2)', () =>
     expect(
       within(how).getByRole('button', { name: /Comprobar la hora con internet/ }),
     ).toBeTruthy();
-    expect(within(how).getByRole('button', { name: /Desbloqueo de soporte/ })).toBeTruthy();
+    expect(textOf(how)).toContain(
+      'Si la hora de la computadora es correcta y el problema sigue, comunícate con soporte.',
+    );
     expect(textOf(screen.getByRole('note'))).toContain(
       'Tu licencia está bien. Este bloqueo es solo por la fecha y hora.',
     );
@@ -482,47 +484,16 @@ describe('Sistema detenido por la fecha y hora de la computadora (§6.2)', () =>
     );
   });
 
-  it('el desbloqueo de soporte muestra el código, acepta el texto pegado o el archivo', async () => {
-    replies.license_support_request = {
-      status: 200,
-      body: {
-        request_code: '3RF0-HBRQ-2082-0C20-A1SE-E1SR',
-        expires_at: '2026-11-24T16:15:00Z',
-        expires_at_text: 'martes 24 nov 2026, 10:15',
-        last_activity_time_text: 'lunes 23 nov 2026, 12:40',
-        reused: false,
-      },
-    };
-    replies.license_support_unlock = error('SUPPORT_UNLOCK_INVALID', { reason: 'altered' }, 400);
-    replies.license_import_unlock_file = {
-      status: 200,
-      body: { result: 'unlocked', unlock: { accepted: true, clock: { blocked: false } } },
-    };
-    const onChanged = renderClock(blockedSummary);
-    fireEvent.click(screen.getByRole('button', { name: /Desbloqueo de soporte/ }));
-    const panel = await screen.findByRole('region', { name: 'Desbloqueo de soporte' });
-    await waitFor(() =>
-      expect(textOf(within(panel).getByLabelText('Código de solicitud'))).toContain(
-        '3RF0HBRQ20820C20A1SEE1SR',
-      ),
-    );
-    expect(textOf(panel)).toContain('Vale hasta el martes 24 nov 2026, 10:15');
-    const unlock = within(panel).getByRole('button', { name: /Desbloquear/ });
-    expect(disabled(unlock)).toBe(true);
-    fireEvent.change(within(panel).getByLabelText('Respuesta de soporte'), {
-      target: { value: 'eyJ.alterada.firma' },
-    });
-    fireEvent.click(unlock);
-    await screen.findByText(
-      'La respuesta de soporte no es válida. Revisa que se haya copiado completa.',
-    );
-    expect(sent('license_support_unlock')[0]!.args.body).toEqual({
-      response: 'eyJ.alterada.firma',
-      source: 'text',
-    });
-    fireEvent.click(within(panel).getByRole('button', { name: /Importar la respuesta/ }));
-    await screen.findByText('Se aplicó la respuesta de soporte: el sistema se desbloqueó.');
-    expect(onChanged).toHaveBeenCalled();
+  it('el desbloqueo de soporte de la L1 ya no está: ni el código de solicitud ni la respuesta pegada (L2, Fase R)', () => {
+    renderClock(blockedSummary);
+    const how = screen.getByRole('group', { name: 'Cómo resolverlo' });
+    expect(within(how).queryByRole('button', { name: /Desbloqueo de soporte/ })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Desbloqueo de soporte' })).toBeNull();
+    expect(screen.queryByLabelText('Código de solicitud')).toBeNull();
+    expect(screen.queryByLabelText('Respuesta de soporte')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Importar la respuesta/ })).toBeNull();
+    expect(textOf(how)).not.toContain('código');
+    expect(calls).toHaveLength(0);
   });
 
   it('cuando el reloj se corrige lo dice y vuelve al inicio', () => {

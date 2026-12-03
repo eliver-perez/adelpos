@@ -350,7 +350,6 @@ fn main() {
             legacy_migration::legacy_save_report,
             license_files::license_save_request,
             license_files::license_import_file,
-            license_files::license_import_unlock_file,
         ])
         .build(tauri::generate_context!())
         .expect("No se pudo iniciar la aplicación de escritorio")
