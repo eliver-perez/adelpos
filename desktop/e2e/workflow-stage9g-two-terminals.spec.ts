@@ -69,7 +69,8 @@ async function login(page: Page, username: string, password: string) {
 }
 
 // Puente de la prueba: guardados del borrador retenidos a pedido (para que otra terminal guarde antes) y la
-// terminal sin conexión a pedido (el puente rechaza las peticiones), como en las especificaciones de la 9D.
+// terminal sin conexión a pedido (el puente rechaza las peticiones), como en las especificaciones de la 9D. Además
+// anota la revisión más alta de cada cuenta que la pantalla ya recibió del servidor (__adelAccountRevisions).
 async function controllableBridge(page: Page) {
   await page.addInitScript(() => {
     const bridge = window as unknown as {
@@ -79,8 +80,10 @@ async function controllableBridge(page: Page) {
       __adelOffline?: boolean;
       __adelHoldDraft?: boolean;
       __adelHeld?: (() => void)[];
+      __adelAccountRevisions: Record<string, number>;
     };
     bridge.__adelHeld = [];
+    bridge.__adelAccountRevisions = {};
     const original = bridge.__TAURI_INTERNALS__.invoke;
     bridge.__TAURI_INTERNALS__.invoke = async (command, args) => {
       if (command === 'api_request' && bridge.__adelOffline) {
@@ -93,9 +96,34 @@ async function controllableBridge(page: Page) {
       ) {
         await new Promise<void>((resolve) => bridge.__adelHeld!.push(resolve));
       }
-      return original(command, args);
+      const result = await original(command, args);
+      if (command === 'api_request' && args?.operation === 'restaurant_account') {
+        const account = (result as { body?: { account?: { id?: string; revision?: number } } }).body
+          ?.account;
+        if (account?.id && typeof account.revision === 'number') {
+          const { id, revision } = account;
+          // Se anota dos cuadros después: para entonces la pantalla ya concilió esa cuenta con su borrador.
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              const seen = bridge.__adelAccountRevisions;
+              seen[id] = Math.max(seen[id] ?? 0, revision);
+            }),
+          );
+        }
+      }
+      return result;
     };
   });
+}
+
+// La revisión más alta de la cuenta que la pantalla ya recibió del servidor (0 si ninguna).
+async function accountRevisionSeen(page: Page, accountID: string) {
+  return page.evaluate(
+    (id) =>
+      (window as unknown as { __adelAccountRevisions: Record<string, number> })
+        .__adelAccountRevisions[id] ?? 0,
+    accountID,
+  );
 }
 
 async function setOffline(page: Page, offline: boolean) {
@@ -318,11 +346,19 @@ test('Dos terminales a la vez: mesa y cuenta compartidas, conflicto sin sobrescr
 
   // 4. Las dos cambian la misma cuenta: el guardado de A queda retenido mientras B guarda primero. A recibe el
   //    aviso claro de que otra terminal cambió la cuenta, conserva sus productos y no sobrescribe nada.
-  async function revision() {
+  async function tableAccount() {
     const accounts = await driverA.request('GET', 'restaurant/accounts?page_size=50');
-    const items = (accounts.body.items ?? []) as { table_name: string | null; revision: number }[];
-    return items.find((item) => item.table_name === 'T9GC-1')?.revision ?? 0;
+    const items = (accounts.body.items ?? []) as {
+      id: string;
+      table_name: string | null;
+      revision: number;
+    }[];
+    return items.find((item) => item.table_name === 'T9GC-1');
   }
+  async function revision() {
+    return (await tableAccount())?.revision ?? 0;
+  }
+  const accountID = (await tableAccount())?.id ?? '';
   const before = await revision();
   expect(before).toBeGreaterThan(0);
   await holdDrafts(pageA, true);
@@ -338,6 +374,12 @@ test('Dos terminales a la vez: mesa y cuenta compartidas, conflicto sin sobrescr
   const conflict = billA.getByText(/Otra terminal cambió esta cuenta mientras agregabas productos/);
   await expect(conflict).toBeVisible({ timeout: 15000 });
   await shots(pageA, testInfo, 'dos-terminales-conflicto');
+  // A decide como quien lee el aviso: cuando ya recibió la cuenta que guardó B. Su canal de eventos revisa cada 750 ms
+  // y después vuelve a leer la cuenta; «Conservar» antes de eso se guarda sobre la revisión que A conocía y choca otra
+  // vez (vuelve el aviso, nada se sobrescribe). Esa carrera de la prueba fallaba de forma intermitente (etapa L2, Fase X).
+  await expect
+    .poll(() => accountRevisionSeen(pageA, accountID), { timeout: 15000 })
+    .toBeGreaterThan(before);
   await billA.getByRole('button', { name: 'Conservar mis productos nuevos', exact: true }).click();
   await expect(conflict).toHaveCount(0, { timeout: 15000 });
   // La vista de A es la actualizada (con el producto de B) más el suyo; B también lo ve.
