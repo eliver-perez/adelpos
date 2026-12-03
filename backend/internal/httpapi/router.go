@@ -86,6 +86,10 @@ var capabilities = []string{
 	// cuenta y el permiso «Unir mesas». El escritorio y Android esconden «Unir con…», el contorno, el marco y el atajo
 	// del grupo sin ella. preparation_required (§5.2) no depende de la capacidad.
 	"table-unions-v1",
+	// Etapa L2 (Fase E, servidor 0.19.0; D-11 de la Fase 0): «Reportes en línea», la función cloud del contrato de
+	// licencias v1.1.1 (§4.1), en license.cloud de GET license/status (y de las respuestas de la licencia que devuelven
+	// el estado). El escritorio muestra la línea «Reportes en línea» de Configuración › Licencia solo con ella.
+	"license-cloud-v1",
 }
 
 type ErrorBody struct {

@@ -239,6 +239,10 @@ func TestClientMinimumVersionByKind(t *testing.T) {
 	if !found["kitchen-coverage-v1"] {
 		t.Fatalf("capacidades de la etapa K1.1: %v", capabilities)
 	}
+	// Etapa L2 (Fase E, D-11 de la Fase 0): «Reportes en línea» (license.cloud de license/status).
+	if !found["license-cloud-v1"] {
+		t.Fatalf("capacidades de la etapa L2: %v", capabilities)
+	}
 }
 
 func TestOpenAPIDocumentIsServed(t *testing.T) {
