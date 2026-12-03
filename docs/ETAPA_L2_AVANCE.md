@@ -79,6 +79,29 @@ contrato v1.1.1, manda el contrato: anótalo en el avance y sigue con el contrat
   `environment_mismatch`; «de otra computadora», «vencido» (y «antes de corregir el reloj»), «ya usado» y los de D-14
   tienen su propio mensaje.
 
+- **L2-D9 · La Fase R se separó de la B** cuando el propietario quitó el límite de 2 agentes (02/12/2026): R retira la
+  herramienta propia y la B solo agrega la importación del `.unlock`. Se aceptan sus decisiones propuestas: R-1 (el
+  coordinador quitó `SupportKey`, `NewSupportKey` y `Respond` de `licensingtest` y los cascarones de
+  `support_retired.go` al unir con la Fase A, y la guardia busca también esos nombres); R-2 (el comando de Rust
+  `license_import_unlock_file` se quitó y la Fase B lo vuelve a agregar para el `.unlock`); R-3
+  (`supportInstallationFault` se conserva para D-14); R-4 (los comentarios compartidos con la Fase C los termina la
+  Fase G); R-5 (las pruebas R2-1 y R2-5 del desbloqueo viejo se fueron con él; sus equivalentes para el `.unlock` son de
+  la Fase B); R-6 (las acciones `license.support_*` se quedan en `auditActions.ts` para leer la auditoría anterior);
+  R-7 (una ruta `license/*` desconocida responde 404 en lugar de 400 `VALIDATION_ERROR`).
+- **L2-D10 · Se aceptan las decisiones propuestas de la Fase C**: `unlock_required` = coincide y sigue detenido, con
+  `replaced` siempre `false` y `previous_last_activity_time` conservado; el piso firmado se conserva; un `server_time`
+  del desafío mal formado cuenta como ausente (`expires_at − 300 s`); cada comprobación se audita con `success` igual a
+  `matches` y `license.clock_corrected` queda solo en las auditorías anteriores; `ReplaceTrustedTime` solo acepta el
+  desbloqueo y la fuente `internet_check` solo se lee; en Playwright el reloj del Go compartido solo va hacia atrás.
+- **L2-D11 · Se aceptan las decisiones propuestas de la Fase D**: «operar como caja» (L2-D2) es cobrar, devolver, los
+  ingresos, retiros y gastos del turno y sus correcciones, los cortes parciales y abrir el cajón a mano (efecto
+  `licenseseats.CashOperation`); no lo son corregir un pago (actúa sobre el turno del pago desde cualquier terminal),
+  el tipo de cambio, los cargos y anular ajustes, ni el arqueo y el cierre del turno; la liberación de D-8 se calcula
+  (la caja solo cuenta si la terminal no está revocada y sigue en la caja del turno), no se escribe; el `message` de Go
+  del cupo de caja no cambia (Android lo comparte y no cambia de versión) y solo cambia el texto del escritorio; el
+  código comercial respeta el `pattern` y el `maxLength` de 256 de `license_key`; `formatLicenseKey` sigue quitando
+  espacios al escribir, sin pasar a mayúsculas con reglas de Unicode.
+
 ## Fase 0 · Verificación y diferencias con la L1
 
 Árbol `$SP/wt/l2-0` (rama `etapa-l2-0`, desde `d4a6310`), `ISO_TAG=Z`. Fase de solo lectura: **sin cambios de código ni
@@ -824,3 +847,638 @@ cambios de escritorio ni de las aplicaciones). No se llamó a `licensing.sicrat.
 
 Aceptar el `.unlock` en el gestor, guardarlo, la ruta, quitar `unlock.go`/la herramienta (B); el `server_time` del
 cliente (C); `license/status` con `cloud` (E); documentación (`INTEGRACION.md`, `CLAUDE.md`: G); versiones.
+
+## Fase C · La hora: `server_time` solo como aviso (02/12/2026)
+
+Árbol `$SP/wt/l2-c`, rama `etapa-l2-c` (desde `473c67b7`), `ISO_TAG=C`, puertos 8341–8346. Manda **L2-D1**; también
+D-5, D-9 y D16/D17 de la Fase 0. Contrato v1.1.1 §5.6, §6 y §8.1; guía §6 y §6.1.
+
+### Qué se hizo
+
+**Fuentes de la última hora confiable (L2-D1).**
+
+- El cliente lee el `server_time` **del desafío** (`challengeResponse.ServerTime`,
+  `backend/internal/licensing/client.go:720`). Es opcional: un servidor 1.0 no lo envía y una forma inválida no cambia
+  el desafío. Solo lo lee `Client.ServerTime` (`client.go:405`); nunca llega a `ObserveTime`.
+- El `server_time` de una respuesta correcta de activar, transferir, consultar o liberar, con su licencia verificada y
+  aceptada, sigue subiendo la hora (`acceptResponse`, `client.go:487`, sin cambios; comentario con L2-D1). El de una
+  licencia rechazada, no.
+- El `issued_at` de las licencias aceptadas y la actividad local siguen igual (D18).
+- **Nada la baja salvo el desbloqueo**: `ReplaceTrustedTime` solo acepta `ReplaceBySupportUnlock`
+  (`manager.go:826`). La Fase B lo usará para el `.unlock` (fuente `support_unlock`, D-3). Se quitó
+  `ReplaceByInternetCheck`.
+- **Instalaciones que ya bajaron su hora con la L1** (D16): la fuente `internet_check` queda como
+  `legacyInternetCheckSource` (`manager.go:60`), solo para leer. Está en `knownTrustedSources`, así que la copia de la
+  base la conserva (la CHECK de la 0028 la permite). No se reescribe nada: ni `estado.json` ni la copia de la base, y la
+  semilla de la auditoría no la vuelve a subir. Sin migración.
+
+**«Comprobar la hora con internet» solo compara y avisa (D-9).**
+
+- `Client.ServerTime` pide **un solo desafío**, que no se usa: `refresh` con activación y `activate` sin ella o con la
+  instalación copiada. Lee su `server_time` o, si falta o no tiene forma válida, `expires_at − 300 s`
+  (`ServerTimeFromChallenge` / `ServerTimeFromChallengeExpiry`). Ya no hace la consulta de actualización, así que no
+  instala revisiones ni sube la hora con su respuesta.
+- `completeTimeCheck` (`backend/internal/administration/license_clock.go:198`) ya no escribe la hora:
+  - **No coincide** (± 10 min): `409 LICENSE_TIME_MISMATCH` con la hora del servidor, como antes.
+  - **Coincide**: `200` con `matches: true`, `replaced: false` (siempre) y el campo nuevo `unlock_required`, que es
+    `matches && clock.blocked` (`:220`). Conserva `server_time`, `server_time_text`, `previous_last_activity_time` (la
+    hora confiable, que no cambió) y `clock`.
+  - Se conserva el piso firmado: un `server_time` anterior al `issued_at` de la licencia vigente menos 10 min responde
+    `502 LICENSE_RESPONSE_INVALID`.
+  - La auditoría es `license.clock_internet_check`, con `success = matches` y `matches`, `blocked` y
+    `unlock_required` en los detalles. Ya no hay `license.clock_corrected`, `futureOperations` ni el `Flush` previo.
+    La ruta y su capacidad no cambian (es local).
+- **«Hora no confiable»** (D17, D-5): mismo bloqueo, misma puerta y mismas operaciones (también cobrar). Sin `state`
+  nuevo y sin cambiar los textos visibles de la L1 v2. Se renombró en comentarios de Go (`clock.go`, `operations.go`,
+  `license_gate.go`, `license_monitor.go`), en el comentario de `LicenseClock` de `desktop/src/services/license.ts`, en
+  la descripción de `LicenseClock` de `openapi.json` y en el punto `SYSTEM_CLOCK_INVALID` de `docs/API_V1.md`.
+
+**Escritorio.**
+
+- `ClockBlockPage.tsx`, paso 2 de «Cómo resolverlo»: el resultado queda a la vista.
+  - Si coincide y sigue detenido, un aviso (`role="alert"`, el estilo del de la hora que no coincide):
+    «La hora de esta computadora es correcta: coincide con la de internet. El sistema sigue detenido porque la última
+    actividad quedó registrada con una fecha adelantada. Para quitar el bloqueo hace falta un archivo de desbloqueo de
+    soporte: comunícate con soporte.»
+  - Si ya no está detenido, el mensaje de éxito «La hora de esta computadora coincide con la de internet. El sistema
+    ya funciona con normalidad.», sin decir que «se desbloqueó».
+  - Si no coincide, la hora de internet, como antes.
+- Los textos y `clockCheckNeedsUnlock` están en `license.ts`, en un bloque propio junto a `clockWhatHappened`.
+  `clockCheckNeedsUnlock` usa `unlock_required` y, si falta, `clock.blocked`.
+- En `licenseOperations.ts`, `TimeCheck` tiene `unlock_required?`.
+- No se tocó nada del desbloqueo de soporte: el estado `unlockNeeded` va antes de `mismatch` para no quedar junto a la
+  línea `support` que quita la Fase R.
+
+**Documentación.** En `docs/API_V1.md` hay una subsección nueva, «"Comprobar la hora con internet" desde la etapa
+L2», al final de la sección de la licencia, solo de esa ruta.
+
+### Decisiones propuestas
+
+1. **`unlock_required` en la respuesta 200** de `license/time-check`, igual a `matches && clock.blocked`.
+   `replaced` siempre es `false` y `previous_last_activity_time` se conserva con la hora actual, por compatibilidad.
+   Por qué: la Fase 0 lo propuso así y el escritorio de la computadora principal viaja en el mismo `.pkg`.
+2. **Se conserva el piso firmado** (`LICENSE_RESPONSE_INVALID`), aunque ya no se baje nada. Por qué: así no se
+   aconseja corregir el reloj a una hora que el propio servidor contradice con una licencia firmada.
+3. **Un `server_time` del desafío con forma inválida cuenta como ausente**: se usa `expires_at − 300 s` y queda
+   `license_server_invalid_server_time` en la bitácora. No invalida el desafío para activar, consultar o liberar.
+   Por qué: es solo orientativo (§8.1) y un cliente 1.0 lo ignora.
+4. **Auditoría** de cada comprobación: `license.clock_internet_check` con `success = matches`.
+   `license.clock_corrected` ya no se escribe; su etiqueta en `desktop/src/services/auditActions.ts` se queda para los
+   registros anteriores.
+5. **`ReplaceTrustedTime` solo con `ReplaceBySupportUnlock`**, e `internet_check` solo para leer.
+6. **El aviso «hace falta un archivo de desbloqueo» pide «comunícate con soporte»**, porque el botón de importar
+   todavía no existe. La Fase B puede agregar «o impórtalo con "Importar archivo de desbloqueo"» cuando ponga el
+   botón.
+7. **En `workflow-stagez-l2-clock` el reloj del Go compartido solo va hacia atrás, no se activa en línea con el
+   simulador y no se adelanta su hora.** Si el reloj se adelanta, o si una consulta aceptada llega con la hora del
+   simulador adelantada (L2-D1), sube la última actividad del Go compartido y detiene las especificaciones siguientes.
+   La hora de internet se mueve solo con el `server_time` del desafío, con `/_prueba/hora-desafio` de la Fase A. Así,
+   «coincide» en el paso 3 solo sale si se lee el `server_time`: el simulador sigue con la hora real. El paso 1 usa
+   `{"omitir": true}`, el camino de un servidor 1.0. Por el piso firmado, la licencia se instala con `--issued-at -1d`.
+
+### Commits (rama `etapa-l2-c`)
+
+- `f44cdeef` el `server_time` del desafío solo como aviso y «Comprobar la hora con internet» que solo compara (Go y
+  sus pruebas)
+- `827432a7` la pantalla de la hora dice qué hacer después de «Comprobar la hora con internet» (escritorio y Vitest)
+- `aed4a984` `license/time-check` en `API_V1.md` y «Hora no confiable» en la descripción de `LicenseClock`
+- `3eb6bc72` Playwright `workflow-stagez-l2-clock` y el paso 5b de `workflow-stagel1-clock`
+- `4054e40a` unión de `etapa-l2` (Fase A)
+- `64bb85af` la especificación mueve el `server_time` del desafío con `/_prueba/hora-desafio`
+
+### Archivos
+
+- Go:
+  - `backend/internal/licensing/client.go`, `status.go`, `manager.go`, `clock.go`, `datapresence.go` y
+    `operations.go` (comentarios);
+  - `backend/internal/administration/license_clock.go`, `license_gate.go` y `license_monitor.go` (comentarios).
+- Pruebas de Go:
+  - nuevas: `licensing/client_time_test.go` (con un servidor httptest propio que cambia el `server_time`),
+    `licensing/clock_l2_test.go` y `administration/license_clock_l2_acceptance_test.go`;
+  - ajustadas: `licensing/client_test.go` (solo `TestClientServerTime`), `manager_test.go`,
+    `review_r2_fixes_test.go`, `review_r2_fixes_unix_test.go`, `store_unix_test.go`,
+    `datapresence_integration_test.go`, `administration/license_clock_acceptance_test.go`,
+    `operations/stagel1_license_gate_test.go` (subprueba de la §6.3) y
+    `operations/review_r2_clock_integration_test.go` (subprueba de la §6.3).
+- Escritorio: `desktop/src/pages/license/ClockBlockPage.tsx`, `desktop/src/services/license.ts`,
+  `desktop/src/services/licenseOperations.ts` y la prueba nueva `desktop/src/pages/stageL2Clock.test.tsx`.
+- Playwright: la especificación nueva `desktop/e2e/workflow-stagez-l2-clock.spec.ts` y el paso 5b de
+  `desktop/e2e/workflow-stagel1-clock.spec.ts`.
+- Documentación: `docs/API_V1.md` y `backend/internal/apicontract/openapi.json` (solo la descripción de
+  `LicenseClock`).
+
+### Pruebas (lo que realmente se ejecutó)
+
+| Prueba                                                                                                                                                   | Resultado                                                                                                                                   |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `go-unit` (vet normal e integration, `test -race`, build y vet de Windows)                                                                               | Aprobado                                                                                                                                    |
+| `go-int ./internal/licensing`                                                                                                                            | OK (21 s)                                                                                                                                   |
+| `go-int ./internal/administration` (todo el paquete)                                                                                                     | OK (332 s)                                                                                                                                  |
+| `go-int ./internal/administration`, `ISO_RUN=TestStageL2TimeCheckOnlyWarns\|TestStageL1LicenseNoticesAndTimeCheckWithLicenseServer`                      | OK                                                                                                                                          |
+| `go-int ./internal/operations`, `ISO_RUN=TestStageL1LicenseGate\|TestReviewR2DefectClockLoweringIsNotAtomicWithItsAudit`                                 | `TestStageL1LicenseGate` OK. La R2 falló la primera vez por un error de la prueba: comparaba `estado.json` sin guardar antes. Corregida, OK |
+| Mutación: `activateOrTransfer` con el `server_time` del desafío como hora confiable                                                                      | `TestL2ChallengeServerTimeNeverFeedsTrustedTime` falla, como debe (revertido)                                                               |
+| Vitest completo (`tsc` + 113 archivos, 1080 pruebas)                                                                                                     | OK                                                                                                                                          |
+| Playwright Chromium y WebKit: `workflow-stagez-l2-clock` y `workflow-stagel1-clock`, antes de unir la Fase A (simulador sin `server_time` en el desafío) | 2 pasan en cada motor                                                                                                                       |
+| Unión de `etapa-l2` (`141f7267`, con la Fase A) en `etapa-l2-c` (`4054e40a`, sin conflictos)                                                             | OK                                                                                                                                          |
+| Después de unir: `go build`, vet con integración, `go test` de `licensing`, `licensetest` y `cmd/license-test`                                           | OK                                                                                                                                          |
+| Después de unir: `go-int ./internal/licensing` y las pruebas de la hora de `administration` y `operations` (`ISO_RUN` de arriba)                         | OK                                                                                                                                          |
+| Después de unir: Playwright Chromium y WebKit, `workflow-stagez-l2-clock` (ya con `/_prueba/hora-desafio`) y `workflow-stagel1-clock`                    | 2 pasan en cada motor                                                                                                                       |
+| `format`, `fmt-check` y `sync-check`                                                                                                                     | OK                                                                                                                                          |
+| md5 de la especificación, antes y después                                                                                                                | `0ab8633ab14a76c149337b83c97fe880` las dos veces                                                                                            |
+| `git merge-tree` contra una simulación aproximada del retiro de R                                                                                        | Choca solo `license_clock.go`, en dos lugares triviales (ver abajo)                                                                         |
+
+**No verificado o pendiente.**
+
+- **Después de unir la Fase A no se repitieron** `go-unit`, Vitest ni `go-int` completo de `administration`. Antes de
+  unir pasaron enteros. Después de unir solo se repitió lo de la hora: la Fase A no toca estos archivos.
+- No se corrieron:
+  - `cargo`: no cambió Rust;
+  - `build` aparte: lo compiló el servidor web de Playwright;
+  - `go-int ./cmd/ad-el-pos-server`: no cambió el arranque;
+  - el paquete `operations` completo: solo sus dos pruebas de la hora;
+  - Android: sin cambios.
+
+### Para la unión y la Fase G
+
+- **Choques esperados con R** en `backend/internal/administration/license_clock.go`. Las dos ramas borran código
+  vecino, así que se resuelven borrando las dos partes:
+  1. el bloque `const` de las acciones: C quita `timeCorrectedAction` y R, las de soporte;
+  2. el final del archivo: C quita `futureOperation*` y R, `supportRequest…supportUnlockFault`.
+- **Comentarios que todavía describen la baja de la L1** y que hay que reescribir al unir con R:
+  - el encabezado de `license_clock.go` (líneas 13–30);
+  - el de `operations/review_r2_clock_integration_test.go` (16–34; se dejaron así para no chocar con R);
+  - en `docs/API_V1.md`, el punto viejo de las rutas del escritorio (líneas 1281–1291), que sigue diciendo que la
+    comprobación que coincide baja la hora. La subsección nueva aclara que la reemplaza.
+- **Para la Fase G** (documentación que esta fase no toca):
+  - `docs/licencias/INTEGRACION.md`: 144, 146, 158–160, 274 y 361, sobre la baja con «Comprobar la hora» y el nombre
+    «Hora del equipo incorrecta»;
+  - `docs/licencias/DESBLOQUEO_SOPORTE.md`: 16 y 52–53 (lo reescribe R);
+  - `CLAUDE.md`: 613 y 887;
+  - `docs/API_V1.md`: 906 y 989;
+  - comentarios de la Fase D: `licenseseats/seats.go:132`, `licenseseats/store.go:68`,
+    `licenseseats/clock_jump_integration_test.go:18,134` y `administration/license_seats_clock_test.go:12,24`;
+  - la KDoc de Android `android-core/.../LicenseSummary.kt:23`, sin cambio de código.
+- **Para el revisor independiente.** Debe mirar:
+  - `client.go`: que el `server_time` del desafío nunca llegue a `ObserveTime` ni a nada persistente (solo a la
+    respuesta y a la auditoría) y que `ServerTime` nunca llame a `refresh`;
+  - `completeTimeCheck`: que no escriba la hora por ningún camino;
+  - `ReplaceTrustedTime` con un solo motivo;
+  - que una instalación con `internet_check` arranque, guarde y suba sin reescribirse (`TestL2LegacyInternetCheckTimeIsKept`).
+  - **El riesgo que deja L2-D1**: una respuesta de activar, consultar o liberar con TLS comprometido y una licencia
+    válida puede adelantar la hora. Se resuelve con el `.unlock` y queda como propuesta para la V1.2 del contrato.
+
+## Fase D · `request_id`, estados, cupos y código comercial
+
+Árbol `$SP/wt/l2-d`, rama `etapa-l2-d` (desde `473c67b7`), `ISO_TAG=D`, puertos 8311–8316. En paralelo con la Fase A.
+Sin migración, sin capacidad nueva, sin lock nuevo y sin cambios en Android. Las rutas son relativas a la raíz del
+repositorio; `archivo:línea` se refiere a la punta de `etapa-l2-d`.
+
+Commits (sin líneas de atribución):
+
+- `002fb2fe` etapa L2 fase D: pruebas del request_id por desafío, los reintentos con el mismo cuerpo y REQUEST_CONFLICT
+  (§8.7)
+- `5598c9a4` etapa L2 fase D: la columna «Hora no confiable» de la §6 v1.1.1, operación por operación, y el desbloqueo
+  de hora en todos los estados
+- `23ce7786` etapa L2 fase D: cada terminal que cobra o registra efectivo sobre un turno compartido ocupa su propio
+  cupo de caja (L2-D2), y la caja deja de contar al revocar la terminal o al dejar su caja (D-8)
+- `cd7c0759` etapa L2 fase D: el código comercial se valida exactamente con el pattern y el maxLength de license_key del
+  contrato v1.1.1, en Go y al escribirlo en el escritorio (D-13)
+- `53d17f1a` etapa L2 fase D: Playwright de la caja por terminal al cobrar en otra terminal del mismo turno (prueba
+  n.º 23 de la guía)
+
+### 1. `request_id` y reintentos (§8.7, B9; D23 de la Fase 0)
+
+**AD-EL POS ya cumplía; no cambió código.** Se comprobó en todos los caminos y se agregaron las pruebas:
+
+- **Activar, transferir, consultar y liberar** (`backend/internal/licensing/client.go`): cada operación pide **un**
+  desafío y arma **un** cuerpo con un `request_id` nuevo (`newRequestID`, UUID v4 en minúsculas); los reintentos de
+  `post` (red, TLS, plazo, `TEMPORARY_UNAVAILABLE` y `RATE_LIMITED` con `Retry-After` ≤ 5 s) reenvían ese mismo cuerpo.
+  Nunca se pide otro desafío dentro de una operación.
+- **La consulta diaria** (`worker.go`, `RunBackground`) llama a `Refresh`: cada vuelta es una operación nueva.
+- **«Comprobar la hora con internet»** (`ServerTime`): con activación es un `Refresh` (mismas reglas); sin ella, solo un
+  desafío, que no lleva `request_id`. (La Fase C cambia este camino; la prueba no depende de cuál use.)
+- **El `.licreq`** (`offline.go`): cada solicitud lleva un `request_id` nuevo y su `created_at`; un mismo archivo enviado
+  dos veces es idéntico. Ya lo prueba `TestManagerOfflineRequests` (`offline_test.go:75`).
+- **`409 REQUEST_CONFLICT`**: el cliente lo devuelve como `*ServerError{Code: REQUEST_CONFLICT}` sin reintentar (no está
+  en `retryWait`) y sin instalar nada; la API lo publica como `502 LICENSE_SERVER_ERROR` con `details.server_code` y su
+  texto propio («El servidor de licencias rechazó la operación. Inténtalo de nuevo; si sigue igual, comunícate con
+  soporte.», `administration/license.go:577`; el escritorio arma el mismo por el código, `license.ts`). El `message` del
+  servidor de licencias nunca se conserva. «Inténtalo de nuevo» es otra operación: otro desafío y otro `request_id`.
+
+Pruebas nuevas (`backend/internal/licensing/client_request_id_test.go`): un servidor `httptest` propio
+(`contractRecorder`) delante del simulado de `licensetest` guarda cada petición **tal como llegó** (byte por byte) y
+puede perder una respuesta o responder un error con un `message` en inglés; el simulado firma con las llaves de
+`vectors.json` y aplica la regla de los reintentos (mismo `request_id` con otro contenido → `REQUEST_CONFLICT`).
+
+- `TestClientRequestIDPerChallenge`: activar, volver a activar, consultar dos veces, la hora, `ACTIVATION_LIMIT`,
+  transferir, el cierre de la anterior, la consulta diaria (`RunBackground` con esperas cortas) y liberar. Sobre todas
+  las peticiones: cada desafío tiene un solo cuerpo y un solo `request_id`, ninguno se repite entre desafíos, y el
+  simulado nunca respondió `REQUEST_CONFLICT` ni una respuesta guardada. Con un `request_id` fijo a propósito (mutación
+  temporal de `client.go`, revertida) la prueba falla.
+- `TestClientRetryKeepsTheSameBodyAndRequestID`: la respuesta perdida de activar, consultar, transferir y liberar se
+  recupera con el mismo cuerpo byte por byte, sin otro desafío, y recibe la respuesta guardada; una falla temporal y un
+  `Retry-After` de 2 s, tres intentos con el mismo cuerpo.
+- `TestClientRequestConflictIsNotRetried`: `REQUEST_CONFLICT` en activar, consultar y liberar: una sola petición, el
+  código propio, sin el `message`, la licencia instalada sin cambios; el siguiente intento lleva desafío y `request_id`
+  nuevos.
+- `TestRequestConflictKeepsItsOwnText` (`administration/license_contract_v11_test.go`): el 502 y su texto.
+
+### 2. Estados (§6 v1.1.1)
+
+**La tabla coincide fila por fila; no cambió código.** `licensing/operations.go` (filas F1 a F8) y la puerta
+(`administration/license_gate.go`) ya daban lo que pide la v1.1.1 en los seis estados (lo prueba
+`TestOperationTableOfTheContract`). La columna nueva **«Hora no confiable»** (B4) es en AD-EL POS la protección de la
+hora (`clock.blocked` y `409 SYSTEM_CLOCK_INVALID`, sin un `state` nuevo ni cambio de nombre visible, L2-D6 y D-5), que
+la puerta revisa **primero** en toda operación que registra con fecha (`Dated`): así tiene prioridad sobre los demás.
+
+| Fila de la §6                                     | «Hora no confiable»     | AD-EL POS                                                                                                                                                                                                                           |
+| ------------------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Crear pedidos                                     | No                      | `RowCapture`, siempre `Dated`                                                                                                                                                                                                       |
+| Cobrar, cancelar y descontar                      | **No** (también cobrar) | `RowCaptured`, siempre `Dated`                                                                                                                                                                                                      |
+| Abrir turno                                       | No                      | `RowOpenShift`, `Dated`                                                                                                                                                                                                             |
+| Cerrar turno y corte                              | No                      | `RowCloseShift`, `Dated` (con el efectivo del turno y abrir el cajón)                                                                                                                                                               |
+| KDS: mostrar pedidos ya enviados                  | Sí                      | `RowKitchen`: leer, entrar a Preparación y conectar la pantalla de cocina sin fecha; marcar y avanzar con fecha (L1-D14)                                                                                                            |
+| Reportes, historial y respaldos                   | Sí                      | `RowRecords`, nunca `Dated`                                                                                                                                                                                                         |
+| Administración                                    | No                      | `RowAdministration`, siempre `Dated`                                                                                                                                                                                                |
+| Activar, transferir, renovar o importar un `.lic` | Sí                      | `RowLicense`, nunca `Dated`, se permite en todos los estados                                                                                                                                                                        |
+| **Importar un desbloqueo de hora** (fila nueva)   | Sí                      | Toda ruta `license/*` es `RowLicense`: la ruta del `.unlock` de la Fase B pasa la puerta en todos los estados, también con la hora no confiable. En «Sin activar» (celda «—») la rechazará la propia ruta, porque no hay activación |
+
+`TestUntrustedClockColumnOfTheContract` (`administration/license_contract_v11_test.go:42`) lo comprueba operación por
+operación sobre las 424 del puente del escritorio, del contrato `openapi.json` y de las rutas locales (la lista
+`localRoutes` de `license_gate_test.go`, a la que la Fase B agregará la suya), con cobrar y devolver por nombre y dos
+nombres posibles de la ruta del `.unlock`.
+
+### 3. Cupos de caja (§7 v1.1.1, B6; L2-D2 y D-8; D19 y D20 de la Fase 0)
+
+**Qué cambió**:
+
+- **Efecto nuevo `licenseseats.CashOperation`** (`backend/internal/licenseseats/operations.go:25`): la terminal **opera
+  como caja** sobre el turno activo de su caja física. Lo clasifica `ForOperation` (`operations.go:104-110`):
+  - `POST payments/accounts/{id}/payments` (registrar un cobro) y `…/refunds` (devolver);
+  - `POST payments/shifts/{id}/income`, `withdrawals`, `expenses`, `corrections` y `partial-cuts` (`cashMovement`);
+  - `POST payments/cash/open-drawer` (abrir el cajón a mano).
+    Ocupa el cupo de caja **de esa terminal** (o lo conserva si ya lo tiene), aunque el turno o el cajón sean compartidos,
+    y deja de ser comandero. Sin turno activo en su caja no pide nada. **No piden cupo de caja**: entregar, la precuenta y
+    los documentos, cancelar, descontar y los cargos, anular un ajuste, corregir un pago, el tipo de cambio, el arqueo y
+    el cierre del turno (lo prueba `TestForOperation`).
+- **`Manager.CashOperation`** (`licenseseats/store.go:216`) y `claimRegister` (`:226`), que también usa `Capture`: el
+  mismo `claim` atómico con 7820148311.
+- **`withSeats`** (`administration/license_seats.go:52`) aplica `CashOperation` como la captura y abrir turno: después
+  del manejador, con 7820148311 como último lock y sin publicar nada con él tomado; sin cupo, `409
+LICENSE_SEAT_UNAVAILABLE` (`cash_registers`, `in_use`, `limit`) y la transacción se revierte entera (ni el cobro, ni el
+  movimiento, ni la clave de operación); una operación ya registrada no vuelve a pedir cupo; los errores propios de la
+  operación (sin turno, cajón sin configurar, efectivo insuficiente…) van antes.
+- **La caja deja de contar** (D-8, `inUseCondition`, `licenseseats/store.go:31`): además de con el turno activo, solo
+  mientras la terminal **no está revocada** y **sigue en la caja física del turno**. Es derivado, como el resto del
+  conteo: revocar no escribe nada y el barrido de la siguiente asignación borra la fila. Una terminal revocada no vuelve,
+  y Terminales no deja cambiar de caja a una terminal con el turno de su caja activo (`SHIFT_OPEN`), así que una fila
+  que dejó de contar no vuelve a contar sin pasar por el límite. «Liberar cupo» sigue sin liberar la caja.
+- **Quien ya tiene su cupo lo conserva** y una licencia con menos cajas no interrumpe a nadie (el `held` de `claim`).
+- **Texto del escritorio** (`desktop/src/services/license.ts:400`): «No hay cupo de caja libre (1 de 1 en uso): cada
+  terminal que trabaja como caja ocupa uno. Usa una terminal que ya sea caja o cierra un turno de caja.» (antes: «… Se
+  libera al cerrar un turno de caja.»). El `message` de Go no cambió (lo comparte Android, que no cambia).
+- **Documentación**: `docs/API_V1.md` (fila `cash_registers` de «Cupos de la licencia» y qué ocupa cupo; las rutas de
+  cobro son del escritorio y no están en `openapi.json`, así que el contrato v1 no cambia) y los comentarios de
+  `seats.go`, `store.go`, `operations.go`, `license_seats.go` y `devices.go`.
+
+**Pruebas**: `licenseseats/cash_operation_integration_test.go` (`TestCashOperationSeats`: la segunda terminal del mismo
+turno sin cupo, dos cajas, la terminal que pasa de comandero a caja, licencia con menos cajas, revocar, dejar la caja y
+volver, cerrar el turno; `TestCashOperationSeatIsAtomic`: ocho terminales cobran a la vez por el último cupo, gana una);
+`administration/license_cash_seats_acceptance_test.go` (`TestStageL2CashSeatsPerTerminal`, por la API real con la
+licencia firmada y `LicenseSeats` como en `main.go`: prueba n.º 23, el error del cajón antes que el cupo, más y menos
+cajas, revocar la segunda y la que abrió el turno, `SHIFT_OPEN` y cerrar desde otra computadora);
+`operations/stagel1_seats_test.go` actualizado (la terminal compañera ya no cobra ni registra efectivo sin cupo; la caja
+sí); la prueba de completitud (`license_gate_test.go`) acepta `CashOperation` solo en las filas de cobrar y de cerrar
+turno.
+
+### 4. Código comercial (§8.3, B7 y C8; D22 de la Fase 0)
+
+- **Go** (`backend/internal/licensing/keyformat.go:44`): `NormalizeLicenseKey` acepta exactamente el esquema de
+  `license_key` de `contracts/licencias/v1/openapi.yaml`: el `pattern` (`LicenseKeyPattern`, sin cambios) y `maxLength` 256. Antes aceptaba cualquier espacio de Unicode en los extremos (`strings.TrimSpace`: tabulador, salto de línea,
+  espacio de no separación, espacio ideográfico) y mayúsculas de Unicode (`strings.ToUpper`: «ſ» → «S»). Se sigue
+  enviando normalizado («K7M-9R3X-6TVP-8CHD»). El comentario decía «sin 0, 1, I, L, O ni U»: la U sí es del alfabeto;
+  corregido.
+- **Escritorio** (`desktop/src/services/license.ts:434-506`): `licenseKeyProblem` devuelve `null` exactamente cuando el
+  texto cumple el mismo `pattern` (`licenseKeyPatternSource`) y mide hasta 256; si no, explica el problema (símbolo que no
+  es del alfabeto, espacio que no va, faltan o sobran caracteres, guiones fuera de lugar). El texto decía «(los códigos no
+  llevan 0, 1, I, L, O ni U)»: ahora «… 0, 1, I, L ni O». `formatLicenseKey` sigue ordenando lo que se escribe (quita
+  espacios y guiones y los pone en su lugar), pero solo pasa a mayúsculas las letras ASCII: «ſ» ya no se vuelve «S» y se
+  señala.
+- **Pruebas**: `licensing/keyformat_test.go` (el `pattern` es el del contrato v1.1.1 y, cuando la copia del repositorio
+  lo trae, el de `openapi.yaml`; el alfabeto es exactamente la clase del `pattern`; 34 casos de borde contra el
+  `pattern` + `maxLength`; con el `keyformat.go` anterior fallan 9) y `desktop/src/services/licenseKeyPattern.test.ts`
+  (31 casos en Vitest, más los mensajes y el formateo).
+- La copia de `openapi.yaml` en esta rama es todavía la v1.0 (sin `pattern`): las dos pruebas aceptan solo ese caso sin
+  comparar con el archivo y, al unirse con la Fase A (v1.1.1), comparan con el `pattern` del archivo. Se comprobó la
+  lectura contra el `openapi.yaml` de la v1.1.1 de `$SP/l2/licencias` (coincide).
+
+### Decisiones propuestas
+
+- **Decisión propuesta · Qué es «operar como caja» (alcance de L2-D2).** Ocupan el cupo de caja: registrar un cobro,
+  devolver, ingresos, retiros, gastos, sus correcciones, cortes parciales y abrir el cajón a mano, siempre sobre el turno
+  activo de la caja de esa terminal (los manejadores ya exigen que el turno sea el de su caja: `usableShiftFor`,
+  `operableShift`, `deviceRegister`). **No** lo ocupan: corregir un pago (actúa sobre el turno del pago, desde cualquier
+  terminal y con autorización), el tipo de cambio del turno (un ajuste del administrador), los cargos y anular ajustes
+  (como descontar), el arqueo y el cierre (el contrato permite cerrar desde otra computadora y cerrar libera). Porqué:
+  la §7 cuenta a la terminal «que cobra sobre el mismo turno o el mismo cajón»; devolver y el efectivo del turno mueven
+  dinero de ese cajón desde esa terminal; lo demás no la convierte en caja.
+- **Decisión propuesta · La liberación por D-8 es derivada.** La fila de caja cuenta solo si la terminal no está
+  revocada y sigue en la caja del turno; no se escribe nada al revocar (ni lock nuevo, ni cambio en `revokeDevice` más que
+  su comentario). Porqué: el conteo de cupos ya es derivado (L1-D13) y así no hay una escritura más con 7820148311 en
+  Terminales.
+- **Decisión propuesta · El `message` de Go del cupo de caja no cambia; cambia el texto del escritorio.** Porqué:
+  Android (`LicenseMessages.kt`) tiene el mismo texto y no cambia de versión en esta etapa (no cobra); el escritorio arma
+  el suyo por el código.
+- **Decisión propuesta · El código comercial respeta también `maxLength` 256** del esquema, no solo el `pattern`.
+  Porqué: D-13 pide validar «exactamente» como el esquema de `openapi.yaml`; con un texto que cumple el `pattern` (ASCII)
+  bytes y caracteres son lo mismo.
+- **Decisión propuesta · `formatLicenseKey` sigue quitando cualquier espacio** (también de Unicode) mientras se escribe.
+  Porqué: lo que valida `licenseKeyProblem` y lo que se envía es siempre el texto ya ordenado, que cumple el `pattern`; un
+  espacio de no separación pegado desde un correo no debe dejar un código bien escrito como inválido. Lo que ya no hace es
+  pasar a mayúsculas con las reglas de Unicode. Go, la autoridad, valida exactamente.
+
+### Para el coordinador y la Fase G
+
+- **`CLAUDE.md`** (Fase G): en «Licencia (etapa L1…)» y en «Reglas permanentes desde la etapa L1» («si captura o abre
+  turno, a `licenseseats.ForOperation`» → «si captura, abre turno o cobra o registra efectivo»), y en §3 la fila de
+  7820148311 no cambia. **`docs/licencias/INTEGRACION.md`** (no la toqué: `docs/licencias/` es de la Fase A): la fila de
+  `cash_registers` (`:237`) y la de G-1 (D24: B9 corregido en el servidor 1.1). **`API_CONTRACTS.md`** («Etapa L1 · cupos
+  de la licencia»): la caja también al cobrar y al revocar.
+- **Rust** (`desktop/src-tauri/src/license_files.rs:70`) recorta el código del `.licreq` con `str::trim` (espacios de
+  Unicode); el escritorio solo le pasa el código ya ordenado y Go valida exactamente, así que no cambió (sin `cargo`).
+- **Fusión**: `license.ts` (dos bloques: el texto del cupo de caja y el del código comercial) lo tocarán también B, C y
+  E en otros bloques; `docs/API_V1.md` solo en la sección de cupos; `licensing/*` solo `keyformat.go` y pruebas nuevas.
+- **Con la Fase A**: `client_request_id_test.go` usa `licensetest.LoadFixtures`, `NewServer`, `Server.ServeHTTP` y
+  `Server.Calls` y los ayudantes de `client_test.go` (`clientHarness.station`); si la Fase A cambia esas firmas, hay que
+  ajustarla al unir.
+
+### 5. Playwright: `desktop/e2e/workflow-stagez-l2-cash-seat.spec.ts` (nueva)
+
+Con Go y PostgreSQL reales y la licencia firmada por `license-test`: una barra y otra terminal en una caja física nueva;
+la barra captura y envía un pedido para llevar sin turno en su caja; la otra terminal abre el turno (ocupa una caja) y la
+licencia queda con todas sus cajas en uso; la barra cobra en efectivo y ve en la pila de avisos «No hay cupo de caja
+libre (N de N en uso): cada terminal que trabaja como caja ocupa uno. Usa una terminal que ya sea caja o cierra un turno
+de caja.» sin que se registre nada; con una caja más en la licencia, el mismo cobro se registra y la barra ocupa su caja.
+Al terminar deja la licencia de las demás especificaciones y cierra el turno de la prueba (también si falla).
+
+Captura (tema claro, la pantalla cuyo texto cambió): `$SP/l2/capturas-D/chromium-cupo-caja-al-cobrar.png`.
+
+### Pruebas
+
+| Prueba                                                                                                                                                | Resultado                                                                                                                         |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `go test ./internal/licensing -run 'TestClientRequest\|TestClientRetryKeeps'` (iterando)                                                              | Pasan; con un `request_id` fijo a propósito (mutación temporal de `client.go`, revertida) `TestClientRequestIDPerChallenge` falla |
+| `go test ./internal/licensing` con el `keyformat.go` anterior (mutación temporal, revertida)                                                          | `TestNormalizeLicenseKeyFollowsTheContract` falla en 9 casos (tabulador, salto de línea, espacios de Unicode, «ſ», más de 256)    |
+| `ISO_TAG=D iso.sh go-unit` (vet normal e `integration`, `test -race`, `GOOS=windows`), con `cd7c0759`                                                 | Aprobado (40 paquetes `ok`)                                                                                                       |
+| `ISO_TAG=D iso.sh go-int ./internal/licenseseats ./internal/administration ./internal/licensing ./internal/operations`, con `23ce7786`                | Los cuatro, estado 0 (7 s, 315 s, 16 s y 1012 s)                                                                                  |
+| `go-int ./internal/licensing` y `go-int ./internal/administration` (`ISO_RUN='TestLicense\|TestStageL1\|TestStageL2'`), con `cd7c0759`                | Estado 0 los dos                                                                                                                  |
+| `ISO_TAG=D iso.sh vitest` (`tsc --noEmit` y 113 archivos)                                                                                             | 1079 pruebas, todas pasan                                                                                                         |
+| Playwright Chromium, `workflow-stagez-l2-cash-seat` sola (`ISO_LICENSE_SIM=1`, puertos 8311/8313/8314/8315)                                           | Pasa (la primera corrida falló por el localizador del aviso, que es un aviso de la pila; corregido)                               |
+| Playwright Chromium, `workflow-stage9g-two-terminals`, `workflow-stagel1-*` (activación, hora, avisos, cupos) y `workflow-stagez-l2-cash-seat` juntas | 8 de 8 pasan (1,6 min)                                                                                                            |
+| `iso.sh format`, `fmt-check` y `sync-check` antes de cada commit                                                                                      | Sin cambios pendientes; «Metadatos coherentes»                                                                                    |
+| `md5 -q docs/etapas/ETAPA_L2_LICENCIAS_V1_1.md` antes y después                                                                                       | `0ab8633ab14a76c149337b83c97fe880` las dos veces                                                                                  |
+
+No verificado: WebKit (el encargo pide Chromium), `cargo` (no se tocó Rust), `go-int ./cmd/ad-el-pos-server` (no se tocó
+el arranque ni `cmd`), Android (no cambia: no cobra y los textos de Android no cambiaron). Ninguna prueba habló con
+`licensing.sicrat.com` ni se leyó el archivo de códigos de prueba. No quedó ningún Go temporal ni servidor simulado en
+los puertos 8311–8316.
+
+## Fase R · Retiro de la herramienta propia de desbloqueo de soporte (especificación §2.2)
+
+Árbol `$SP/wt/l2-r`, rama `etapa-l2-r` (desde `473c67b7`), `ISO_TAG=R`, puertos 8351–8356. Es la mitad de la Fase B de
+la especificación que quita el desbloqueo de soporte de la L1; la importación del `.unlock` es de la Fase B. Las rutas
+`archivo:línea` son de la punta de `etapa-l2-r`.
+
+### Qué se hizo
+
+**Servidor Go** (commit `51492473`):
+
+- Se borraron `tools/soporte-desbloqueo/` (envoltura y `README.md`; la carpeta `tools/` queda vacía y desaparece),
+  `backend/cmd/soporte-desbloqueo/` (`main.go`, `main_test.go`), el `unlock.go` viejo con `unlock_test.go`,
+  `support_trust.go`, `support_development.go`, `support_production.go`, la llave pública
+  `config/licencias/soporte-development.pub.json` **y su copia** `backend/internal/licensing/soporte-development.pub.json`.
+- `scripts/sync-metadata.mjs:31-35`: ya no copia `soporte-*.pub.json` (solo `llaves-*.json`). `sync --check` pasa.
+- `administration/license_clock.go`: `licenseClockRoute` solo reconoce `license/time-check` (`:59-62`);
+  `license/support-request` y `license/support-unlock` responden `404 NOT_FOUND` desde el bloque nuevo de
+  `routes.go:171-176` (R-7, commit `2e3b027b`), como cualquier ruta `license/*` desconocida, también desde otra
+  terminal. Se quitaron `supportRequest`, `supportUnlock`, `completeSupportUnlock`, `supportUnlockFailed`, `supportUnlockFault`, `supportUnlockMessages`, `supportTrust` y las tres acciones
+  `license.support_*` (ya no se escriben). `supportInstallationFault` (`:90-110`) **se conserva** para el `.unlock`
+  (D-14), sin el texto «pide el código de desbloqueo».
+- `administration/reports.go` (ya no difiere `supportUnlockAttempt`), `service.go` (sin el campo `SupportTrust`),
+  `routes.go:44-46` y `license.go:19-20` (comentarios).
+- `licensing/store.go:73-76` (comentario): `storedState` ya no tiene `Support`. Un `estado.json` con la clave
+  `support_unlock` se lee sin error (`json.Unmarshal` ignora la clave) y la clave desaparece con la siguiente escritura. Sin migración.
+- **No se tocó**: la fuente `support_unlock` de `app.license_trusted_time` (0028) ni `ReplaceBySupportUnlock`
+  (`status.go:146-147`), que reutiliza la Fase B (D-3); `manager.go`, `status.go`, `clock.go` y `operations.go` (ver
+  R-4); `auditActions.ts:27-29` (historial).
+- `licensing/support_retired.go` (nuevo): **solo** los nombres que todavía usa `licensingtest` (archivo de la Fase A):
+  `SupportTrust`, `SupportCode`, `EncodeSupportPublicKey`, `ParseSupportCode` y `SignSupportResponse`. No firma, no
+  verifica ni acepta nada: los dos últimos siempre fallan. Ver la decisión R-1.
+
+**Escritorio, Rust y Playwright** (commit `77138ace`):
+
+- `ClockBlockPage.tsx`: se quitaron el botón «Desbloqueo de soporte» y `SupportUnlockPanel` completo (código de
+  solicitud, «Pedir otro código», respuesta pegada, «Desbloquear» e «Importar la respuesta»). El paso 3 de «Cómo
+  resolverlo» queda con «Si la hora de la computadora es correcta y el problema sigue, comunícate con soporte.»: la Fase
+  B agrega ahí «Importar archivo de desbloqueo». El cuerpo de `check()` («Comprobar la hora con internet») no se tocó:
+  es de la Fase C.
+- `licenseOperations.ts` (`SupportRequest`, `requestSupportCode`, `SupportUnlock`, `unlockWithSupportText`,
+  `UnlockImport`, `importSupportResponse`), `api.ts` (`license_support_request`, `license_support_unlock`),
+  `license.ts` (`supportUnlockProblems`, `SUPPORT_UNLOCK_INVALID`, `SUPPORT_UNLOCK_UNAVAILABLE`, `supportCodeGroups`),
+  `styles.css` (`.support-unlock`, `.support-code`) y el comentario de `navigation/sections.ts:302-303`.
+- Rust: `api.rs` (las dos rutas y su prueba), `license_files.rs` (`UNLOCK_EXTENSION`, `MAX_UNLOCK_FILE_BYTES`,
+  `UNLOCK_FILE` y el comando `license_import_unlock_file` con su prueba), `main.rs`, `build.rs` y
+  `permissions/diagnostics.toml` (el comando y su descripción). Ver la decisión R-2.
+- Playwright: `native-driver.ts` (la cola `nextUnlockFile` y la simulación de `license_import_unlock_file`) y
+  `workflow-stagel1-clock.spec.ts` (el paso 3 ahora comprueba que el botón, la región y el código **no** están; título y
+  encabezado sin el desbloqueo de soporte; sin la captura `hora-desbloqueo-soporte`).
+- Vitest: `stageL1License.test.tsx` (la prueba del panel se reemplaza por una que comprueba que no está y que no se
+  llama a nada) y `license.test.ts:157-158` (`SUPPORT_UNLOCK_INVALID` ya no tiene texto: `null`).
+
+**Pruebas del retiro** (commits `2cbac678` y `a1a579e7`), `backend/internal/licensing/support_retired_test.go`:
+
+- `TestOldSupportResponseUnlocksNothing`: con el reloj bloqueado, una respuesta con el **formato exacto** de la
+  herramienta vieja (encabezado `adelpos-unlock+jws` y contenido de la §6.4 de la L1), firmada **en la prueba** con una
+  llave de soporte de prueba (`kid` `adelpos-soporte-development-20261123`, llave generada en la prueba; nunca la de
+  `~/.adel-pos-dev/soporte/`) o con la llave de licencias de prueba de `vectors.json`, se rechaza con `Accept` y con
+  `ImportLicense` (`*VerifyError`); la hora confiable, el bloqueo, `estado.json` y `vigente.lic` no cambian, tampoco
+  después de reiniciar.
+- `TestOldSupportStateIsStillRead`: un `estado.json` con `support_unlock` (solicitud pendiente y números usados) arranca
+  sin apartarse como dañado, con su licencia y su hora; la siguiente escritura ya no lleva la clave.
+- `TestRetiredSupportToolLeavesNoTrace` (la guardia): falla si vuelven `tools/soporte-desbloqueo`,
+  `backend/cmd/soporte-desbloqueo` o una `soporte-*` en `config/licencias` o `backend/internal/licensing`; si algún
+  archivo que no es prueba de `backend/`, `config/`, `scripts/`, `ops/`, `desktop/src`, `desktop/e2e`,
+  `desktop/src-tauri/{src,permissions,capabilities,build.rs}` nombra `adelpos-soporte-`, la pública vieja,
+  `soporte-desbloqueo`, `ADELPOS-SOPORTE-V1`, las dos rutas entre comillas, `license_support_*`, `.desbloqueo` o
+  `soporte-*.pub`; si `sync-metadata.mjs` vuelve a nombrar `soporte-`; y **compila el servidor como el `.pkg`**
+  (`go build -trimpath ./cmd/ad-el-pos-server`) y falla si el binario lleva `adelpos-soporte`, la pública vieja,
+  `soporte-desbloqueo`, `ADELPOS-SOPORTE-V1`, las rutas o `SUPPORT_UNLOCK_INVALID`. Comprobé que falla con un archivo
+  plantado (`zz-prueba-guardia.json` con `adelpos-soporte-prueba`, borrado después).
+- Integración: `license_gate_acceptance_test.go` (las dos rutas viejas responden 404 `NOT_FOUND` por `Execute` local y
+  desde la red, y por HTTP, con la hora bloqueada, sin escribir en la auditoría) y `operations/stagel1_license_gate_test.go`
+  (la subprueba «El desbloqueo de soporte de la L1 ya no desbloquea nada»: con el reloj bloqueado, la respuesta vieja
+  —con la llave de soporte de prueba y con la de licencias— da 404 en las dos rutas y 400 `LICENSE_FILE_INVALID` como
+  `license/import`; la hora confiable y el bloqueo no cambian; ninguna acción `license.support%` en la auditoría; al
+  corregir el reloj se desbloquea solo).
+- Se quitaron las pruebas del desbloqueo viejo: `unlock_test.go`, `main_test.go` de la herramienta,
+  `TestReviewR2DefectCopiedFolderAcceptsTheSameSupportResponse` y `TestReviewR2SupportUnlockRejectsForgeries`
+  (`review_r2_clock_test.go`), `TestSupportUnlockIsNotSpentWhenNotSaved` y `TestSupportUnlockOnlyInTheOriginalInstallation`
+  (`review_r2_fixes_test.go`), la subprueba §6.4 de `review_r2_clock_integration_test.go`, la de
+  `stagel1_license_gate_test.go` y las filas de las rutas en `license_gate_test.go` (lista de rutas locales) y `operations_test.go` (tabla de filas).
+  `production_build_test.go` exige solo `llaves-production.json`.
+
+**Documentación** (commit `da4f45ef`):
+
+- `docs/licencias/DESBLOQUEO_SOPORTE.md` reescrito para el propietario y soporte: cuándo hace falta («hora no
+  confiable» que sigue con el reloj ya correcto), que primero se corrige la fecha y hora, cómo se genera en el panel
+  (detalle de la licencia → «Generar desbloqueo de hora», motivo obligatorio, volver a autenticarse, «Generar y
+  descargar el archivo», `adelpos-desbloqueo-<8 del server_id>-<AAAAMMDD-HHMM>.unlock`; vale 24 horas, de un solo uso y
+  ligado a la computadora; los textos salen del panel `v1.1.1`, `templates/license-confirm.php` y
+  `TimeUnlocks::filename`), cómo se importa (pantalla de la hora o Configuración › Licencia; la Fase B ajusta los
+  detalles), qué hace al aceptarlo (L2-D4: el motivo no viene en el archivo), los rechazos (firma inválida o llave no
+  confiable, de otra computadora, vencido, antes de corregir la hora, ya usado, alterado, instalación copiada) y lo que
+  se retiró (la llave privada de `~/.adel-pos-dev/soporte/` ya no se usa y el propietario puede borrarla).
+- `docs/licencias/PASO_A_PRODUCCION.md`: sin `support_*.go` ni la fila de la llave de soporte (ahora «Desbloqueo de la
+  hora (`.unlock`)»: lo firma el panel con las llaves de licencias); el paso 3 dice que no hay llave que generar; una
+  instalación de desarrollo que pase a producción no acepta un `.unlock` de `test`. `ROTAR_LLAVES.md:59-62`: sin la
+  llave de soporte.
+- `docs/API_V1.md` (sección de la hora, `:1281-1292`, viñeta nueva en `:1288`): `license/support-request` y `license/support-unlock` ya no
+  existen y responden 404; el resto de esa sección (la comprobación con internet) no cambió de contenido.
+
+Commits en `etapa-l2-r`: `51492473` (servidor), `77138ace` (escritorio, Rust y Playwright), `2cbac678` (pruebas del
+retiro), `a1a579e7` (error en lenguaje sencillo), `da4f45ef` (documentación), `2e3b027b` (404 para `license/*`
+desconocida) y `8ad88544` (comentario de `main.rs`).
+
+### Comprobación del `.pkg` para la Fase G
+
+Guion listo: **`$SP/l2/comprobar-pkg-soporte.sh "<ruta>/AD-EL POS_0.19.0.pkg"`** (solo lee el `.pkg`: `pkgutil
+--expand-full` en una carpeta temporal que borra al salir). Busca el servidor `Contents/MacOS/ad-el-pos-server` dentro de
+la aplicación y sale con 1 si `strings -a` encuentra
+`adelpos-soporte…|soporte-desbloqueo|k4dgb1b8apc8QfDQparWJ2ZgZOxjmE_CNUvj64hwb5c|ADELPOS-SOPORTE-V1|license/support-(request|unlock)|SUPPORT_UNLOCK_INVALID`,
+o si el `.pkg` trae algún archivo `*soporte*` o `*desbloqueo*`. El núcleo, por si se quiere a mano:
+
+```bash
+X="$(mktemp -d)"; pkgutil --expand-full "<ruta>/AD-EL POS_0.19.0.pkg" "$X/pkg"
+S="$(find "$X/pkg" -type f -path '*/Contents/MacOS/ad-el-pos-server')"
+strings -a "$S" | grep -E 'adelpos-soporte|soporte-desbloqueo|k4dgb1b8apc8QfDQparWJ2ZgZOxjmE_CNUvj64hwb5c|ADELPOS-SOPORTE-V1|license/support-(request|unlock)|SUPPORT_UNLOCK_INVALID' \
+  && echo "FALLA" || echo "OK: sin llave pública ni herramienta de soporte"
+find "$X/pkg" \( -iname '*soporte*' -o -iname '*desbloqueo*' \); rm -rf "$X"
+```
+
+Validado: con el `.pkg` 0.18.0 del propietario da **FALLA** (encuentra `adelpos-soporte-development-20261123`, la pública,
+`ADELPOS-SOPORTE-V1` y `SUPPORT_UNLOCK_INVALID`); el servidor compilado de esta rama (`go build -trimpath`) da 0
+coincidencias y el de la base `473c67b7`, 3.
+
+### Decisiones propuestas
+
+- **R-1 · `licensingtest.go` (de la Fase A) no se tocó; `support_retired.go` deja solo lo que necesita para compilar.**
+  El encargo dice no tocar las herramientas de prueba y avisar; pero `licensingtest.go:176` usa
+  `licensing.EncodeSupportPublicKey` y `:340-372` (`SupportKey`, `NewSupportKey`, `Respond`, en la lista de la §5.3)
+  usan `SupportTrust`, `ParseSupportCode` y `SignSupportResponse`, que vivían en los archivos borrados: sin ellos no
+  compilaría ninguna prueba que use `licensingtest`. Por eso `support_retired.go` conserva esos nombres como cascarones
+  que siempre fallan (nada firma ni acepta). **Seguimiento, después de unir A**: el parche
+  `$SP/l2/R-seguimiento-licensingtest.patch` (comprobado con `git apply --check` sobre `etapa-l2-r` y con `go vet`
+  normal e `integration` y `go test ./internal/licensing/...` en una copia) quita `SupportKey`/`NewSupportKey`/`Respond`,
+  cambia `:176` a `base64.RawURLEncoding.EncodeToString` (ya importado), borra `support_retired.go` y agrega esos
+  nombres a la guardia. Si A cambió esas líneas, se hace a mano igual.
+- **R-2 · El comando de Rust `license_import_unlock_file` se quitó completo** (con su permiso en
+  `diagnostics.toml` y `build.rs`), en lugar de dejarlo apuntando a una ruta que ya no existe. La Fase B lo vuelve a
+  agregar con el mismo nombre (D-6), la extensión `.unlock` y su ruta nueva; `FileKind` sigue en `license_files.rs`
+  para eso.
+- **R-3 · `supportInstallationFault` se conserva sin usar** para la Fase B (D-14), con el mensaje sin «pide el código de
+  desbloqueo».
+- **R-4 · Los comentarios de los archivos compartidos con la Fase C que nombran a la vez la §6.3 y la §6.4 no se
+  tocaron**, para que las ramas se unan sin pisarse. Quedan (los ajusta B al agregar su aceptación, o G):
+  `licensing/manager.go:39-41` (nombra `AcceptSupportUnlock`, que ya no existe), `:813-819`; `status.go:138-147`;
+  `clock.go:12-14`; `operations.go:52-54`; `license_clock.go:26-36` y `:184`; el encabezado de
+  `operations/review_r2_clock_integration_test.go:16-32`.
+- **R-5 · Las pruebas de seguridad del desbloqueo viejo (R2-1 y R2-5) se borraron con él.** Sus equivalentes para el
+  `.unlock` (falla al guardar sin gastar el archivo, instalación copiada o sin huella, auditoría antes de aplicar) ya
+  están en el encargo de la Fase B y deberían quedar en la revisión independiente.
+- **R-6 · Las acciones `license.support_*` siguen en `auditActions.ts:27-29`** (historial), como dice la §5.3.
+- **R-7 · Una ruta `license/*` desconocida responde 404 `NOT_FOUND`** (`administration/routes.go:171-176`). El encargo
+  dice que las rutas viejas «pasan a responder 404 como cualquier ruta desconocida», pero en AD-EL POS una ruta
+  desconocida de dos partes respondía 400 `VALIDATION_ERROR` («El identificador no es válido», la comprobación genérica
+  de `routes.go:221-223`, que toma la segunda parte como un id). Ninguna ruta `license/*` lleva identificador y todas se
+  atienden antes de ese punto, así que el bloque nuevo, justo después de `isLicenseCoreRoute`, responde 404 a cualquier
+  otra. La Fase B debe registrar su ruta nueva (`license/time-unlock`) **antes** de ese bloque (por ejemplo, en
+  `licenseClockRoute`, como `license/time-check`); si no, respondería 404. No cambia nada para los clientes: ninguno
+  llama a una ruta `license/*` desconocida.
+
+### Lo que se espera al unir con la Fase C (mismos archivos, bloques vecinos)
+
+Conflictos pequeños, de unir a mano: `ClockBlockPage.tsx` (importaciones y el punto 4 del comentario del encabezado),
+`license.ts` (el final de `licenseErrorText`, justo después de `LICENSE_TIME_MISMATCH`), `license.test.ts:157-158`,
+`workflow-stagel1-clock.spec.ts` (encabezado, título y el paso 3, entre los pasos 2 y 5b de C),
+`operations/review_r2_clock_integration_test.go` (el final del archivo), `operations/stagel1_license_gate_test.go` (la
+subprueba siguiente a la §6.3), `administration/license_clock.go` (encabezado, `licenseClockRoutes` y las acciones) y
+`docs/API_V1.md:1281-1292`. El texto de `check()` en `ClockBlockPage.tsx:147` («…Usa el desbloqueo de soporte.») es de
+la Fase C y no se tocó. Con la Fase B no debería haber conflictos si parte de `etapa-l2` con R unida (ver R-7 para su
+ruta).
+
+### Para el propietario (entrega)
+
+La llave privada de desarrollo de `~/.adel-pos-dev/soporte/` **ya no se usa**: no se borró ni se movió; la puede borrar
+cuando quiera.
+
+### Pruebas
+
+| Prueba                                                                                                                        | Resultado                                                                                                                                                                                 |
+| ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `go vet` normal e `integration` (en `go-unit`)                                                                                | Aprobado                                                                                                                                                                                  |
+| `go-unit` completo (`vet`, `test -race`, `GOOS=windows` build y vet)                                                          | Aprobado en la punta (39 paquetes `ok`). La primera corrida falló solo en `TestPlainLanguageMessages` por la palabra «etapa» en el error de `support_retired.go`; corregido en `a1a579e7` |
+| `support_retired_test.go` (respuesta vieja, estado viejo y guardia con el binario compilado)                                  | Aprobadas; la guardia falla con un archivo plantado (comprobado y borrado)                                                                                                                |
+| `TestProductionBuildFailsWithoutProductionKeys` (solo `llaves-production.json`)                                               | Aprobada                                                                                                                                                                                  |
+| `go-int ./internal/licensing`                                                                                                 | Aprobado (33 s)                                                                                                                                                                           |
+| `go-int ./internal/administration`                                                                                            | Aprobado (301 s) tras `2e3b027b`. Antes falló `TestStageL1LicenseGateWithoutSession`: las rutas viejas respondían 400 `VALIDATION_ERROR` (ver R-7)                                        |
+| `go-int ./internal/operations` con `ISO_RUN='TestStageL1LicenseGate\|TestReviewR2DefectClockLoweringIsNotAtomicWithItsAudit'` | Aprobado (40 s) tras `2e3b027b` (antes, el mismo 400)                                                                                                                                     |
+| `go-int ./cmd/ad-el-pos-server`                                                                                               | No se corrió: no se tocó el arranque ni `cmd/ad-el-pos-server`                                                                                                                            |
+| Vitest (`iso.sh vitest`)                                                                                                      | 112 archivos, 1 075 pruebas aprobadas                                                                                                                                                     |
+| `build` (tsc, que incluye `e2e/`, y vite)                                                                                     | Aprobado                                                                                                                                                                                  |
+| `cargo test`                                                                                                                  | 123 aprobadas, 4 ignoradas (dos corridas; la última después de `8ad88544`)                                                                                                                |
+| Playwright Chromium `workflow-stagel1-` (`ISO_LICENSE_SIM=1`, puertos 8351/8353/8354/8355)                                    | 5 de 5 (activation ×2, clock, notices, seats)                                                                                                                                             |
+| Playwright WebKit `workflow-stagel1-` (mismos puertos)                                                                        | 5 de 5                                                                                                                                                                                    |
+| `format`, `fmt-check` (Prettier, gofmt, `cargo fmt`), `sync-check`                                                            | Aprobados («Metadatos coherentes»)                                                                                                                                                        |
+| Comprobación del `.pkg` (`comprobar-pkg-soporte.sh`) sobre el `.pkg` 0.18.0                                                   | Detecta lo retirado (FALLA, como debe)                                                                                                                                                    |
+| `strings` del servidor compilado de la base `473c67b7` y de `etapa-l2-r`                                                      | 3 coincidencias y 0                                                                                                                                                                       |
+| `git apply --check` del parche de seguimiento de R-1                                                                          | Aplica; en una copia, `go vet` normal e `integration` y `go test ./internal/licensing/...` aprobados                                                                                      |
+
+Capturas (tema claro, Chromium) en `$SP/l2/capturas-R/`: `chromium-hora-pantalla-bloqueo.png` (la pantalla de la hora
+sin «Desbloqueo de soporte») y `chromium-hora-y-licencia.png`.
+
+No se llamó a `licensing.sicrat.com`, no se leyó el archivo de códigos y no se tocó `~/.adel-pos-dev/soporte/`. MD5 de la
+especificación antes y después: `0ab8633ab14a76c149337b83c97fe880`.
+
+### Pendiente
+
+- La Fase B: «Importar archivo de desbloqueo» (ruta, `.unlock`, Rust, pantallas) y el texto del paso 3.
+- El seguimiento de R-1 después de unir la Fase A.
+- La Fase G: `INTEGRACION.md` (`:36`, `:41-45`, `:72`, `:141-165`, `:186-192`, `:280-305`, `:349-350`, `:357-369`),
+  `CLAUDE.md` (`:125`, `:144`, `:180`, `:209`, `:222`, `:224`, `:363`, `:613`, `:894`, `:948`: entre otros, la §948 dice
+  todavía que producción no compila sin `soporte-production.pub.json`) y la comprobación del `.pkg` con el guion.
+
+## Uniones del coordinador (A, R, C y D)
+
+- **Fase A**: avance rápido de `etapa-l2` (`141f7267`, con su avance).
+- **Fase R** en `etapa-l2-merge` (`f22d2800`), sin conflictos. Después, el seguimiento R-1 (`54a407e6`): fuera
+  `SupportKey`, `NewSupportKey` y `Respond` de `licensingtest` y `support_retired.go`; la guardia busca también esos
+  nombres. El parche de R no aplicaba tal cual porque la Fase A ya había cambiado la línea 176; se hizo a mano.
+- **Fase C** (`da31145c`): dos conflictos, resueltos conservando lo de las dos partes:
+  - `administration/license_clock.go`: el bloque de acciones queda solo con `timeCheckAction` y el final del archivo
+    sin `futureOperations*` (C) ni el desbloqueo viejo (R);
+  - `operations/review_r2_clock_integration_test.go`: las importaciones.
+  - Además, un `import` sin uso en `workflow-stagel1-clock.spec.ts` que dejó la unión (`780f37da`).
+- **Fase D** (`a30023af`), sin conflictos.
+- **Pruebas sobre la unión** (`ISO_TAG=M`, registros en `$SP/l2/merge-logs/`):
+
+| Prueba                                                                                                        | A+R+C                                                                                                                                 | A+R+C+D                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fmt-check` y `sync-check`                                                                                    | Aprobado                                                                                                                              | Aprobado                                                                                                                                                                                                    |
+| `go-unit`                                                                                                     | Falló solo `TestCatalogImageCountsScansAfterStrayByteAfterSOI` (mide tiempo: 552 ms con seis agentes trabajando; no la toca la etapa) | Aprobado                                                                                                                                                                                                    |
+| `go-int` de `licensing`, `administration` y `licenseseats`                                                    | Aprobado                                                                                                                              | Falló una vez `TestStage9HLegacyMigrationRoutes/reemplazo_confirmado` (lee la auditoría justo después de ver la corrida terminada); sola, aprobó 2 de 2. La etapa no toca la migración del sistema anterior |
+| `go-int ./internal/operations` (pruebas de licencia y hora)                                                   | Aprobado                                                                                                                              | Aprobado                                                                                                                                                                                                    |
+| Vitest                                                                                                        | Falló por el `import` sin uso                                                                                                         | 1084 de 1084                                                                                                                                                                                                |
+| `npm run build`                                                                                               | Falló por el mismo `import`                                                                                                           | Aprobado                                                                                                                                                                                                    |
+| `cargo`                                                                                                       | 123 aprobadas                                                                                                                         | No se repitió (D no toca Rust)                                                                                                                                                                              |
+| Playwright Chromium (`workflow-stagel1-*`, `workflow-stagez-l2-*` y, con D, `workflow-stage9g-two-terminals`) | No arrancó (`import`)                                                                                                                 | 8 de 9: falló `workflow-stage9g-two-terminals` (esperaba «2 × Caldo 9G-C» tras resolver el conflicto); sola, con el simulador, aprobó 2 de 2. Queda para la regresión de la Fase G                          |
+| Playwright WebKit (lo mismo)                                                                                  | No arrancó (`import`)                                                                                                                 | 9 de 9                                                                                                                                                                                                      |
