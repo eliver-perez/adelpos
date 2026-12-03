@@ -541,6 +541,88 @@ func TestContractVectors(t *testing.T) {
 		}
 	})
 
+	t.Run("desbloqueos válidos", func(t *testing.T) {
+		for _, item := range loaded.set.Unlocks {
+			t.Run(item.Name, func(t *testing.T) {
+				issuedAt, errIssued := time.Parse(time.RFC3339Nano, item.Content.IssuedAt)
+				expiresAt, errExpires := time.Parse(time.RFC3339Nano, item.Content.ExpiresAt)
+				if errIssued != nil || errExpires != nil || accepted[item.License] == nil {
+					t.Fatal("caso mal formado")
+				}
+				unlock, err := loaded.verifier("test", item.Installation).VerifyUnlock(item.JWS, accepted[item.License], nil, issuedAt)
+				if err != nil {
+					t.Fatalf("se rechazó: %v", err)
+				}
+				// El contenido verificado es el publicado, campo por campo, con la llave que lo firmó.
+				content := item.Content
+				if unlock.SchemaVersion != content.SchemaVersion || unlock.ProductID != content.ProductID ||
+					unlock.Environment != content.Environment || unlock.UnlockID != content.UnlockID ||
+					unlock.LicenseID != content.LicenseID || unlock.ActivationID != content.ActivationID ||
+					unlock.ServerID != content.ServerID || unlock.InstallationPublicKey != content.InstallationPublicKey ||
+					!unlock.IssuedAt.Equal(issuedAt) || !unlock.ExpiresAt.Equal(expiresAt) || unlock.Kid != item.Kid ||
+					unlock.SHA256 != item.SHA256 {
+					t.Fatalf("el contenido verificado no es el publicado: %+v", unlock)
+				}
+				if !TrustedTimeAfterUnlock(unlock).Equal(issuedAt) {
+					t.Fatal("la última hora confiable después del desbloqueo no es su issued_at")
+				}
+				file, err := os.ReadFile(filepath.Join(fixturesDirectory, "unlocks", item.Name+".unlock"))
+				if err != nil || string(file) != item.JWS {
+					t.Fatal("el archivo .unlock no coincide")
+				}
+			})
+		}
+	})
+
+	t.Run("casos de desbloqueo", func(t *testing.T) {
+		for _, item := range loaded.set.UnlockCases {
+			t.Run(item.Name, func(t *testing.T) {
+				verifier := loaded.verifier(item.Verifier.Environment, item.Verifier.Installation)
+				// Un desbloqueo donde se espera una licencia lo revisa el verificador de licencias: el «typ» cruzado
+				// se rechaza en los dos sentidos.
+				if item.PresentedAs == "license" {
+					if _, err := verifier.Verify(item.JWS, nil); codeOf(err) != item.Expected {
+						t.Fatalf("se esperaba %s y resultó %s", item.Expected, codeOf(err))
+					}
+					return
+				}
+				if item.PresentedAs != "unlock" || item.LocalClock == nil || item.LastTrusted == nil || item.ExpectedLastTrusted == nil {
+					t.Fatal("caso mal formado")
+				}
+				clock, errClock := time.Parse(time.RFC3339Nano, *item.LocalClock)
+				trusted, errTrusted := time.Parse(time.RFC3339Nano, *item.LastTrusted)
+				expectedTrusted, errExpected := time.Parse(time.RFC3339Nano, *item.ExpectedLastTrusted)
+				if errClock != nil || errTrusted != nil || errExpected != nil {
+					t.Fatal("caso mal formado")
+				}
+				// La licencia aceptada más reciente de la instalación, si tiene una.
+				var latest *License
+				if item.LatestLicense != nil {
+					latest = accepted[*item.LatestLicense]
+					if latest == nil {
+						t.Fatalf("licencia desconocida %s", *item.LatestLicense)
+					}
+				}
+				used := map[string]bool{}
+				for _, id := range item.UsedUnlockIDs {
+					used[id] = true
+				}
+				unlock, err := verifier.VerifyUnlock(item.JWS, latest, used, clock)
+				if codeOf(err) != item.Expected {
+					t.Fatalf("se esperaba %s y resultó %s", item.Expected, codeOf(err))
+				}
+				// Aceptado, la última hora confiable pasa a ser su issued_at, aunque sea menor. Rechazado, no cambia.
+				after := trusted
+				if unlock != nil {
+					after = TrustedTimeAfterUnlock(unlock)
+				}
+				if !after.Equal(expectedTrusted) {
+					t.Fatalf("la última hora confiable quedó en %s", after.Format(time.RFC3339Nano))
+				}
+			})
+		}
+	})
+
 	t.Run("reintentos", func(t *testing.T) {
 		// Los pasos de un reintento (§8.7): las pruebas de posesión son las que AD-EL POS firma y el mismo request_id
 		// con otro desafío espera 409 REQUEST_CONFLICT. Lo que hace el servidor lo comprueba el simulador
