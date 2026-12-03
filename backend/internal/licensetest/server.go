@@ -521,6 +521,7 @@ func (server *Server) challenge(body []byte) (int, http.Header, []byte) {
 	// server_time (nuevo en 1.1): la hora del servidor al responder, salvo que la prueba la mueva o la quite.
 	switch setting := server.challengeTime; {
 	case setting.Omit:
+		// Sin el campo, como un servidor de licencias 1.0.
 	case !setting.Fixed.IsZero():
 		reply["server_time"] = instant(setting.Fixed)
 	default:
