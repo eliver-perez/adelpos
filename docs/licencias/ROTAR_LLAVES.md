@@ -57,7 +57,8 @@ una llave privada se compromete, el propietario decide qué hacer. Es una propue
 - El mismo procedimiento, con `config/licencias/llaves-production.json` y la compilación con `-tags adelpos_production`.
 - El archivo de producción nunca lleva llaves `test` ni las de los archivos de prueba.
 - Una versión de producción nunca apunta al servidor de licencias de pruebas.
-- Lo demás que falta para producción (su servidor de licencias, su dirección, la llave de soporte y la compilación) va
-  en [PASO_A_PRODUCCION.md](PASO_A_PRODUCCION.md).
+- Lo demás que falta para producción (su servidor de licencias, su dirección y la compilación) va en
+  [PASO_A_PRODUCCION.md](PASO_A_PRODUCCION.md). Estas mismas llaves firman el desbloqueo de la hora (`.unlock`): desde la
+  etapa L2 no hay una llave de soporte aparte.
 
 Cómo está hecha la integración, con el lugar de cada llave: [INTEGRACION.md](INTEGRACION.md).

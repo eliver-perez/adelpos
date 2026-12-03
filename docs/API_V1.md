@@ -1279,17 +1279,17 @@ en el servidor, en cada operación, antes que los cupos.
   empieza con `LICENSE`: no es un problema de licencia. Se puede reenviar cuando el reloj se corrija (el bloqueo se
   quita solo).
 - **Escritorio, solo en la computadora principal** (no son parte del contrato de Android): `POST license/time-check`
-  («Comprobar la hora con internet»; `409 LICENSE_TIME_MISMATCH` con `details.server_time` si no coincide),
-  `POST license/support-request` (código de solicitud del desbloqueo de soporte) y `POST license/support-unlock`
-  (`{response, source}`; `400 SUPPORT_UNLOCK_INVALID` con `details.reason`: `used`, `other_installation`, `expired`,
-  `altered` o `not_requested`). Ver [licencias/DESBLOQUEO_SOPORTE.md](licencias/DESBLOQUEO_SOPORTE.md).
-  - Desde otra terminal, las tres responden **409** `LICENSE_LOCAL_ONLY` («Esto se hace en la computadora principal…»):
-    no es un problema de permisos y no queda como acceso denegado.
-  - En una carpeta de datos copiada de otra computadora, las dos de soporte responden **409**
-    `LICENSE_INSTALLATION_COPIED`: primero se crea una identidad nueva, como para activar.
-  - La baja de la hora (la comprobación que coincide y el desbloqueo aceptado) se audita antes de aplicarse. Si después
-    no se puede guardar, responde **503** `LICENSE_STATE_NOT_SAVED`, la hora no cambia, la respuesta de soporte sigue
-    sin usar y la auditoría registra la misma acción con `success: false` y `applied: false`.
+  («Comprobar la hora con internet»; `409 LICENSE_TIME_MISMATCH` con `details.server_time` si no coincide).
+  - Desde otra terminal responde **409** `LICENSE_LOCAL_ONLY` («Esto se hace en la computadora principal…»): no es un
+    problema de permisos y no queda como acceso denegado.
+  - La baja de la hora (la comprobación que coincide) se audita antes de aplicarse. Si después no se puede guardar,
+    responde **503** `LICENSE_STATE_NOT_SAVED`, la hora no cambia y la auditoría registra la misma acción con
+    `success: false` y `applied: false`.
+  - **Etapa L2 (0.19.0)**: el desbloqueo de soporte de la L1 se retiró. `POST license/support-request` y
+    `POST license/support-unlock` ya no existen y responden **404** `NOT_FOUND`, como cualquier ruta desconocida (antes:
+    el código de solicitud y la respuesta firmada con la llave de soporte, con `400 SUPPORT_UNLOCK_INVALID`). El
+    desbloqueo de la hora es el archivo `.unlock` del panel de licencias: ver
+    [licencias/DESBLOQUEO_SOPORTE.md](licencias/DESBLOQUEO_SOPORTE.md).
 
 ## Códigos de error más frecuentes
 
