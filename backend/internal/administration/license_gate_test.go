@@ -109,6 +109,8 @@ var localRoutes = []gateRoute{
 	{"POST", "license/import", "Fase B"},
 	{"POST", "license/identity/regenerate", "Fase B"},
 	{"POST", "license/time-check", "Fase C"},
+	// Etapa L2, Fase B: el archivo de desbloqueo de la hora (lo envía license_files.rs, no está en api.rs).
+	{"POST", "license/time-unlock", "Fase B (L2)"},
 }
 
 // Prueba de completitud de la puerta (L1-D12): toda operación del puente del escritorio, del contrato y de las rutas

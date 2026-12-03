@@ -96,6 +96,10 @@ type Service struct {
 	// maintenance.go); se crea al primer uso.
 	removalOnce sync.Once
 	removalTurn chan struct{}
+	// timeUnlockMutex deja una sola importación de un archivo de desbloqueo a la vez (etapa L2, Fase B;
+	// license_unlock.go): así la auditoría de dos importaciones del mismo archivo queda en orden (la segunda, rechazada
+	// como «ya usado»). El gestor de la licencia ya garantiza por sí mismo que cada archivo valga una sola vez.
+	timeUnlockMutex sync.Mutex
 }
 
 type Request struct {
