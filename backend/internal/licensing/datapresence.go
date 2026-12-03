@@ -159,7 +159,7 @@ func (probe PoolProbe) RecordAcceptedRevision(ctx context.Context, licenseID str
 // app.license_trusted_time (0028, sección «Fase A (revisión R1)») tiene a lo más una fila: la segunda copia de la
 // última hora confiable de estado.json, con su fuente. La que vale es el máximo de las dos (manager.go). Viaja en los
 // respaldos, pero restaurar uno viejo solo baja esta copia, nunca la de identity/; y editar o borrar estado.json no toca
-// esta. Solo la §6.3 y la §6.4 la bajan (ReplaceTrustedTimeCopy).
+// esta. Solo el desbloqueo la baja (ReplaceTrustedTimeCopy); desde la etapa L2, la §6.3 ya no (D-9).
 
 // trustedTimeRaiseStatement sube la copia; nunca la baja.
 const trustedTimeRaiseStatement = `INSERT INTO app.license_trusted_time(id, trusted_time, source) VALUES (1, $1, $2)
@@ -195,7 +195,7 @@ func (probe PoolProbe) RaiseTrustedTimeCopy(ctx context.Context, value TrustedCo
 	return probe.writeTrustedTime(ctx, trustedTimeRaiseStatement, value)
 }
 
-// ReplaceTrustedTimeCopy reemplaza la copia de la base, también hacia atrás (§6.3 y §6.4).
+// ReplaceTrustedTimeCopy reemplaza la copia de la base, también hacia atrás (solo el desbloqueo).
 func (probe PoolProbe) ReplaceTrustedTimeCopy(ctx context.Context, value TrustedCopy) error {
 	return probe.writeTrustedTime(ctx, trustedTimeReplaceStatement, value)
 }

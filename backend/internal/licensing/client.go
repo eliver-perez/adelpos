@@ -31,7 +31,9 @@ import (
 //   - Se decide por `error.code`, nunca por el HTTP ni por el `message`, que nunca se muestra ni se registra.
 //   - Se respeta `Retry-After`.
 //   - Cada `license_jws` pasa por la §10 (Manager.Accept) antes de aceptarse, y solo el `server_time` de una respuesta
-//     correcta (200, con su forma, su `request_id` y su licencia aceptada) alimenta la última hora confiable (L1-D26).
+//     correcta (200, con su forma, su `request_id` y su licencia aceptada) alimenta la última hora confiable (L1-D26,
+//     L2-D1). El `server_time` del desafío (contrato 1.1, §8.1) es solo orientativo: nunca la toca (L2-D1); solo lo lee
+//     «Comprobar la hora con internet» para avisar (ServerTime).
 //   - `TEMPORARY_UNAVAILABLE` y los errores de red nunca cambian la licencia instalada: no se llega a Accept.
 //   - En test_mode solo se habla con loopback, salvo ADEL_LICENSE_ALLOW_REMOTE=1 (L1-D18), y lo comprueba también la
 //     conexión, no solo el nombre: ninguna prueba automática llega al servidor de licencias real.
@@ -91,7 +93,8 @@ const (
 	// maxRetryAfterWait es la espera más larga de Retry-After que se hace dentro de una operación; una mayor se
 	// devuelve a quien llamó (LICENSE_SERVER_BUSY con los segundos).
 	maxRetryAfterWait = 5 * time.Second
-	// challengeLifetime es la vida del desafío (§8.1): su expires_at menos esto es la hora del servidor (L1-D5).
+	// challengeLifetime es la vida del desafío (§8.1): su expires_at menos esto es la hora del servidor cuando el
+	// desafío no trae server_time (un servidor de licencias 1.0; L1-D5 y D-9 de la etapa L2).
 	challengeLifetime = 5 * time.Minute
 )
 
@@ -330,33 +333,23 @@ func (client *Client) activateOrTransfer(ctx context.Context, action, path, lice
 func (client *Client) Refresh(ctx context.Context) (Status, error) {
 	client.operation.Lock()
 	defer client.operation.Unlock()
-	status, _, err := client.refreshLocked(ctx)
-	return status, err
-}
-
-func (client *Client) refreshLocked(ctx context.Context) (Status, time.Time, error) {
 	installation, private, err := client.manager.signingIdentity()
 	if err != nil {
-		return client.manager.Status(), time.Time{}, err
+		return client.manager.Status(), err
 	}
 	activationID, ok := client.manager.currentActivation()
 	if !ok {
-		return client.manager.Status(), time.Time{}, ErrNotActivated
+		return client.manager.Status(), ErrNotActivated
 	}
 	request, err := client.existingActivationRequest(ctx, ActionRefresh, installation, private, activationID)
 	if err != nil {
-		return client.manager.Status(), time.Time{}, err
+		return client.manager.Status(), err
 	}
 	var response licenseResponse
 	if err := client.post(ctx, ActionRefresh, refreshPath, request, request.RequestID, &response); err != nil {
-		return client.manager.Status(), time.Time{}, err
+		return client.manager.Status(), err
 	}
-	status, err := client.acceptResponse(ActionRefresh, request.RequestID, response.RequestID, response.LicenseJWS, response.ServerTime)
-	if err != nil {
-		return status, time.Time{}, err
-	}
-	serverTime, _ := parseInstant(response.ServerTime)
-	return status, serverTime, nil
+	return client.acceptResponse(ActionRefresh, request.RequestID, response.RequestID, response.LicenseJWS, response.ServerTime)
 }
 
 // Deactivate libera la licencia de esta computadora (§8.6). La revisión de cierre deja el estado «Revocada» con el
@@ -387,53 +380,56 @@ func (client *Client) Deactivate(ctx context.Context) (Status, error) {
 	return client.acceptResponse(ActionDeactivate, request.RequestID, response.RequestID, response.LicenseJWS, response.ServerTime)
 }
 
-// ServerTime es la hora del servidor de licencias para «Comprobar la hora con internet» (§6.3, L1-D5).
+// ServerTime es la hora del servidor de licencias para «Comprobar la hora con internet» (etapa L2, Fase C; D-9). Es
+// solo orientativa: sirve para avisar que el reloj de la computadora está mal, nunca para cambiar la última hora
+// confiable ni para salir del estado «hora no confiable» (contrato 1.1, §8.1; L2-D1).
 type ServerTime struct {
 	// Time es la hora del servidor de licencias, en UTC.
 	Time time.Time
-	// Source es de dónde salió: ServerTimeFromRefresh (el server_time de una consulta correcta, contractual) o
-	// ServerTimeFromChallenge (el expires_at de un desafío menos sus 5 minutos, sin activación).
+	// Source es de dónde salió: ServerTimeFromChallenge (el server_time del desafío, contrato 1.1) o
+	// ServerTimeFromChallengeExpiry (el expires_at del desafío menos sus 5 minutos, de un servidor 1.0 sin server_time).
 	Source string
 }
 
 // Fuentes de ServerTime.
 const (
-	ServerTimeFromRefresh   = "refresh"
-	ServerTimeFromChallenge = "challenge"
+	ServerTimeFromChallenge       = "challenge"
+	ServerTimeFromChallengeExpiry = "challenge_expiry"
 )
 
-// ServerTime entrega la hora del servidor de licencias (L1-D5): con una activación instalada, la de `refresh`, cuyo
-// server_time es contractual (y como toda respuesta correcta también alimenta la última hora confiable y puede traer
-// una revisión nueva); sin activación (o con la instalación copiada), la de un desafío de `activate`, que no se usa:
-// su expires_at menos 300 s. La hora del desafío no alimenta la última hora confiable (L1-D26): quien llama decide.
+// ServerTime entrega la hora del servidor de licencias con un solo desafío que no se usa (D-9): `refresh` con una
+// activación instalada y `activate` sin ella (o con la instalación copiada). Lee su server_time y, si no lo trae (un
+// servidor de licencias 1.0) o no tiene la forma del contrato, su expires_at menos 300 s. Nunca hace la consulta de
+// actualización, así que nunca instala una revisión, y nunca toca la última hora confiable: quien llama solo compara y
+// avisa.
 func (client *Client) ServerTime(ctx context.Context) (ServerTime, error) {
 	client.operation.Lock()
 	defer client.operation.Unlock()
-	if _, ok := client.manager.currentActivation(); ok {
-		if _, _, err := client.manager.signingIdentity(); err == nil {
-			_, serverTime, err := client.refreshLocked(ctx)
-			if err != nil {
-				return ServerTime{}, err
-			}
-			return ServerTime{Time: serverTime, Source: ServerTimeFromRefresh}, nil
-		}
-	}
-	serverID := ""
-	if installation, ok := client.manager.installation(); ok {
-		serverID = installation.ServerID
-	}
-	if serverID == "" {
+	installation, ok := client.manager.installation()
+	if !ok || installation.ServerID == "" {
 		return ServerTime{}, ErrIdentityUnavailable
 	}
-	challenge, err := client.challenge(ctx, ActionActivate, serverID, nil)
+	// currentActivation ya descarta una instalación copiada o sin huella comprobada: entonces, `activate`.
+	action := ActionActivate
+	var activation *string
+	if activationID, active := client.manager.currentActivation(); active {
+		action, activation = ActionRefresh, &activationID
+	}
+	challenge, err := client.challenge(ctx, action, installation.ServerID, activation)
 	if err != nil {
 		return ServerTime{}, err
+	}
+	if serverTime, ok := parseInstant(challenge.ServerTime); ok {
+		return ServerTime{Time: serverTime, Source: ServerTimeFromChallenge}, nil
+	}
+	if challenge.ServerTime != "" {
+		client.logger.Warn("license_server_invalid_server_time", "action", action, "step", "challenge")
 	}
 	expires, ok := parseInstant(challenge.ExpiresAt)
 	if !ok {
 		return ServerTime{}, &TransportError{Reason: ReasonInvalidResponse}
 	}
-	return ServerTime{Time: expires.Add(-challengeLifetime), Source: ServerTimeFromChallenge}, nil
+	return ServerTime{Time: expires.Add(-challengeLifetime), Source: ServerTimeFromChallengeExpiry}, nil
 }
 
 // existingActivationRequest pide el desafío y arma el cuerpo de refresh o deactivate.
@@ -470,7 +466,9 @@ func (client *Client) challenge(ctx context.Context, action, serverID string, ac
 }
 
 // acceptResponse verifica la licencia de una respuesta correcta y, solo si se acepta, toma su server_time como hora
-// confiable (L1-D26). Una licencia que no pasa la §10 se ignora: sigue la instalada.
+// confiable (L1-D26). Una licencia que no pasa la §10 se ignora: sigue la instalada. Es el server_time de la respuesta
+// de activar, transferir, consultar o liberar, el que la §5.6 del contrato y la guía (§6, paso 4) cuentan; el del
+// desafío nunca llega aquí (L2-D1).
 func (client *Client) acceptResponse(action, sentRequestID, receivedRequestID, jws, serverTime string) (Status, error) {
 	parsedTime, okTime := parseInstant(serverTime)
 	if !strings.EqualFold(sentRequestID, receivedRequestID) || !okTime || jws == "" {
@@ -717,6 +715,9 @@ type challengeResponse struct {
 	ChallengeID string `json:"challenge_id"`
 	Nonce       string `json:"nonce"`
 	ExpiresAt   string `json:"expires_at"`
+	// ServerTime es nuevo en el contrato 1.1 (§8.1) y un servidor 1.0 no lo envía: es solo orientativo, así que su
+	// falta o una forma inválida no cambian el desafío. Solo lo lee ServerTime (L2-D1).
+	ServerTime string `json:"server_time"`
 }
 
 type activationRequest struct {

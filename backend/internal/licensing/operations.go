@@ -8,8 +8,8 @@ import "strings"
 // fila de la tabla de la §6 o a una de las clases que la tabla no lista (L1-D6). La clase dice:
 //
 //   - en qué estados de la licencia se permite (Row.Decide);
-//   - si registra algo con fecha (Dated): con «Hora del equipo incorrecta» se bloquea (§6.2 de la especificación,
-//     L1-D1 y L1-D14);
+//   - si registra algo con fecha (Dated): con «Hora no confiable» se bloquea (§6 del contrato; §6.2 de la especificación
+//     de la L1, L1-D1 y L1-D14);
 //   - y si está en la tabla (Known). Una escritura que no está toma la clase más restrictiva (RowUnknownWrite).
 //
 // Los cupos no se deciden aquí: qué operación ocupa, renueva o libera cada cupo es la clasificación de la Fase D
@@ -113,7 +113,7 @@ func (row Row) Decide(state State) Decision {
 type Operation struct {
 	Row Row
 	// Dated indica que la operación registra algo con fecha (capturar, cobrar, cancelar, turnos, cocina,
-	// inventario y administración): con «Hora del equipo incorrecta» se bloquea (L1-D14). Las lecturas, los
+	// inventario y administración): con «Hora no confiable» se bloquea (L1-D14). Las lecturas, los
 	// reportes y sus exportaciones, los respaldos, la licencia, la sesión, las preferencias, «Reiniciar», el canal
 	// de eventos y el agente de impresión siguen disponibles.
 	Dated bool
@@ -468,7 +468,7 @@ func classifyKitchen(method string, parts []string) Operation {
 // classifyKitchenDisplay: kitchen-display/* de la pantalla de cocina Android (etapa K1, Fase A; K1-D6 y K1-D16). Es la
 // fila F5 («KDS: mostrar pedidos ya enviados»): en Vencida y Revocada muestra y marca; «Sin activar» no muestra pedidos.
 // Por eso, a diferencia de las lecturas de cocina del escritorio (F6), también sus lecturas son F5. Marcar, recuperar y
-// el acuse de recepción registran con fecha: con «Hora del equipo incorrecta» se bloquean y la pantalla sigue leyendo.
+// el acuse de recepción registran con fecha: con «Hora no confiable» se bloquean y la pantalla sigue leyendo.
 // Conectarse solo ocupa el cupo de cocina, como entrar a Preparación. La contraseña del administrador para los ajustes
 // de la tableta no registra nada de la operación y se permite siempre, como la sesión.
 func classifyKitchenDisplay(method string, parts []string) Operation {

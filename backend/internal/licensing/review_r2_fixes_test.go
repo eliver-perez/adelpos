@@ -48,29 +48,29 @@ func TestTrustedTimeUsesBothCopies(t *testing.T) {
 		t.Fatalf("un respaldo viejo de la base no la baja: %s, copia %s", restarted.TrustedTime(), h.database.trustedCopy())
 	}
 
-	// Sin poder escribir la copia de la base, la §6.3 no cambia nada.
+	// Sin poder escribir la copia de la base, el desbloqueo no cambia nada.
 	corrected := time.Date(2026, 11, 21, 12, 1, 0, 0, time.UTC)
 	h.database.mutex.Lock()
 	h.database.copyFail = errors.New("la base no respondió")
 	h.database.mutex.Unlock()
-	if _, err := restarted.ReplaceTrustedTime(corrected, ReplaceByInternetCheck); !errors.Is(err, ErrStateNotSaved) {
+	if _, err := restarted.ReplaceTrustedTime(corrected, ReplaceBySupportUnlock); !errors.Is(err, ErrStateNotSaved) {
 		t.Fatalf("sin la copia de la base, ErrStateNotSaved: %v", err)
 	}
 	if !restarted.TrustedTime().Equal(future) || !h.readState().TrustedTime.Equal(future) || !h.database.trustedCopy().Equal(future) {
 		t.Fatal("sin la copia de la base no cambia nada")
 	}
 
-	// Con la base, la §6.3 baja las dos copias.
+	// Con la base, el desbloqueo baja las dos copias.
 	h.database.mutex.Lock()
 	h.database.copyFail = nil
 	h.database.mutex.Unlock()
-	previous, err := restarted.ReplaceTrustedTime(corrected, ReplaceByInternetCheck)
+	previous, err := restarted.ReplaceTrustedTime(corrected, ReplaceBySupportUnlock)
 	if err != nil || !previous.Equal(future) {
-		t.Fatalf("la §6.3: %v %v", previous, err)
+		t.Fatalf("el desbloqueo: %v %v", previous, err)
 	}
 	if !restarted.TrustedTime().Equal(corrected) || !h.readState().TrustedTime.Equal(corrected) ||
 		!h.database.trustedCopy().Equal(corrected) || restarted.Clock().Blocked {
-		t.Fatal("la §6.3 baja las dos copias y quita el bloqueo")
+		t.Fatal("el desbloqueo baja las dos copias y quita el bloqueo")
 	}
 	if again := h.start(); !again.TrustedTime().Equal(corrected) {
 		t.Fatalf("la corrección sigue al reiniciar (la auditoría no vuelve a subirla): %s", again.TrustedTime())

@@ -198,8 +198,9 @@ func TestDatabaseRevisionCopyNeverGoesBack(t *testing.T) {
 }
 
 // Revisión R2 (R2-3): la copia de la última hora confiable en la base sube y nunca baja con RaiseTrustedTimeCopy; solo
-// ReplaceTrustedTimeCopy (§6.3 y §6.4) la baja. Un gestor que arranca con estado.json editado hacia atrás toma el máximo
-// de las dos copias.
+// ReplaceTrustedTimeCopy (el desbloqueo) la baja. Un gestor que arranca con estado.json editado hacia atrás toma el
+// máximo de las dos copias. La fuente internet_check que dejaba la §6.3 hasta la etapa L1 la sigue aceptando la base
+// (etapa L2, Fase C: una instalación que ya bajó su hora la conserva).
 func TestDatabaseTrustedTimeCopy(t *testing.T) {
 	pool := testDatabase(t)
 	ctx := context.Background()
@@ -224,11 +225,11 @@ func TestDatabaseTrustedTimeCopy(t *testing.T) {
 	if err != nil || !found || !copied.Time.Equal(databaseInstant(later)) || copied.Source != string(TimeFromOperation) {
 		t.Fatalf("subir con una hora anterior no la baja: %+v %v %v", copied, found, err)
 	}
-	if err := probe.ReplaceTrustedTimeCopy(ctx, TrustedCopy{Time: earlier, Source: string(ReplaceByInternetCheck)}); err != nil {
+	if err := probe.ReplaceTrustedTimeCopy(ctx, TrustedCopy{Time: earlier, Source: legacyInternetCheckSource}); err != nil {
 		t.Fatal(err)
 	}
-	if copied, _, _ = probe.TrustedTimeCopy(ctx); !copied.Time.Equal(earlier) || copied.Source != string(ReplaceByInternetCheck) {
-		t.Fatalf("la §6.3 la baja: %+v", copied)
+	if copied, _, _ = probe.TrustedTimeCopy(ctx); !copied.Time.Equal(earlier) || copied.Source != legacyInternetCheckSource {
+		t.Fatalf("la baja de la L1 queda con su fuente: %+v", copied)
 	}
 	if err := probe.RaiseTrustedTimeCopy(ctx, TrustedCopy{Time: later, Source: "a_mano"}); err == nil {
 		t.Fatal("una fuente desconocida la rechaza la base")

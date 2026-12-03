@@ -81,8 +81,8 @@ func TestUnreadableStateIsReadAgainBeforeWriting(t *testing.T) {
 	if err := manager.Flush(); !errors.Is(err, ErrStateNotSaved) {
 		t.Fatalf("sin poder leer el estado no se escribe: %v", err)
 	}
-	if _, err := manager.ReplaceTrustedTime(later, ReplaceByInternetCheck); !errors.Is(err, ErrStateNotSaved) {
-		t.Fatalf("la §6.3 tampoco escribe: %v", err)
+	if _, err := manager.ReplaceTrustedTime(later, ReplaceBySupportUnlock); !errors.Is(err, ErrStateNotSaved) {
+		t.Fatalf("el desbloqueo tampoco escribe: %v", err)
 	}
 	if err := os.Chmod(filename, 0600); err != nil {
 		t.Fatal(err)

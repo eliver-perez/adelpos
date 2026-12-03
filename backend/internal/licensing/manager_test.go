@@ -696,16 +696,19 @@ func TestManagerTrustedTime(t *testing.T) {
 		t.Fatal("con hora confiable guardada, la auditoría no la cambia")
 	}
 
-	// Solo la §6.3 y la §6.4 la reemplazan, también hacia atrás.
-	if _, err := restarted.ReplaceTrustedTime(later, ReplaceReason("otro")); err == nil {
-		t.Fatal("un motivo desconocido no la reemplaza")
+	// Solo el desbloqueo la reemplaza, también hacia atrás. Desde la etapa L2, «Comprobar la hora con internet» ya no
+	// (D-9): su antiguo motivo se rechaza como cualquier otro.
+	for _, reason := range []ReplaceReason{ReplaceReason("otro"), ReplaceReason(legacyInternetCheckSource)} {
+		if _, err := restarted.ReplaceTrustedTime(later, reason); err == nil {
+			t.Fatalf("el motivo %q no la reemplaza", reason)
+		}
 	}
 	earlier := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
-	previous, err := restarted.ReplaceTrustedTime(earlier, ReplaceByInternetCheck)
+	previous, err := restarted.ReplaceTrustedTime(earlier, ReplaceBySupportUnlock)
 	if err != nil || !previous.Equal(h.clock.now()) || !restarted.TrustedTime().Equal(earlier) {
-		t.Fatalf("la §6.3 la baja y devuelve la anterior: %v %v", previous, err)
+		t.Fatalf("el desbloqueo la baja y devuelve la anterior: %v %v", previous, err)
 	}
-	if state := h.readState(); !state.TrustedTime.Equal(earlier) || state.TrustedSource != string(ReplaceByInternetCheck) {
+	if state := h.readState(); !state.TrustedTime.Equal(earlier) || state.TrustedSource != string(ReplaceBySupportUnlock) {
 		t.Fatal("el reemplazo se guarda de inmediato")
 	}
 	if _, err := restarted.ReplaceTrustedTime(earlier.Add(time.Hour), ReplaceBySupportUnlock); err != nil {

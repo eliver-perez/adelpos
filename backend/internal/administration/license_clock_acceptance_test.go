@@ -26,9 +26,10 @@ import (
 // Etapa L1, Fase C con la Fase B unida: las rutas license/* avisan a las terminales en el momento (license.changed
 // después de activar, transferir, buscar actualización, liberar e importar) y «Comprobar la hora con internet» (§6.3)
 // pasa por el cliente real del servidor de licencias contra el servidor simulado de la Fase B (httptest con TLS, en
-// loopback, con las llaves de vectors.json), con su refresh y su server_time: coincide (la hora confiable baja y el
-// bloqueo se quita), no coincide (LICENSE_TIME_MISMATCH con la hora del servidor) y con un error del servidor de
-// licencias (los códigos de la Fase B).
+// loopback, con las llaves de vectors.json). Desde la etapa L2 (Fase C, D-9) solo pide un desafío y solo avisa: coincide
+// pero sigue bloqueado (hace falta el archivo de desbloqueo y la hora confiable no cambia), no coincide
+// (LICENSE_TIME_MISMATCH con la hora del servidor, sin subirla) y con un error del servidor de licencias (los códigos de
+// la Fase B).
 // El reloj del gestor es simulado; el del servidor simulado es el real con un desfase.
 func TestStageL1LicenseNoticesAndTimeCheckWithLicenseServer(t *testing.T) {
 	dsn := os.Getenv("ADEL_TEST_DATABASE_URL")
@@ -166,44 +167,53 @@ func TestStageL1LicenseNoticesAndTimeCheckWithLicenseServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	count = expectNotice("el bloqueo", count)
-	refreshesBefore := 0
-	for _, call := range simulated.Calls() {
-		if call.Action == licensing.ActionRefresh {
-			refreshesBefore++
+	refreshes := func() int {
+		total := 0
+		for _, call := range simulated.Calls() {
+			if call.Action == licensing.ActionRefresh {
+				total++
+			}
 		}
+		return total
 	}
-	corrected := env.call(admin, "POST", "license/time-check", map[string]any{}, 200, "")
-	if corrected["matches"] != true || corrected["replaced"] != true || manager.Clock().Blocked {
-		t.Fatalf("coincide con el servidor de licencias: %v", corrected)
+	refreshesBefore := refreshes()
+	future := manager.TrustedTime()
+	// Etapa L2 (D-9): el reloj coincide con el de internet, pero la última hora confiable quedó en el futuro. Solo avisa
+	// que hace falta un archivo de desbloqueo: no la baja ni quita el bloqueo.
+	checked := env.call(admin, "POST", "license/time-check", map[string]any{}, 200, "")
+	if checked["matches"] != true || checked["replaced"] != false || checked["unlock_required"] != true ||
+		!manager.Clock().Blocked || !manager.TrustedTime().Equal(future) {
+		t.Fatalf("coincide con el servidor de licencias y solo avisa: %v", checked)
 	}
-	refreshes := 0
-	for _, call := range simulated.Calls() {
-		if call.Action == licensing.ActionRefresh {
-			refreshes++
-		}
+	if refreshes() != refreshesBefore {
+		t.Fatal("con activación, la hora sale solo de un desafío, sin la consulta de actualización (D-9)")
 	}
-	if refreshes != refreshesBefore+1 {
-		t.Fatal("con activación, la hora sale de la consulta de actualización (refresh)")
+	if env.scalar("SELECT count(*)::int FROM app.audit_events WHERE action='license.clock_corrected'") != 0 ||
+		env.scalar(`SELECT count(*)::int FROM app.audit_events WHERE action='license.clock_internet_check' AND success
+            AND after_state->>'unlock_required'='true'`) != 1 {
+		t.Fatal("la comprobación queda en la auditoría, sin ninguna corrección")
 	}
-	if env.scalar("SELECT count(*)::int FROM app.audit_events WHERE action='license.clock_corrected' AND success") != 1 {
-		t.Fatal("la corrección queda en la auditoría")
+	if notices() != count {
+		t.Fatal("sin cambios no hay nada que avisar")
 	}
-	count = expectNotice("la hora corregida", count)
-	env.call(admin, "POST", "roles", map[string]any{"name": "Corregida", "permissions": []string{"accounts.read"}}, 200, "")
+	env.call(admin, "POST", "roles", map[string]any{"name": "Sigue bloqueada", "permissions": []string{"accounts.read"}}, 409, "SYSTEM_CLOCK_INVALID")
 
 	// Un error del servidor de licencias llega con los códigos de la Fase B (licenseFault), sin cambiar nada.
 	simulated.FailNext(licensetest.Scripted{Action: "challenge", Code: "INVALID_REQUEST"})
 	env.call(admin, "POST", "license/time-check", map[string]any{}, 502, "LICENSE_SERVER_ERROR")
 
-	// No coincide: el servidor de licencias va 3 horas adelante; responde su hora y la última hora confiable sube con su
-	// server_time (como toda respuesta correcta), así que el reloj queda bloqueado hasta corregirlo.
-	simulated.SetOffset(3 * time.Hour)
+	// No coincide: el servidor de licencias va 3 días adelante, más allá de la última hora confiable; responde su hora y,
+	// como es la de un desafío, no la sube (L2-D1).
+	simulated.SetOffset(72 * time.Hour)
 	mismatch := env.call(admin, "POST", "license/time-check", map[string]any{}, 409, "LICENSE_TIME_MISMATCH")
 	details := mismatch["details"].(map[string]any)
-	if details["server_time"] == nil || details["server_time_text"] == "" {
+	if details["server_time"] == nil || details["server_time_text"] == "" || !manager.TrustedTime().Equal(future) {
 		t.Fatalf("no coincide: %v", mismatch)
 	}
 	if env.scalar("SELECT count(*)::int FROM app.audit_events WHERE action='license.clock_internet_check' AND NOT success") != 1 {
 		t.Fatal("la comprobación que no coincide queda en la auditoría")
+	}
+	if refreshes() != refreshesBefore {
+		t.Fatal("ninguna comprobación hace la consulta de actualización")
 	}
 }
