@@ -48,6 +48,49 @@ type PoolProbe struct {
 	Pool *pgxpool.Pool
 }
 
+// --- El pool propio del gestor (etapa L2, Fase X) ---------------------------------------------------------------------
+//
+// El gestor escribe en la base con su mutex tomado (aceptar una licencia: la copia del historial, R1-3; el desbloqueo de
+// hora: la copia de la hora y la del unlock_id, L2-D13), para que el orden y la atomicidad de esas escrituras no dependan
+// de nadie más. Las peticiones, en cambio, abren su transacción (toman una conexión del pool de las peticiones) y
+// después le piden el estado (la puerta, licenseGate, y los cupos llaman a Status y a Clock, que toman ese mutex). Si el
+// gestor pidiera su conexión a ese mismo pool, bastaría con que todas sus conexiones las tuvieran peticiones esperando el
+// mutex para que nadie avanzara hasta el plazo de 5 s (databaseTimeout): la licencia no se aceptaba (503
+// LICENSE_STATE_NOT_SAVED) y el servidor entero se detenía esos 5 s (falla de la unión de la etapa L2).
+//
+// Por eso el gestor tiene su propio pool, con la misma configuración (base, usuario, TLS, zona horaria UTC y plazos) y
+// sus propias conexiones, que ninguna petición tiene tomadas: el gestor nunca espera una conexión de las peticiones. Su
+// tamaño cubre lo más que puede hablar con la base a la vez: quien tiene timeMutex (Flush, la semilla de la hora o la
+// lectura de un desbloqueo), quien tiene solo mutex (Accept) y la consulta de operaciones del trabajador, que no toma
+// ninguno. Una consulta de este pool nunca espera un mutex del gestor con la conexión tomada (PoolProbe no llama al
+// gestor), así que, aunque se llenara, solo habría una espera corta, nunca una circular. No se abre ninguna conexión
+// hasta usarla (MinConns 0) y las ociosas se cierran como las del otro pool.
+
+// managerConnections es el tamaño del pool propio del gestor (ver arriba).
+const managerConnections = 3
+
+// OpenPoolProbe abre la consulta de la base del gestor con su pool propio, a partir del pool de las peticiones (shared),
+// del que copia la configuración. El pool de las peticiones no cambia. Close lo cierra al apagar, después del trabajador
+// del gestor (Run guarda por última vez al terminar).
+func OpenPoolProbe(shared *pgxpool.Pool) (PoolProbe, error) {
+	config := shared.Config()
+	config.MaxConns = managerConnections
+	config.MinConns = 0
+	config.MinIdleConns = 0
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		return PoolProbe{}, err
+	}
+	return PoolProbe{Pool: pool}, nil
+}
+
+// Close cierra el pool propio del gestor (OpenPoolProbe).
+func (probe PoolProbe) Close() {
+	if probe.Pool != nil {
+		probe.Pool.Close()
+	}
+}
+
 // rowQuerier es lo que necesitan las consultas: el pool o una transacción (las pruebas usan una que se
 // deshace).
 type rowQuerier interface {
@@ -159,7 +202,7 @@ func (probe PoolProbe) RecordAcceptedRevision(ctx context.Context, licenseID str
 // app.license_trusted_time (0028, sección «Fase A (revisión R1)») tiene a lo más una fila: la segunda copia de la
 // última hora confiable de estado.json, con su fuente. La que vale es el máximo de las dos (manager.go). Viaja en los
 // respaldos, pero restaurar uno viejo solo baja esta copia, nunca la de identity/; y editar o borrar estado.json no toca
-// esta. Solo la §6.3 y la §6.4 la bajan (ReplaceTrustedTimeCopy).
+// esta. Solo el desbloqueo la baja (ReplaceTrustedTimeCopy); desde la etapa L2, la §6.3 ya no (D-9).
 
 // trustedTimeRaiseStatement sube la copia; nunca la baja.
 const trustedTimeRaiseStatement = `INSERT INTO app.license_trusted_time(id, trusted_time, source) VALUES (1, $1, $2)
@@ -195,7 +238,7 @@ func (probe PoolProbe) RaiseTrustedTimeCopy(ctx context.Context, value TrustedCo
 	return probe.writeTrustedTime(ctx, trustedTimeRaiseStatement, value)
 }
 
-// ReplaceTrustedTimeCopy reemplaza la copia de la base, también hacia atrás (§6.3 y §6.4).
+// ReplaceTrustedTimeCopy reemplaza la copia de la base, también hacia atrás (solo el desbloqueo).
 func (probe PoolProbe) ReplaceTrustedTimeCopy(ctx context.Context, value TrustedCopy) error {
 	return probe.writeTrustedTime(ctx, trustedTimeReplaceStatement, value)
 }
@@ -219,6 +262,82 @@ func (probe PoolProbe) writeTrustedTime(ctx context.Context, statement string, v
 		return err
 	}
 	if _, err := transaction.Exec(ctx, statement, value.Time.UTC(), value.Source); err != nil {
+		return err
+	}
+	return transaction.Commit(ctx)
+}
+
+// --- Copia de los desbloqueos de hora usados (etapa L2, Fase B; D-4) -------------------------------------------------
+//
+// app.license_used_unlocks (0032, sección «Fase B») guarda cada desbloqueo de hora (.unlock, contrato §9.3) que esta
+// instalación aceptó: la segunda copia de los usados de estado.json. Vale la unión de las dos (unlockaccept.go): restaurar
+// un respaldo viejo de la base no quita los de identity/, y borrar o editar estado.json no quita los de la base. Solo se
+// agregan filas: nada las cambia ni las borra.
+
+// UsedUnlocks lee la copia de la base, en una transacción de solo lectura con plazo y lock_timeout.
+func (probe PoolProbe) UsedUnlocks(ctx context.Context) ([]UsedUnlock, error) {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	transaction, err := probe.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = transaction.Rollback(context.Background())
+	}()
+	if _, err := transaction.Exec(ctx, "SET LOCAL lock_timeout = '2s'"); err != nil {
+		return nil, err
+	}
+	rows, err := transaction.Query(ctx, `SELECT unlock_id::text, license_id::text, activation_id::text, issued_at,
+            expires_at, accepted_at, previous_trusted_time
+        FROM app.license_used_unlocks ORDER BY unlock_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	used := []UsedUnlock{}
+	for rows.Next() {
+		var item UsedUnlock
+		var previous *time.Time
+		if err := rows.Scan(&item.UnlockID, &item.LicenseID, &item.ActivationID, &item.IssuedAt, &item.ExpiresAt,
+			&item.AcceptedAt, &previous); err != nil {
+			return nil, err
+		}
+		item.IssuedAt = item.IssuedAt.UTC()
+		item.ExpiresAt = item.ExpiresAt.UTC()
+		item.AcceptedAt = item.AcceptedAt.UTC()
+		if previous != nil {
+			item.PreviousTrustedTime = previous.UTC()
+		}
+		used = append(used, item)
+	}
+	return used, rows.Err()
+}
+
+// RecordUsedUnlock agrega un desbloqueo aceptado a la copia de la base. Si ya estaba (un reintento), no cambia nada.
+func (probe PoolProbe) RecordUsedUnlock(ctx context.Context, unlock UsedUnlock) error {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	transaction, err := probe.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = transaction.Rollback(context.Background())
+	}()
+	if _, err := transaction.Exec(ctx, "SET LOCAL lock_timeout = '2s'"); err != nil {
+		return err
+	}
+	var previous *time.Time
+	if !unlock.PreviousTrustedTime.IsZero() {
+		instant := unlock.PreviousTrustedTime.UTC()
+		previous = &instant
+	}
+	if _, err := transaction.Exec(ctx, `INSERT INTO app.license_used_unlocks(unlock_id, license_id, activation_id, issued_at,
+            expires_at, accepted_at, previous_trusted_time)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT (unlock_id) DO NOTHING`, unlock.UnlockID, unlock.LicenseID, unlock.ActivationID, unlock.IssuedAt.UTC(),
+		unlock.ExpiresAt.UTC(), unlock.AcceptedAt.UTC(), previous); err != nil {
 		return err
 	}
 	return transaction.Commit(ctx)

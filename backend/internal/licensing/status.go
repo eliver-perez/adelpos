@@ -89,6 +89,11 @@ type Status struct {
 	// Features son los módulos habilitados (`features`, clave → true). Es una copia: quien la recibe puede
 	// guardarla sin afectar al gestor. Las claves desconocidas no habilitan nada.
 	Features map[string]bool
+	// Cloud es la función «cloud» (ADEL POS Cloud; en AD-EL POS, «Reportes en línea»), evaluada con el ahora efectivo
+	// de la §5.6 (contrato §4.1; etapa L2, Fase E). Es la única que decide si la función está activa: Features es solo
+	// lo que se firmó (D-10 de la Fase 0). Sin licencia válida queda en cero (inactiva). Todavía no se usa para nada más
+	// que mostrarla: el envío a la nube es una etapa futura.
+	Cloud FeatureStatus
 
 	// Perpetual indica una licencia perpetua: no vence y ExpiresAt y GraceEndsAt quedan en nil.
 	Perpetual bool
@@ -135,14 +140,15 @@ const (
 	TimeFromAudit TimeSource = "audit"
 )
 
-// ReplaceReason es el motivo por el que la última hora confiable se reemplaza (y puede bajar). Solo hay
-// dos (L1-D15): la corrección con internet (§6.3) y el desbloqueo de soporte (§6.4).
+// ReplaceReason es el motivo por el que la última hora confiable se reemplaza (y puede bajar). Desde la etapa L2
+// (Fase C) solo hay uno: el desbloqueo (§5.6 del contrato: es la única excepción a «el valor más reciente»).
+// «Comprobar la hora con internet» ya no la baja (D-9); la fuente que dejaba hasta la L1 se sigue leyendo
+// (legacyInternetCheckSource, manager.go).
 type ReplaceReason string
 
 const (
-	// ReplaceByInternetCheck es «Comprobar la hora con internet» (§6.3): el reloj coincide con el
-	// `server_time` y la última hora confiable estaba en el futuro.
-	ReplaceByInternetCheck ReplaceReason = "internet_check"
-	// ReplaceBySupportUnlock es la respuesta firmada del desbloqueo de soporte (§6.4).
+	// ReplaceBySupportUnlock es el desbloqueo de la hora. Desde la etapa L2 (Fase B), el archivo .unlock del panel de
+	// licencias (contrato v1.1.1, §9.3; unlockaccept.go), que reutiliza este valor como fuente (D-3: la restricción de la
+	// 0028 ya lo permite); hasta la L1, la respuesta firmada del desbloqueo de soporte (§6.4), retirado en la Fase R.
 	ReplaceBySupportUnlock ReplaceReason = "support_unlock"
 )

@@ -23,7 +23,6 @@ import {
   simpleProduct,
   terminalPage,
 } from './license-flow';
-import { notice } from './notices';
 import { openSection, topBar } from './navigation';
 
 // Etapa L1, Fase E (§6.2 y §7 de la especificación), con Go y PostgreSQL reales: el bloqueo por la fecha y hora de la
@@ -38,24 +37,24 @@ import { openSection, topBar } from './navigation';
 //
 // 1. Con el reloj 3 horas atrás, la computadora principal abre sola «Sistema detenido por la fecha y hora de la
 //    computadora» con sus cinco partes: qué pasó (las dos fechas que da Go), por qué se detiene, qué sí se puede hacer,
-//    cómo resolverlo (Mac, Windows, «Comprobar la hora con internet» y el desbloqueo de soporte) y «Tu licencia está
+//    cómo resolverlo (Mac, Windows, «Comprobar la hora con internet» y comunicarse con soporte) y «Tu licencia está
 //    bien…». Reportes sigue disponible, con el aviso fijo para volver.
 // 2. «Comprobar la hora con internet» con la hora de internet correcta: no coincide y dice a qué hora corregirla.
-// 3. El desbloqueo de soporte: el código de solicitud, una respuesta pegada que no es válida y un archivo que no es la
-//    respuesta. (Una respuesta válida necesita la llave privada de soporte, que nunca está en las pruebas: la aceptan
-//    las pruebas de Go de la Fase C.)
+// 3. El desbloqueo de soporte de la L1 (el código de solicitud y la respuesta pegada) ya no está: se retiró en la etapa
+//    L2, Fase R.
 // 4. En otra terminal: el aviso fijo con la misma causa y, al capturar, «No se puede registrar: …», nunca un error
 //    genérico.
 // 5. Corregir el reloj quita el bloqueo solo, en las dos terminales. Con el reloj otra vez atrás y la misma hora en
-//    internet (el reloj ya es correcto: la última actividad estaba en el futuro), «Comprobar la hora con internet» lo
-//    quita.
+//    internet (el reloj ya es correcto: la última actividad estaba en el futuro), «Comprobar la hora con internet» ya no
+//    lo quita (etapa L2, D-9): dice que hace falta un archivo de desbloqueo de soporte, sin cambiar la última actividad
+//    (lo demás de la L2, en workflow-stagez-l2-clock.spec.ts).
 // 6. Con la licencia vencida a la vez: los dos problemas por separado, sin «Tu licencia está bien…», y la aclaración
 //    de que corregir la fecha y hora puede resolver también el de la licencia (L1-D58).
 
 const clockTerminalMessage =
   'No se puede registrar: la computadora principal tiene la fecha y hora incorrectas. Avisa al encargado.';
 
-test('bloqueo por la fecha y hora: pantalla completa, comprobar con internet, desbloqueo de soporte y terminales', async ({
+test('bloqueo por la fecha y hora: pantalla completa, comprobar con internet y terminales', async ({
   page,
   browser,
 }, testInfo) => {
@@ -146,32 +145,11 @@ test('bloqueo por la fecha y hora: pantalla completa, comprobar con internet, de
       { timeout: 60000 },
     );
 
-    // 3. El desbloqueo de soporte: el código de solicitud, una respuesta pegada que no vale y un archivo equivocado.
-    await how.getByRole('button', { name: /Desbloqueo de soporte/ }).click();
-    const support = page.getByRole('region', { name: 'Desbloqueo de soporte' });
-    const code = support.getByLabel('Código de solicitud');
-    await expect(code).toBeVisible();
-    expect(((await code.textContent()) ?? '').replace(/[^0-9A-Z]/g, '')).toHaveLength(24);
-    await expect(support).toContainText(/Vale hasta el .+ y solo para esta computadora\./);
-    await support.getByLabel('Respuesta de soporte').fill('respuesta copiada a medias');
-    await support.getByRole('button', { name: /Desbloquear/ }).click();
-    await expect(
-      notice(page, 'La respuesta de soporte no es válida. Revisa que se haya copiado completa.'),
-    ).toBeVisible();
-    driver.license.nextUnlockFile(driver.license.writeFile('respuesta.txt', 'no es la respuesta'));
-    await support.getByRole('button', { name: /Importar la respuesta/ }).click();
-    await expect(
-      notice(page, 'Elige la respuesta de soporte (un archivo terminado en .desbloqueo).'),
-    ).toBeVisible();
-    driver.license.nextUnlockFile(
-      driver.license.writeFile('respuesta.desbloqueo', 'respuesta dañada de soporte'),
-    );
-    await support.getByRole('button', { name: /Importar la respuesta/ }).click();
-    await expect(
-      notice(page, 'La respuesta de soporte no es válida. Revisa que se haya copiado completa.'),
-    ).toHaveCount(1, { timeout: 15000 });
+    // 3. El desbloqueo de soporte de la L1 ya no está (etapa L2, Fase R): ni su botón ni el código de solicitud.
+    await expect(how.getByRole('button', { name: /Desbloqueo de soporte/ })).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Desbloqueo de soporte' })).toHaveCount(0);
+    await expect(page.getByLabel('Código de solicitud')).toHaveCount(0);
     await expect(screenTitle).toBeVisible();
-    await shot(page, testInfo, 'hora-desbloqueo-soporte');
     await dismissNotices(page);
 
     // Reportes sigue disponible, con el aviso fijo para volver a la pantalla.
@@ -207,28 +185,35 @@ test('bloqueo por la fecha y hora: pantalla completa, comprobar con internet, de
     await expect(topBar(page)).toBeVisible();
 
     // 5b. Otra vez atrás, pero ahora internet dice la misma hora: el reloj es correcto y la última actividad estaba en
-    // el futuro, así que «Comprobar la hora con internet» la reemplaza y desbloquea.
+    // el futuro. Desde la etapa L2 (D-9), «Comprobar la hora con internet» solo avisa que hace falta un archivo de
+    // desbloqueo de soporte: no cambia la última actividad ni quita el bloqueo. Al corregir el reloj se quita solo.
     setServerClockOffset('-3h');
     await expect(screenTitle).toBeVisible({ timeout: 30000 });
     const internet = await licenseServerControl('/_prueba/hora', { desfase: '-3h' });
     expect(internet.status).toBe(200);
-    await page
-      .getByRole('group', { name: 'Cómo resolverlo' })
-      .getByRole('button', { name: /Comprobar la hora con internet/ })
-      .click();
-    await expect(
-      notice(page, 'La hora coincide con la de internet: el sistema se desbloqueó.'),
-    ).toBeVisible({ timeout: 60000 });
+    const lastActivity = async () =>
+      (
+        (await control.expectOK('GET', 'auth/me')) as {
+          license: { clock: { last_activity_time: string | null } };
+        }
+      ).license.clock.last_activity_time;
+    const blockedAt = await lastActivity();
+    const solutions = page.getByRole('group', { name: 'Cómo resolverlo' });
+    await solutions.getByRole('button', { name: /Comprobar la hora con internet/ }).click();
+    await expect(solutions.getByRole('alert')).toContainText(
+      'Para quitar el bloqueo hace falta un archivo de desbloqueo de soporte: comunícate con soporte.',
+      { timeout: 60000 },
+    );
+    await expect(screenTitle).toBeVisible();
+    expect(await lastActivity()).toBe(blockedAt);
+    setServerClockOffset('');
+    await licenseServerControl('/_prueba/hora', { desfase: '0s' });
     await expect(
       page.getByRole('heading', { name: 'La fecha y hora de la computadora es correcta' }),
     ).toBeVisible({ timeout: 30000 });
-    await expect(page.getByRole('alert', { name: 'Aviso de la fecha y hora' })).toHaveCount(0);
-    await shot(page, testInfo, 'hora-desbloqueada');
-    setServerClockOffset('');
-    await licenseServerControl('/_prueba/hora', { desfase: '0s' });
 
-    // 6. También vencida: los dos problemas por separado. (El reloj, 6 horas atrás: la última actividad quedó 3 horas
-    // atrás en el paso 5.)
+    // 6. También vencida: los dos problemas por separado. (El reloj, 6 horas atrás: más atrás que la última actividad,
+    // que sigue en la hora real.)
     await dismissNotices(page);
     await page.getByRole('button', { name: 'Volver al inicio', exact: true }).click();
     await expect(topBar(page)).toBeVisible();

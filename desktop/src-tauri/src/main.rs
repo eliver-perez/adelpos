@@ -9,7 +9,8 @@ mod export;
 mod installation;
 // Etapa 9H, fase D: asistente de migración del sistema anterior (diálogos, lector, subida e informe).
 mod legacy_migration;
-// Etapa L1, Fase E: solicitud sin internet, archivo de licencia y respuesta de soporte con los diálogos nativos.
+// Etapa L1, Fase E: solicitud sin internet y archivo de licencia con los diálogos nativos; etapa L2, Fase B: el archivo
+// de desbloqueo de la hora.
 mod license_files;
 mod menu;
 mod pairing;

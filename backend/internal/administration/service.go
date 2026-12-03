@@ -79,11 +79,9 @@ type Service struct {
 	Seats *licenseseats.Manager
 	// Etapa L1, Fase C (license_gate.go, license_clock.go y license_monitor.go): la puerta de la licencia y la
 	// protección de la hora. LicenseServerClock da la hora del servidor de licencias para «Comprobar la hora con
-	// internet» (§6.3; lo implementa el cliente de la Fase B; sin valor, esa ruta responde 503). SupportTrust son las
-	// llaves públicas de soporte del desbloqueo sin internet (§6.4); sin valor, las compiladas (solo las pruebas lo
-	// cambian). licenseMonitorState es el vigilante que audita los bloqueos y publica license.changed.
+	// internet» (§6.3; lo implementa el cliente de la Fase B; sin valor, esa ruta responde 503). licenseMonitorState es
+	// el vigilante que audita los bloqueos y publica license.changed. (Etapa L2, Fase R: ya no hay llaves de soporte.)
 	LicenseServerClock  LicenseServerClock
-	SupportTrust        *licensing.SupportTrust
 	licenseMonitorOnce  sync.Once
 	licenseMonitorState *licenseMonitor
 	// Logger recibe el detalle técnico de los fallos que la interfaz explica sin términos técnicos.
@@ -98,6 +96,10 @@ type Service struct {
 	// maintenance.go); se crea al primer uso.
 	removalOnce sync.Once
 	removalTurn chan struct{}
+	// timeUnlockMutex deja una sola importación de un archivo de desbloqueo a la vez (etapa L2, Fase B;
+	// license_unlock.go): así la auditoría de dos importaciones del mismo archivo queda en orden (la segunda, rechazada
+	// como «ya usado»). El gestor de la licencia ya garantiza por sí mismo que cada archivo valga una sola vez.
+	timeUnlockMutex sync.Mutex
 }
 
 type Request struct {

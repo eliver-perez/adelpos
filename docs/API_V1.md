@@ -15,7 +15,11 @@ sin conexión y el cursor de eventos de la recuperación (ver «Modo Mesero»). 
 **«Productos sin ruta»** y los dos 409 del panel de cocina (servidor 0.17.0, esquema 30, ver «Configuración guiada de
 cocina»). La etapa M1 ([etapas/ETAPA_M1_MESAS.md](etapas/ETAPA_M1_MESAS.md)) agregó las **uniones de mesas y las mesas
 divisibles**, `preparation_required` y quitar la hora que envía a cocina (servidor 0.18.0, esquema 31, ver «Uniones de
-mesas y mesas divisibles · etapa M1»).
+mesas y mesas divisibles · etapa M1»). La etapa L2 ([etapas/ETAPA_L2_LICENCIAS_V1_1.md](etapas/ETAPA_L2_LICENCIAS_V1_1.md))
+adoptó el contrato de licencias v1.1.1: **`license.cloud`** («Reportes en línea») en `getLicenseStatus`, el cupo de caja
+también al cobrar en otra terminal del mismo turno y, solo para el escritorio, el archivo de desbloqueo `.unlock` y
+«Comprobar la hora con internet» que solo avisa (servidor 0.19.0, esquema 32, ver «"Reportes en línea": la función
+`cloud` de la licencia (etapa L2, Fase E)» y «Licencia: estado, hora del equipo y rechazos»).
 
 - **Contrato OpenAPI 3.1**: [`backend/internal/apicontract/openapi.json`](../backend/internal/apicontract/openapi.json)
   es la fuente. El servidor lo publica en `GET /api/v1/openapi.json` (sin sesión) y está incrustado en el binario.
@@ -60,7 +64,12 @@ mesas y mesas divisibles · etapa M1»).
    sección «Para llevar»), `device-precheck-printer-v1` (lo de «Imprimir la precuenta») y `ready-alerts-v1` (lo de
    «Avisos de platillos listos»); desde la etapa A3, `permission-groups-v1`, que solo usa el escritorio (permisos
    agrupados y roles de fábrica, `API_CONTRACTS.md`); desde la etapa L1, `license-v1` (lo de la sección «Licencia del
-   servidor principal»); desde la etapa K1, `kitchen-display-v1` (lo de la sección «Pantalla de cocina»)). La aplicación
+   servidor principal»); desde la etapa K1, `kitchen-display-v1` (lo de la sección «Pantalla de cocina»); desde la
+   etapa K1.1, `kitchen-coverage-v1` (lo de «Configuración guiada de cocina», que solo usa el escritorio); desde la
+   etapa M1, `table-unions-v1` (lo de «Uniones de mesas y mesas divisibles · etapa M1»); desde la etapa L2,
+   `license-unlock-v1` («Importar el archivo de desbloqueo (`.unlock`) desde la etapa L2», solo del escritorio en la
+   computadora principal) y `license-cloud-v1` (`license.cloud` de «"Reportes en línea": la función `cloud` de la
+   licencia»)). La aplicación
    Android 0.1.0 exige un servidor 0.12.0 o posterior; el escritorio 0.12.0 sigue
    funcionando con un servidor 0.11.0 y solo muestra lo del PIN si el servidor anuncia `waiter-pin-v1`. La aplicación de
    cocina 0.1.0 exige `kitchen-display-v1` (servidor 0.16.0); el escritorio esconde lo de las pantallas de cocina si el
@@ -877,21 +886,24 @@ El servidor Go aplica los cupos de sesiones simultáneas de la licencia (§7 del
 (`order_takers`) y **pantallas de cocina** (`kitchen_displays`). Cuentan **lo que hace cada terminal**, no su tipo. Go
 decide; el cliente solo muestra el mensaje o arma el suyo con `details`.
 
-| Cupo               | Lo ocupa                                                                                                                                                                                                                                                                                                                                                                                                                         | Se libera                                                                                                                                                                                                                                                                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `cash_registers`   | La terminal que abre un turno de caja, y la terminal que crea o modifica un pedido con un turno activo en su caja aunque lo abriera otra (dos terminales con la misma caja física ocupan dos cupos, L1-D3). Cambiar de cajero en la misma terminal no ocupa otro.                                                                                                                                                                | Al cerrar ese turno (confirmar el arqueo), también desde otra computadora: se liberan todas las terminales que lo usaban. Si la terminal se cae o se revoca, el cupo sigue hasta cerrar el turno.                                                                        |
-| `order_takers`     | La **terminal** (no el usuario) que crea o modifica un pedido sin turno activo en su caja: varios meseros con su PIN en una tableta ocupan uno, y volver a «Selecciona tu usuario» no lo libera. El pedido que entrega la cola de una tableta sin sesión (con la credencial de envío) también lo ocupa. Cuenta por actividad. Consultar no ocupa nada; las previas (`previewEdit` y la del borrador) solo renuevan su actividad. | A los **15 minutos** sin crear ni modificar pedidos (valor del servidor), cuando se cierra la última sesión de esa terminal (cerrar sesión, revocarla, vencer), al revocar la terminal, al abrir turno en su caja o desde Terminales («Liberar cupo», `devices.manage`). |
-| `kitchen_displays` | La terminal de escritorio en Cocina › Preparación: `setKitchenDisplayMode` con `active: true`, ligado a la sesión que entra. Desde la etapa K1, la pantalla de cocina Android al conectarse (`connectKitchenDisplay`), ligado al dispositivo.                                                                                                                                                                                    | Con `active: false`, al cerrar esa sesión o desde Terminales. La de una pantalla Android, al revocarla, desde Terminales («Liberar cupo») o con «Volver a emparejar» (`unpairKitchenDisplay`); nunca por la red.                                                         |
+| Cupo               | Lo ocupa                                                                                                                                                                                                                                                                                                                                                                                                                         | Se libera                                                                                                                                                                                                                                                                                      |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cash_registers`   | La terminal que abre un turno de caja, y la terminal que crea o modifica un pedido, cobra o registra efectivo con un turno activo en su caja aunque lo abriera otra (dos terminales con la misma caja física ocupan dos cupos, L1-D3; desde la etapa L2, también al cobrar, L2-D2). Cambiar de cajero en la misma terminal no ocupa otro.                                                                                        | Al cerrar ese turno (confirmar el arqueo), también desde otra computadora: se liberan todas las terminales que lo usaban. Desde la etapa L2 (D-8), también al revocar la terminal o si deja de estar en la caja de ese turno. Si la terminal solo se cae, el cupo sigue hasta cerrar el turno. |
+| `order_takers`     | La **terminal** (no el usuario) que crea o modifica un pedido sin turno activo en su caja: varios meseros con su PIN en una tableta ocupan uno, y volver a «Selecciona tu usuario» no lo libera. El pedido que entrega la cola de una tableta sin sesión (con la credencial de envío) también lo ocupa. Cuenta por actividad. Consultar no ocupa nada; las previas (`previewEdit` y la del borrador) solo renuevan su actividad. | A los **15 minutos** sin crear ni modificar pedidos (valor del servidor), cuando se cierra la última sesión de esa terminal (cerrar sesión, revocarla, vencer), al revocar la terminal, al abrir turno en su caja o desde Terminales («Liberar cupo», `devices.manage`).                       |
+| `kitchen_displays` | La terminal de escritorio en Cocina › Preparación: `setKitchenDisplayMode` con `active: true`, ligado a la sesión que entra. Desde la etapa K1, la pantalla de cocina Android al conectarse (`connectKitchenDisplay`), ligado al dispositivo.                                                                                                                                                                                    | Con `active: false`, al cerrar esa sesión o desde Terminales. La de una pantalla Android, al revocarla, desde Terminales («Liberar cupo») o con «Volver a emparejar» (`unpairKitchenDisplay`); nunca por la red.                                                                               |
 
 - **Qué ocupa cupo**: `openAccount`, `saveDraft`, `confirmDraft`, `editUnits` y `submitOfflineOrder` (crear o modificar
-  un pedido); abrir turno; y `setKitchenDisplayMode`. **Cobrar y las operaciones de efectivo nunca piden cupo**, ni
-  cancelar, reorganizar cuentas, la precuenta, «Entregado», la cocina ya enviada, las lecturas o la administración.
+  un pedido); abrir turno; `setKitchenDisplayMode`; y, desde la etapa L2 (L2-D2, §7 del contrato v1.1.1), operar como
+  caja sobre el turno de su caja: cobrar, devolver, los ingresos, retiros, gastos, sus correcciones, los cortes
+  parciales y abrir el cajón a mano (rutas del escritorio, fuera de este contrato). **No piden cupo** entregar
+  (`deliverTakeaway`), la precuenta y los documentos (`printPrecheck`, `retryDocument`), cancelar, descontar, corregir
+  un pago, cerrar el turno, reorganizar cuentas, la cocina ya enviada, las lecturas ni la administración.
 - **Sin cupo**: **409 `LICENSE_SEAT_UNAVAILABLE`** (`LicenseSeatUnavailable`) con `details.seat` (el cupo que falta),
   `details.in_use` (los que usan otras terminales) y `details.limit` (el de la licencia). `message` ya lo dice en
   español, por ejemplo «No hay cupo de comandero libre (3 de 3 en uso). Pide que se cierre la sesión de otra terminal.»;
   si la licencia no trae ese cupo (límite 0), «La licencia no incluye comanderos (0 de 0): solo se capturan pedidos en
-  una terminal con el turno de caja abierto.». La operación **no se aplica**: no se guarda el pedido ni su
-  `operation_id`.
+  una terminal con el turno de caja abierto.». La operación **no se aplica**: no se guarda el pedido, el cobro ni el
+  movimiento de efectivo, ni su `operation_id`.
 - **El pedido sin conexión** (`submitOfflineOrder`) rechazado por cupo: el mismo 409 con `details.seat:
 "order_takers"`. Es **definitivo para ese envío**: el dispositivo lo marca rechazado con el mensaje y no lo reintenta
   solo (la aplicación 0.3.0 ya trata un 409 con código propio como rechazo). Como la clave no quedó registrada, si el
@@ -903,7 +915,7 @@ decide; el cliente solo muestra el mensaje o arma el suyo con `details`.
 - **Reloj que saltó al futuro y se corrigió** (L1-D43): la actividad de un comandero registrada con la fecha adelantada
   cuenta como de ahora y vence **15 minutos reales** después del primer intento de captura o previa con la hora
   corregida (también si ese intento recibe `LICENSE_SEAT_UNAVAILABLE`); nunca espera a que el reloj real alcance la
-  fecha del salto. Con «Hora del equipo incorrecta» no se cambia.
+  fecha del salto. Con «Hora no confiable» (en la L1, «Hora del equipo incorrecta») no se cambia.
 - **Sin licencia válida**: 409 `LICENSE_NOT_ACTIVATED` (la puerta de la licencia rechaza antes esas operaciones).
 - **`setKitchenDisplayMode`** (`POST /kitchen/display-mode`, `{active: boolean}` → `{active}`): lo llama la terminal al
   entrar a Preparación y al salir. Requiere `kitchen.states.read`; repetirlo no ocupa otro cupo; salir nunca falla por
@@ -986,7 +998,7 @@ por tiempo con `server_time`, los límites y su reloj monotónico. Decisiones K1
   sin cupo o con el cupo liberado) y se permite en cualquier estado de la licencia y con la hora incorrecta. Así la
   pantalla nueva encuentra libre el cupo de la vieja.
 - **Licencia y hora**: Vencida y Revocada muestran y marcan; Sin activar responde `LICENSE_NOT_ACTIVATED` en todo menos
-  el canal de eventos, `getLicenseStatus`, los ajustes y «Volver a emparejar»; con la hora del equipo incorrecta se lee,
+  el canal de eventos, `getLicenseStatus`, los ajustes y «Volver a emparejar»; con la hora no confiable se lee,
   pero marcar, recuperar y el acuse responden `SYSTEM_CLOCK_INVALID`.
 - **Eventos de la pantalla** (`streamEvents` con su credencial; solo `after`): `license.changed`,
   `kitchen_display.configuration.changed` (ámbito `configuration`, con la pantalla o sin agregado: sus estaciones, letra,
@@ -1207,7 +1219,7 @@ licencias (contrato de licencias §1). El escritorio y Android **solo muestran**
       `grace_ends_at`; `null` sin licencia válida. También `license_id`, `activation_id`, `licensee_name`,
       `license_type` (`perpetual`, `subscription` o `trial`), `billing_period`, `license_revision`, `plan`
       (`plan_id`, `name` y `custom`), `features`, `issued_at`, `period_starts_at` y `updates_until`, tal como los firmó
-      el servidor de licencias.
+      el servidor de licencias. Desde la etapa L2, `cloud`: «Reportes en línea» (ver la sección siguiente).
     - `copied`: la instalación se copió de otra computadora. `machine_unverified` e `identity_unavailable`: no se pudo
       comprobar la computadora o falta su identidad.
     - `environment`: `test` en las versiones de desarrollo (servidor de licencias de pruebas).
@@ -1223,22 +1235,49 @@ licencias (contrato de licencias §1). El escritorio y Android **solo muestran**
 - **Códigos de las rutas de la licencia** (los da Go, con su texto en español; nunca el mensaje del servidor de
   licencias):
 
-  | Código                        | Estado | Caso                                                                                         |
-  | ----------------------------- | ------ | -------------------------------------------------------------------------------------------- |
-  | `LICENSE_KEY_INVALID_FORMAT`  | 400    | El código no tiene el formato: 15 símbolos en grupos de 3, 4, 4 y 4.                         |
-  | `LICENSE_KEY_NOT_FOUND`       | 404    | No existe una licencia con ese código.                                                       |
-  | `LICENSE_SERVER_REVOKED`      | 409    | La licencia fue revocada.                                                                    |
-  | `LICENSE_ACTIVATION_LIMIT`    | 409    | Activa en otra computadora; `details.transfer_available` dice si se puede transferir.        |
-  | `LICENSE_TRANSFER_LIMIT`      | 409    | Tiene una transferencia pendiente: «Comunícate con soporte».                                 |
-  | `LICENSE_INSTALLATION_COPIED` | 409    | La instalación se copió de otra computadora: antes hay que crear una identidad nueva.        |
-  | `LICENSE_NOT_ACTIVATED`       | 409    | Buscar actualización, liberar o la solicitud de renovar o liberar sin una licencia activada. |
-  | `LICENSE_SERVER_BUSY`         | 429    | Demasiados intentos; `details.retry_after_seconds`.                                          |
-  | `LICENSE_SERVER_UNAVAILABLE`  | 503    | Sin conexión, falla temporal o TLS; `details.reason`. La licencia instalada no cambia.       |
-  | `LICENSE_SERVER_ERROR`        | 502    | El servidor de licencias rechazó la operación o respondió algo inesperado.                   |
-  | `LICENSE_RESPONSE_INVALID`    | 502    | La licencia recibida no pasó la verificación y no se instaló; `details.reason`.              |
-  | `LICENSE_FILE_INVALID`        | 400    | El archivo `.lic` no es válido para esta computadora; `details.reason`.                      |
-  | `LICENSE_STATE_NOT_SAVED`     | 503    | No se pudo guardar la licencia; no cambió nada.                                              |
-  | `IDENTITY_UNAVAILABLE`        | 503    | Falta la identidad o no se pudo comprobar la computadora (`details.reason`).                 |
+  | Código                        | Estado | Caso                                                                                                                                                                                        |
+  | ----------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `LICENSE_KEY_INVALID_FORMAT`  | 400    | El código no tiene el formato: 15 símbolos en grupos de 3, 4, 4 y 4 (desde la etapa L2, exactamente el `pattern` y el `maxLength` de `license_key` del contrato de licencias v1.1.1, §8.3). |
+  | `LICENSE_KEY_NOT_FOUND`       | 404    | No existe una licencia con ese código.                                                                                                                                                      |
+  | `LICENSE_SERVER_REVOKED`      | 409    | La licencia fue revocada.                                                                                                                                                                   |
+  | `LICENSE_ACTIVATION_LIMIT`    | 409    | Activa en otra computadora; `details.transfer_available` dice si se puede transferir.                                                                                                       |
+  | `LICENSE_TRANSFER_LIMIT`      | 409    | Tiene una transferencia pendiente: «Comunícate con soporte».                                                                                                                                |
+  | `LICENSE_INSTALLATION_COPIED` | 409    | La instalación se copió de otra computadora: antes hay que crear una identidad nueva.                                                                                                       |
+  | `LICENSE_NOT_ACTIVATED`       | 409    | Buscar actualización, liberar o la solicitud de renovar o liberar sin una licencia activada.                                                                                                |
+  | `LICENSE_SERVER_BUSY`         | 429    | Demasiados intentos; `details.retry_after_seconds`.                                                                                                                                         |
+  | `LICENSE_SERVER_UNAVAILABLE`  | 503    | Sin conexión, falla temporal o TLS; `details.reason`. La licencia instalada no cambia.                                                                                                      |
+  | `LICENSE_SERVER_ERROR`        | 502    | El servidor de licencias rechazó la operación o respondió algo inesperado.                                                                                                                  |
+  | `LICENSE_RESPONSE_INVALID`    | 502    | La licencia recibida no pasó la verificación y no se instaló; `details.reason`.                                                                                                             |
+  | `LICENSE_FILE_INVALID`        | 400    | El archivo `.lic` no es válido para esta computadora; `details.reason`.                                                                                                                     |
+  | `LICENSE_STATE_NOT_SAVED`     | 503    | No se pudo guardar la licencia; no cambió nada.                                                                                                                                             |
+  | `IDENTITY_UNAVAILABLE`        | 503    | Falta la identidad o no se pudo comprobar la computadora (`details.reason`).                                                                                                                |
+
+## «Reportes en línea»: la función `cloud` de la licencia (etapa L2, Fase E)
+
+Capacidad `license-cloud-v1` (servidor 0.19.0). El contrato de licencias v1.1.1 agrega funciones a la licencia (§4.1 y
+§11.5); la única es `cloud` (ADEL POS Cloud), que en AD-EL POS se llama «Reportes en línea». Go la evalúa y los clientes
+solo la muestran. No cambia nada de la operación: ningún estado, cupo ni operación depende de ella (el envío de datos a
+la nube será de otra etapa).
+
+- **`license.cloud`** (`LicenseCloud`) en `getLicenseStatus` con sesión (y en las respuestas de las rutas de la licencia
+  del escritorio que devuelven el estado). No va en el resumen sin sesión (`LicenseDeviceSummary`) ni en `license` de
+  `getIdentity` y `getRecoveryState` (`LicenseSummary`), que siguen igual.
+  - `active`: la función está activa en `effective_now`, el ahora efectivo de la §5.6 (atrasar el reloj no la
+    prolonga). **Es lo único que decide**: `features` es solo lo que se firmó.
+  - `reason`: qué condición lo decidió: `active`, `grace` (activa, dentro de su propia tolerancia), `license_revoked`
+    (licencia revocada, liberada o transferida), `license_expired`, `not_in_features`, `without_terms` (por ejemplo,
+    una licencia 1.0), `malformed_terms` o `expired` (pasó `until` más su tolerancia).
+  - `source` (`plan`, `addon` u otro texto, solo informativo), `until`, `grace_days` y `grace_ends_at` (`until` más
+    `grace_days` días, exclusivo): la condición firmada, en UTC; `null` sin la función o con una condición mal formada.
+- **Activa** solo si la licencia está `active` y vigente o en tolerancia, la trae en `features` y en `feature_terms`
+  con una condición bien formada, y `effective_now` es anterior a `grace_ends_at`. La «hora no confiable» no la apaga.
+- **Cambios**: un cambio en el panel de licencias llega con una revisión nueva, por «Buscar actualización» o por la
+  consulta diaria, como cualquier cambio de la licencia. Ese cambio, y que la función entre en su tolerancia o la
+  termine, publica `license.changed`.
+- **Textos del escritorio** (Configuración › Licencia, línea «Reportes en línea»): «Incluido en el plan» (activa con
+  `source: plan`); «Agregado activo hasta el <fecha>» (activa con otro `source`: la fecha es `until` o, en su
+  tolerancia, `grace_ends_at`); «Agregado activo» (sin fecha); «No incluido» (inactiva por cualquier motivo). Sin la
+  capacidad, la línea no se muestra. Android no la muestra.
 
 ## Licencia: estado, hora del equipo y rechazos (etapa L1, Fase C)
 
@@ -1272,24 +1311,99 @@ en el servidor, en cada operación, antes que los cupos.
   `details.copied`, `details.expires_at` y `details.grace_ended_at`, o `details.reason`. Android muestra «La licencia
   del sistema no permite capturar pedidos. Avisa al encargado.». No se guardó nada: un pedido de la cola queda
   rechazado con su motivo y no se reintenta sin fin.
-- **Hora incorrecta**: **409** `SYSTEM_CLOCK_INVALID` (`SystemClockInvalid`): la computadora principal tiene la fecha y
+- **Hora no confiable** (§6 del contrato; en la L1, «hora incorrecta»): **409** `SYSTEM_CLOCK_INVALID` (`SystemClockInvalid`): la computadora principal tiene la fecha y
   hora más de 10 minutos antes de la última actividad registrada. Se rechaza todo lo que registra con fecha, **también
   cobrar**; reportes, historial, respaldos, la sesión, la entrada con PIN, los avisos de platillos listos y el canal
   de eventos siguen. `details` es `LicenseClock`, con las dos fechas completas en la zona horaria del restaurante. No
   empieza con `LICENSE`: no es un problema de licencia. Se puede reenviar cuando el reloj se corrija (el bloqueo se
   quita solo).
 - **Escritorio, solo en la computadora principal** (no son parte del contrato de Android): `POST license/time-check`
-  («Comprobar la hora con internet»; `409 LICENSE_TIME_MISMATCH` con `details.server_time` si no coincide),
-  `POST license/support-request` (código de solicitud del desbloqueo de soporte) y `POST license/support-unlock`
-  (`{response, source}`; `400 SUPPORT_UNLOCK_INVALID` con `details.reason`: `used`, `other_installation`, `expired`,
-  `altered` o `not_requested`). Ver [licencias/DESBLOQUEO_SOPORTE.md](licencias/DESBLOQUEO_SOPORTE.md).
-  - Desde otra terminal, las tres responden **409** `LICENSE_LOCAL_ONLY` («Esto se hace en la computadora principal…»):
-    no es un problema de permisos y no queda como acceso denegado.
-  - En una carpeta de datos copiada de otra computadora, las dos de soporte responden **409**
-    `LICENSE_INSTALLATION_COPIED`: primero se crea una identidad nueva, como para activar.
-  - La baja de la hora (la comprobación que coincide y el desbloqueo aceptado) se audita antes de aplicarse. Si después
-    no se puede guardar, responde **503** `LICENSE_STATE_NOT_SAVED`, la hora no cambia, la respuesta de soporte sigue
-    sin usar y la auditoría registra la misma acción con `success: false` y `applied: false`.
+  («Comprobar la hora con internet»; `409 LICENSE_TIME_MISMATCH` con `details.server_time` si no coincide) y, desde la
+  etapa L2, `POST license/time-unlock` («Importar archivo de desbloqueo»).
+  - Desde otra terminal responden **409** `LICENSE_LOCAL_ONLY` («Esto se hace en la computadora principal…»): no es un
+    problema de permisos y no queda como acceso denegado.
+  - Hasta la etapa L1, la comprobación que coincidía bajaba la última hora confiable. **Desde la etapa L2 (0.19.0) solo
+    compara y avisa** (ver «"Comprobar la hora con internet" desde la etapa L2», abajo) y lo único que baja la hora es
+    el archivo `.unlock`: se audita antes de aplicarse y, si después no se puede guardar, responde **503**
+    `LICENSE_STATE_NOT_SAVED`, la hora no cambia y la auditoría registra la misma acción con `success: false` y
+    `applied: false` (ver «Importar el archivo de desbloqueo (`.unlock`) desde la etapa L2»).
+  - **Etapa L2 (0.19.0)**: el desbloqueo de soporte de la L1 se retiró. `POST license/support-request` y
+    `POST license/support-unlock` ya no existen y responden **404** `NOT_FOUND`, como cualquier ruta `license/*` desconocida (antes:
+    el código de solicitud y la respuesta firmada con la llave de soporte, con `400 SUPPORT_UNLOCK_INVALID`). El
+    desbloqueo de la hora es el archivo `.unlock` del panel de licencias: ver
+    [licencias/DESBLOQUEO_SOPORTE.md](licencias/DESBLOQUEO_SOPORTE.md).
+
+### «Comprobar la hora con internet» desde la etapa L2
+
+`POST license/time-check` (escritorio, solo en la computadora principal y con cualquier sesión) **solo compara y avisa**
+(contrato 1.1, §8.1 y §5.6; decisiones L2-D1 y D-9 de la etapa L2). Reemplaza lo que hacía en la L1 la comprobación
+que coincidía: ya no baja la última hora confiable, ni la sube, ni quita el bloqueo.
+
+- Pide al servidor de licencias un solo desafío, que no se usa (`refresh` con activación y `activate` sin ella), y lee su
+  `server_time` (de un servidor de licencias 1.0, sin ese campo, su `expires_at` menos 5 minutos). No hace la consulta de
+  actualización ni instala una revisión.
+- **No coincide** (más de 10 minutos de diferencia con el reloj de la computadora principal): **409**
+  `LICENSE_TIME_MISMATCH`, como antes, con `details.server_time`, `server_time_text`, `local_time`, `local_time_text`,
+  `difference_minutes` y `timezone`. La pantalla pide corregir el reloj a esa hora.
+- **Coincide**: **200** con `matches: true`, `replaced: false` (siempre desde la L2; se conserva por compatibilidad),
+  `unlock_required` (nuevo), `server_time`, `server_time_text`, `previous_last_activity_time` (la última hora confiable,
+  que no cambió) y `clock` (`LicenseClock`). Con `unlock_required: true` el reloj está bien, pero sigue bloqueado: la
+  última actividad quedó con una fecha adelantada y hace falta un archivo de desbloqueo de soporte. Con `false`, ya no
+  hay nada que hacer.
+- Un `server_time` anterior a la emisión de la licencia vigente (menos 10 minutos) no se usa ni para avisar: **502**
+  `LICENSE_RESPONSE_INVALID`. Los errores del servidor de licencias llegan con los códigos de las demás rutas
+  `license/*`.
+- Cada comprobación queda en la auditoría como `license.clock_internet_check` (`success` solo si coincide, con
+  `matches`, `blocked` y `unlock_required`). `license.clock_corrected` ya no se escribe: solo queda en auditorías
+  anteriores. Una instalación que ya bajó su hora con la L1 la conserva tal cual.
+
+### Importar el archivo de desbloqueo (`.unlock`) desde la etapa L2
+
+Capacidad `license-unlock-v1` (servidor 0.19.0, esquema 32). `POST license/time-unlock` (escritorio, solo en la
+computadora principal y con cualquier sesión, sin permiso especial; no es parte del contrato de Android) importa el
+desbloqueo de hora que el propietario genera en el panel de licencias (contrato de licencias §9.3; decisiones D-6, D-7,
+D-14, L2-D4 y L2-D8). El escritorio no lee el archivo: Rust lo elige con el diálogo nativo y envía su texto.
+
+- **Cuerpo**: `{"unlock": "<texto del archivo .unlock>"}` (sin otros campos). Se aceptan la marca de orden de bytes y los
+  espacios o saltos de línea de los extremos; hasta 16 KiB.
+- **La puerta la deja pasar en todos los estados**, también con la hora no confiable y sin activar (fila «Importar un
+  desbloqueo de hora» de la §6). Desde otra terminal responde **409** `LICENSE_LOCAL_ONLY`, sin acceso denegado.
+- **Se acepta** solo si está firmado por el servidor de licencias con una llave de confianza de esta versión, es para
+  esta computadora (`server_id` y llave) y para su licencia aceptada más reciente (`license_id` y `activation_id`), su
+  `unlock_id` no se ha usado aquí y la hora de la computadora principal está entre `issued_at` − 10 minutos y
+  `expires_at` (24 horas): **primero se corrige la fecha y hora y después se importa**. Se acepta aunque el sistema no
+  esté detenido.
+- **Al aceptarlo** (200): la última hora confiable pasa a ser su `issued_at`, aunque sea menor; el bloqueo se vuelve a
+  calcular en ese momento (si el reloj ya está bien, se quita y se publica `license.changed`); el `unlock_id` queda
+  usado para siempre. No cambia la licencia ni ninguna función. La respuesta trae `accepted: true`, `unlock_id`,
+  `issued_at`, `previous_last_activity_time` (la hora confiable que tenía; `null` si no había), `last_activity_time` (la
+  nueva) y `clock` (`LicenseClock`).
+- **Rechazos del archivo**: **400** `LICENSE_UNLOCK_INVALID` con `details.reason`. No se cambia nada ni se gasta el
+  archivo:
+
+  | `details.reason`     | Caso                                                                                                       |
+  | -------------------- | ---------------------------------------------------------------------------------------------------------- |
+  | `altered`            | Firma inválida, no es un archivo de desbloqueo o su contenido no es el del contrato (alterado o dañado).   |
+  | `untrusted_key`      | Firmado con una llave que esta versión no reconoce, o de otro entorno (pruebas o producción).              |
+  | `other_installation` | Es de otra computadora.                                                                                    |
+  | `other_license`      | Es de otra licencia o de una activación anterior de esta computadora.                                      |
+  | `not_activated`      | La computadora no tiene una licencia activada.                                                             |
+  | `not_yet_valid`      | La hora de la computadora es anterior a su emisión (menos 10 minutos): primero se corrige la fecha y hora. |
+  | `expired`            | Venció (vale 24 horas desde su emisión).                                                                   |
+  | `used`               | Ya se usó en esta computadora.                                                                             |
+
+- **Otros**: una instalación copiada de otra computadora, **409** `LICENSE_INSTALLATION_COPIED`; sin identidad o sin la
+  computadora comprobada, **503** `IDENTITY_UNAVAILABLE` (`details.reason: machine_unverified`); si no se pudo guardar,
+  **503** `LICENSE_STATE_NOT_SAVED` (la hora no cambió y el archivo sigue sin usar: se puede volver a importar).
+- **Auditoría**: el desbloqueo se audita **antes** de aplicarse como `license.time_unlocked`, con lo que trae el archivo
+  (`unlock_id`, `license_id`, `activation_id`, `issued_at`, `expires_at`, `kid` y `sha256`), la hora local y las dos
+  horas confiables (`before_state.last_activity_time` y `after_state.last_activity_time`). Si después no se aplica, se
+  registra la misma acción con `success: false`, `applied: false` y `reason`. Cada rechazo queda como
+  `license.time_unlock_rejected` con `reason`, el motivo exacto del verificador (`code`) y, si la firma es válida, los
+  datos del archivo. El motivo del desbloqueo no viene en el archivo: se consulta en el panel por el `unlock_id`.
+- **Un solo uso**: el `unlock_id` se guarda en `identity/licencia/estado.json` y en `app.license_used_unlocks` (0032), y
+  vale la unión de las dos copias: ni un reinicio, ni borrar `estado.json`, ni restaurar un respaldo anterior de la base
+  vuelven a habilitar el archivo.
 
 ## Códigos de error más frecuentes
 

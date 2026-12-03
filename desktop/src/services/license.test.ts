@@ -81,8 +81,14 @@ describe('mensajes sin cupo (§5)', () => {
     expect(seatUnavailableText({ seat: 'order_takers', in_use: 3, limit: 3 })).toBe(
       'No hay cupo de comandero libre (3 de 3 en uso). Pide que se cierre la sesión de otra terminal.',
     );
+    // Etapa L2 (L2-D2): también al cobrar en una segunda terminal del mismo turno.
     expect(seatUnavailableText({ seat: 'cash_registers', in_use: 1, limit: 1 })).toBe(
-      'No hay cupo de caja libre (1 de 1 en uso). Se libera al cerrar un turno de caja.',
+      'No hay cupo de caja libre (1 de 1 en uso): cada terminal que trabaja como caja ocupa uno. Usa una terminal que ya sea caja o cierra un turno de caja.',
+    );
+    expect(
+      licenseErrorText('LICENSE_SEAT_UNAVAILABLE', { seat: 'cash_registers', in_use: 2, limit: 2 }),
+    ).toContain(
+      'No hay cupo de caja libre (2 de 2 en uso): cada terminal que trabaja como caja ocupa uno.',
     );
     expect(seatUnavailableText({ seat: 'kitchen_displays', in_use: 1, limit: 1 })).toBe(
       'No hay cupo de pantalla de cocina libre (1 de 1 en uso). Pide que otra terminal salga de Preparación.',
@@ -154,7 +160,8 @@ describe('textos por código de error', () => {
     expect(licenseErrorText('LICENSE_SERVER_BUSY', { retry_after_seconds: 90 })).toContain(
       '2 minutos',
     );
-    expect(licenseErrorText('SUPPORT_UNLOCK_INVALID', { reason: 'used' })).toContain('ya se usó');
+    // Etapa L2, Fase R: el desbloqueo de soporte de la L1 se retiró y su código ya no tiene texto propio.
+    expect(licenseErrorText('SUPPORT_UNLOCK_INVALID', { reason: 'used' })).toBeNull();
     expect(
       licenseErrorText('LICENSE_TIME_MISMATCH', { server_time_text: 'lunes 23 nov 2026, 12:40' }),
     ).toContain('Corrígela a lunes 23 nov 2026, 12:40');

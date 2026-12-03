@@ -15,14 +15,15 @@ import (
 //
 // Revisa al arrancar, cada licenseMonitorInterval y cuando la puerta ve un bloqueo, en el servidor Go principal:
 //
-//   - **La hora**: cada bloqueo («Hora del equipo incorrecta») y cada desbloqueo (el reloj se corrigió, o la última hora
-//     confiable se reemplazó con la §6.3 o la §6.4) queda en la auditoría con las dos fechas: license.clock_blocked y
-//     license.clock_unblocked.
+//   - **La hora**: cada bloqueo («Hora no confiable», §6 del contrato) y cada desbloqueo (el reloj se corrigió, o la
+//     última hora confiable se reemplazó con el desbloqueo) queda en la auditoría con las dos fechas: license.clock_blocked
+//     y license.clock_unblocked.
 //   - **El estado de la licencia**: un cambio de estado (por ejemplo, de Vigente a Tolerancia porque pasó el
 //     vencimiento) queda como license.state_changed.
 //   - **Las terminales**: cualquier cambio de lo que ven (estado, días de tolerancia, vencimiento o bloqueo por hora)
 //     publica license.changed en el canal de eventos. El evento no lleva datos: las terminales vuelven a leer auth/me o
-//     restaurant/state y muestran el aviso fijo.
+//     restaurant/state y muestran el aviso fijo. Desde la etapa L2 (Fase E) también un cambio de «Reportes en línea»
+//     (la función cloud, en license/status), aunque no llegue con una revisión nueva.
 //
 // Todo se escribe en una transacción propia y corta, nunca dentro de la de una petición: así la puerta no toma una
 // segunda conexión de la base mientras tiene la suya. Si no se puede escribir, se reintenta en la siguiente revisión.
@@ -53,6 +54,10 @@ type licenseSnapshot struct {
 	DaysUntilExpiry    int
 	GraceDaysRemaining int
 	ClockBlocked       bool
+	// CloudReason es el motivo de «Reportes en línea» (etapa L2, Fase E): sin una revisión nueva, la función también
+	// cambia con el tiempo (pasa su until y entra en su tolerancia, o la termina), y Configuración › Licencia debe
+	// enterarse como de cualquier otro cambio de la licencia.
+	CloudReason string
 }
 
 // snapshotOf es lo que ven las terminales de un estado y una revisión de la hora.
@@ -65,6 +70,7 @@ func snapshotOf(status licensing.Status, clock licensing.ClockStatus) licenseSna
 		LicenseID:         status.LicenseID,
 		Revision:          status.Revision,
 		ClockBlocked:      clock.Blocked,
+		CloudReason:       status.Cloud.Reason,
 	}
 	if status.ExpiresAt != nil {
 		snapshot.ExpiresAt = status.ExpiresAt.UTC().Format(time.RFC3339Nano)

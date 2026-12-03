@@ -1,6 +1,6 @@
 # Rotar las llaves de firma de las licencias
 
-Procedimiento de la §3 de la [guía de integración](INTEGRACION_ADEL_POS.md) para cuando el propietario cambia la llave
+Procedimiento de la §5 de la [guía de integración](INTEGRACION_ADEL_POS.md) (v1.1.1; en la guía de la v1.0 era la §3) para cuando el propietario cambia la llave
 con que el servidor de licencias firma. Manda el [contrato](CONTRATO_LICENCIAS_ADEL_POS.md) (§3 y §10).
 
 ## Qué guarda AD-EL POS
@@ -22,7 +22,7 @@ con que el servidor de licencias firma. Manda el [contrato](CONTRATO_LICENCIAS_A
 La llave nueva se activa en el servidor de licencias **solo después** de que AD-EL POS confíe en ella.
 
 1. **El propietario genera la llave nueva** en el servidor de licencias, sin activarla todavía.
-2. **La exporta**, en el VPS, con la orden de la §3 de la guía (`bin/signing-key.php --action=export`). El resultado
+2. **La exporta**, en el VPS, con la orden de la §5 de la guía (`bin/signing-key.php --action=export`). El resultado
    es público: `environment` y la lista `keys`, cada una con `kid`, `environment` y `public_key`.
 3. **En AD-EL POS**, en una rama nueva:
    1. Reemplaza `config/licencias/llaves-test.json` por la exportación completa. Para producción es
@@ -50,14 +50,16 @@ Una computadora con una versión que todavía no conoce la llave recibe licencia
 ## Retirar una llave
 
 En V1 no se retira ninguna llave mientras haya licencias firmadas con ella: una perpetua puede durar para siempre. Si
-una llave privada se compromete, el propietario decide qué hacer. Es una propuesta para la V1.1 del contrato.
+una llave privada se compromete, el propietario decide qué hacer. Se propuso para la V1.1 del contrato y no entró:
+sigue como propuesta (ver [INTEGRACION.md](INTEGRACION.md), §6).
 
 ## Producción
 
 - El mismo procedimiento, con `config/licencias/llaves-production.json` y la compilación con `-tags adelpos_production`.
 - El archivo de producción nunca lleva llaves `test` ni las de los archivos de prueba.
 - Una versión de producción nunca apunta al servidor de licencias de pruebas.
-- Lo demás que falta para producción (su servidor de licencias, su dirección, la llave de soporte y la compilación) va
-  en [PASO_A_PRODUCCION.md](PASO_A_PRODUCCION.md).
+- Lo demás que falta para producción (su servidor de licencias, su dirección y la compilación) va en
+  [PASO_A_PRODUCCION.md](PASO_A_PRODUCCION.md). Estas mismas llaves firman el desbloqueo de la hora (`.unlock`): desde la
+  etapa L2 no hay una llave de soporte aparte.
 
 Cómo está hecha la integración, con el lugar de cada llave: [INTEGRACION.md](INTEGRACION.md).

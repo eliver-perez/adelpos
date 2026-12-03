@@ -9,7 +9,7 @@ import (
 )
 
 // Etapa L1, Fase D (hallazgo R2-2, L1-D43): los cupos de LicenseSeats consideran confiable la hora del gestor mientras
-// la protección de la hora no esté en «Hora del equipo incorrecta». Solo entonces bajan a «ahora» una actividad de
+// la protección de la hora no esté en «Hora no confiable». Solo entonces bajan a «ahora» una actividad de
 // comandero con fecha futura.
 func TestLicenseSeatsTrustTheClockOnlyWhenItIsNotBlocked(t *testing.T) {
 	clock := licensingtest.NewClock(time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC))
@@ -21,7 +21,7 @@ func TestLicenseSeatsTrustTheClockOnlyWhenItIsNotBlocked(t *testing.T) {
 	}
 	trusted := clock.Now()
 	manager.ObserveTime(trusted, licensing.TimeFromOperation)
-	// El reloj se atrasa 3 horas: «Hora del equipo incorrecta».
+	// El reloj se atrasa 3 horas: «Hora no confiable».
 	clock.Set(trusted.Add(-3 * time.Hour))
 	if !manager.Clock().Blocked || seats.ClockTrusted() {
 		t.Fatal("con el reloj atrasado la hora de los cupos no es confiable")

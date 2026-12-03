@@ -114,7 +114,8 @@ func revokeDevice(ctx context.Context, tx pgx.Tx, deviceID string, seats *licens
 		return err
 	}
 	// Etapa L1 (revisión R3, R3-1): la terminal revocada ya no captura; su comandero y su cocina se liberan con sus
-	// sesiones (las sesiones se cerraron antes de pedir el lock de los cupos). Su caja sigue hasta cerrar el turno.
+	// sesiones (las sesiones se cerraron antes de pedir el lock de los cupos). Desde la etapa L2 (D-8) su caja también
+	// deja de contar en ese momento, sin escribir nada (licenseseats.inUseCondition); el turno sigue abierto.
 	return seats.ReleaseDevice(ctx, tx, deviceID)
 }
 

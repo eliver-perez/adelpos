@@ -68,6 +68,10 @@ var capabilities = []string{
 	// solicitud sin internet (.licreq), importar un .lic y crear una identidad nueva para una instalación copiada. El
 	// escritorio muestra la pantalla de la licencia solo con ella.
 	"license-v1",
+	// Etapa L2 (Fase B, esquema 32; D-11): el desbloqueo de la hora con el archivo .unlock del panel de licencias (POST
+	// license/time-unlock, contrato de licencias §9.3), solo en la computadora principal. El escritorio muestra
+	// «Importar archivo de desbloqueo» solo con ella.
+	"license-unlock-v1",
 	// Etapa K1 (Fase A, servidor 0.16.0; K1-D3): la pantalla de cocina para Android: emparejar con device_kind kitchen y
 	// X-Client-Kind kitchen, las rutas kitchen-display/* con solo la credencial del dispositivo (conectar y ocupar el cupo
 	// de cocina, tarjetas de pedido con su cursor, marcar platillos y pedidos, recientes, recuperar, acuse de recepción
@@ -86,6 +90,10 @@ var capabilities = []string{
 	// cuenta y el permiso «Unir mesas». El escritorio y Android esconden «Unir con…», el contorno, el marco y el atajo
 	// del grupo sin ella. preparation_required (§5.2) no depende de la capacidad.
 	"table-unions-v1",
+	// Etapa L2 (Fase E, servidor 0.19.0; D-11 de la Fase 0): «Reportes en línea», la función cloud del contrato de
+	// licencias v1.1.1 (§4.1), en license.cloud de GET license/status (y de las respuestas de la licencia que devuelven
+	// el estado). El escritorio muestra la línea «Reportes en línea» de Configuración › Licencia solo con ella.
+	"license-cloud-v1",
 }
 
 type ErrorBody struct {

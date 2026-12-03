@@ -5,6 +5,10 @@ package operations_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -14,6 +18,7 @@ import (
 
 	"local/ad-el-pos/server/internal/administration"
 	"local/ad-el-pos/server/internal/catalog"
+	"local/ad-el-pos/server/internal/licensetest"
 	"local/ad-el-pos/server/internal/licensing"
 	"local/ad-el-pos/server/internal/licensing/licensingtest"
 	"local/ad-el-pos/server/internal/operations"
@@ -24,10 +29,11 @@ import (
 // (httptest) y por Execute, estado por estado y fila por fila de la tabla de la §6 del contrato, con las reglas firmes
 // (cobrar lo abierto en Vencida y Revocada; reportes, historial y respaldos en todos los estados), la hora con reloj
 // simulado (bloqueo con su causa, también al cobrar, y desbloqueo al corregir el reloj), la §6.3 con un server_time
-// simulado, el desbloqueo de soporte y la carpeta copiada o el respaldo restaurado («Sin activar con datos»).
+// simulado, el desbloqueo de soporte retirado (etapa L2, Fase R) y la carpeta copiada o el respaldo restaurado («Sin
+// activar con datos»).
 //
 // El reloj del gestor es simulado (licensingtest.Clock): nunca se cambia la hora de la computadora. Las licencias se
-// firman con las llaves de prueba de vectors.json y la llave de soporte es una de prueba.
+// firman con las llaves de prueba de vectors.json.
 
 type licenseGateFixture struct {
 	*restaurantFixture
@@ -201,16 +207,6 @@ func (fixture *licenseGateFixture) alwaysAvailable(t *testing.T, accountID strin
 	fixture.passesGate(t, "POST", "maintenance/backups/run", map[string]any{})
 	fixture.allowed(t, "GET", "auth/me", nil, 200)
 	fixture.allowed(t, "PUT", "preferences", map[string]any{"theme": "light", "home_screen": "status"}, 200)
-	// La puerta deja pasar siempre las rutas de la hora. El desbloqueo de soporte es «solo en esa instalación»: en una
-	// carpeta copiada lo rechaza la ruta, no la puerta, con LICENSE_INSTALLATION_COPIED (revisión R2, hallazgo R2-5).
-	if fixture.service.License.Status().Copied {
-		reply := fixture.send("POST", "license/support-request", map[string]any{})
-		if reply.status != 409 || reply.code != "LICENSE_INSTALLATION_COPIED" {
-			t.Fatalf("código de desbloqueo en una carpeta copiada: %d %s", reply.status, reply.body)
-		}
-		return
-	}
-	fixture.allowed(t, "POST", "license/support-request", map[string]any{}, 200)
 }
 
 // licenseOf es el `license` de auth/me.
@@ -477,7 +473,7 @@ func TestStageL1LicenseGate(t *testing.T) {
 		}
 	})
 
-	t.Run("Comprobar la hora con internet (§6.3)", func(t *testing.T) {
+	t.Run("Comprobar la hora con internet (§6.3; etapa L2: solo avisa)", func(t *testing.T) {
 		// Sin el cliente del servidor de licencias, 503 claro.
 		if reply := fixture.send("POST", "license/time-check", map[string]any{}); reply.status != 503 || reply.code != "LICENSE_SERVER_UNAVAILABLE" {
 			t.Fatalf("sin cliente: %d %s", reply.status, reply.body)
@@ -519,70 +515,96 @@ func TestStageL1LicenseGate(t *testing.T) {
 		}
 		fixture.clock.Set(real)
 
-		// Coincide: la última hora confiable baja al server_time, se audita con los dos valores y las operaciones con
-		// fecha futura se listan sin modificarlas.
+		// Coincide (etapa L2, Fase C; D-9): el reloj es correcto y la última actividad quedó en el futuro. Solo avisa que
+		// hace falta un archivo de desbloqueo: la última hora confiable no baja, sigue bloqueado y la operación con fecha
+		// futura no se modifica.
 		server.instant = real.Add(2 * time.Minute)
-		corrected := fixture.allowed(t, "POST", "license/time-check", map[string]any{}, 200)
+		checked := fixture.allowed(t, "POST", "license/time-check", map[string]any{}, 200)
 		var result struct {
-			Matches  bool                        `json:"matches"`
-			Replaced bool                        `json:"replaced"`
-			Clock    administration.ClockDetails `json:"clock"`
+			Matches        bool                        `json:"matches"`
+			Replaced       bool                        `json:"replaced"`
+			UnlockRequired bool                        `json:"unlock_required"`
+			Clock          administration.ClockDetails `json:"clock"`
 		}
-		_ = json.Unmarshal(corrected.body, &result)
-		if !result.Matches || !result.Replaced || result.Clock.Blocked || !fixture.manager.TrustedTime().Equal(server.instant.UTC()) {
-			t.Fatalf("coincide: %s", corrected.body)
+		_ = json.Unmarshal(checked.body, &result)
+		if !result.Matches || result.Replaced || !result.UnlockRequired || !result.Clock.Blocked ||
+			!fixture.manager.TrustedTime().Equal(future) {
+			t.Fatalf("coincide pero sigue bloqueado: %s", checked.body)
 		}
 		var audited []byte
-		if err := fixture.pool.QueryRow(fixture.ctx, `SELECT after_state::text FROM app.audit_events WHERE action='license.clock_corrected'
-            ORDER BY occurred_at DESC LIMIT 1`).Scan(&audited); err != nil {
+		if err := fixture.pool.QueryRow(fixture.ctx, `SELECT after_state::text FROM app.audit_events
+            WHERE action='license.clock_internet_check' AND success ORDER BY occurred_at DESC LIMIT 1`).Scan(&audited); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(audited), orderID) || !strings.Contains(string(audited), `"previous_last_activity_time"`) ||
-			!strings.Contains(string(audited), `"server_time"`) {
-			t.Fatalf("auditoría de la corrección: %s", audited)
+		if !strings.Contains(string(audited), `"unlock_required": true`) || !strings.Contains(string(audited), `"server_time"`) {
+			t.Fatalf("auditoría de la comprobación: %s", audited)
+		}
+		if fixture.count(t, "SELECT count(*)::int FROM app.audit_events WHERE action='license.clock_corrected'") != 0 {
+			t.Fatal("«Comprobar la hora» ya no corrige nada")
 		}
 		if fixture.count(t, "SELECT count(*)::int FROM app.restaurant_orders WHERE id=$1 AND created_at=$2", orderID, futureInstant) != 1 {
 			t.Fatal("la operación con fecha futura no se modifica")
 		}
-		fixture.allowed(t, "POST", "catalog/categories", map[string]any{"name": "Corregida", "active": true}, 200)
+		fixture.rejected(t, "POST", "catalog/categories", map[string]any{"name": "Sigue bloqueada", "active": true}, "SYSTEM_CLOCK_INVALID")
+
+		// Sin el archivo de desbloqueo, el bloqueo solo se va cuando el reloj alcanza la última actividad: aquí, moviendo
+		// el reloj simulado. Entonces coincide y ya no hace falta nada.
+		fixture.clock.Set(future.Add(time.Minute))
+		server.instant = fixture.clock.Now()
+		reached := fixture.allowed(t, "POST", "license/time-check", map[string]any{}, 200)
+		_ = json.Unmarshal(reached.body, &result)
+		if !result.Matches || result.UnlockRequired || result.Clock.Blocked {
+			t.Fatalf("coincide y no está bloqueado: %s", reached.body)
+		}
+		fixture.allowed(t, "POST", "catalog/categories", map[string]any{"name": "Sin bloqueo", "active": true}, 200)
 		fixture.service.LicenseServerClock = nil
 	})
 
-	t.Run("Desbloqueo de soporte (§6.4) por la API", func(t *testing.T) {
-		key := licensingtest.NewSupportKey(t)
-		fixture.service.SupportTrust = &key.Trust
+	t.Run("El desbloqueo de soporte de la L1 ya no desbloquea nada (etapa L2, Fase R)", func(t *testing.T) {
+		// La herramienta vieja y su llave pública se retiraron (especificación §2.2). Una respuesta con su formato exacto,
+		// fabricada aquí con una llave de prueba (nunca la de ~/.adel-pos-dev/soporte) o con la llave de licencias de
+		// prueba, no cambia nada por ningún camino que quede: sus rutas responden 404 y como archivo de licencia se
+		// rechaza.
+		fixtures, err := licensetest.LoadFixtures("../../../contracts/licencias/v1/fixtures/vectors.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, supportKey, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		lastActivity := fixture.manager.TrustedTime()
 		fixture.clock.Set(lastActivity.Add(-5 * time.Hour))
-		fixture.rejected(t, "POST", "catalog/categories", map[string]any{"name": "Soporte", "active": true}, "SYSTEM_CLOCK_INVALID")
-		var request struct {
-			Code string `json:"request_code"`
+		fixture.rejected(t, "POST", "catalog/categories", map[string]any{"name": "Soporte retirado", "active": true}, "SYSTEM_CLOCK_INVALID")
+		serverID := fixture.licenses.Installation.ServerID
+		responses := map[string]string{
+			"con una llave de soporte de prueba": legacySupportResponse(t, supportKey, "adelpos-soporte-development-20261123",
+				serverID, fixture.clock.Now()),
+			"con la llave de licencias de prueba": legacySupportResponse(t, fixtures.SigningKeys[licensetest.DefaultKid],
+				licensetest.DefaultKid, serverID, fixture.clock.Now()),
 		}
-		_ = json.Unmarshal(fixture.allowed(t, "POST", "license/support-request", map[string]any{"renew": true}, 200).body, &request)
-		if len(request.Code) != 29 {
-			t.Fatalf("código de solicitud: %q", request.Code)
+		for name, response := range responses {
+			for _, route := range []string{"license/support-request", "license/support-unlock"} {
+				reply := fixture.send("POST", route, map[string]any{"response": response + "\n", "source": "file"})
+				if reply.status != 404 || reply.code != "NOT_FOUND" {
+					t.Fatalf("%s, %s: la ruta retirada respondió %d %s", name, route, reply.status, reply.body)
+				}
+			}
+			imported := fixture.send("POST", "license/import", map[string]any{"license": response})
+			if imported.status != 400 || imported.code != "LICENSE_FILE_INVALID" {
+				t.Fatalf("%s, como archivo de licencia: %d %s", name, imported.status, imported.body)
+			}
+			if !fixture.manager.TrustedTime().Equal(lastActivity) || !fixture.manager.Clock().Blocked {
+				t.Fatalf("%s: la respuesta vieja cambió la hora confiable (%s) o quitó el bloqueo", name, fixture.manager.TrustedTime())
+			}
 		}
-		// Alterada: 400 con el motivo, auditada y sin cambiar nada.
-		response := key.Respond(t, request.Code, fixture.clock.Now(), fixture.clock.Now())
-		altered := fixture.send("POST", "license/support-unlock", map[string]any{"response": response[:len(response)-4] + "AAAA"})
-		if altered.status != 400 || altered.code != "SUPPORT_UNLOCK_INVALID" || altered.details["reason"] != "altered" {
-			t.Fatalf("alterada: %d %s", altered.status, altered.body)
+		fixture.rejected(t, "POST", "catalog/categories", map[string]any{"name": "Soporte retirado", "active": true}, "SYSTEM_CLOCK_INVALID")
+		if fixture.count(t, "SELECT count(*)::int FROM app.audit_events WHERE action LIKE 'license.support%'") != 0 {
+			t.Fatal("las rutas retiradas no escriben en la auditoría")
 		}
-		// Válida, importada como archivo.
-		unlocked := fixture.allowed(t, "POST", "license/support-unlock", map[string]any{"response": response + "\n", "source": "file"}, 200)
-		if !strings.Contains(string(unlocked.body), `"accepted":true`) || fixture.manager.Clock().Blocked {
-			t.Fatalf("desbloqueo: %s", unlocked.body)
-		}
-		fixture.allowed(t, "POST", "catalog/categories", map[string]any{"name": "Desbloqueada", "active": true}, 200)
-		// Repetida.
-		repeated := fixture.send("POST", "license/support-unlock", map[string]any{"response": response})
-		if repeated.status != 400 || repeated.details["reason"] != "used" {
-			t.Fatalf("repetida: %d %s", repeated.status, repeated.body)
-		}
-		if fixture.count(t, "SELECT count(*)::int FROM app.audit_events WHERE action='license.support_unlocked'") != 1 ||
-			fixture.count(t, "SELECT count(*)::int FROM app.audit_events WHERE action='license.support_unlock_rejected' AND NOT success") != 2 {
-			t.Fatal("cada intento queda en la auditoría")
-		}
-		fixture.service.SupportTrust = nil
+		// Se corrige el reloj: el bloqueo se quita solo, como siempre.
+		fixture.clock.Set(lastActivity)
+		fixture.allowed(t, "POST", "catalog/categories", map[string]any{"name": "Reloj corregido", "active": true}, 200)
 	})
 
 	t.Run("Cupos con los límites reales de la licencia (plan básico y licencia nueva con más cupos)", func(t *testing.T) {
@@ -616,4 +638,27 @@ func TestStageL1LicenseGate(t *testing.T) {
 // String es el cuerpo de la respuesta, para buscar textos.
 func (reply licenseReply) String() string {
 	return string(reply.body)
+}
+
+// legacySupportResponse arma una respuesta del desbloqueo de soporte retirado con su formato exacto (L1-D19): el
+// encabezado {"alg":"EdDSA","kid":…,"typ":"adelpos-unlock+jws"} y el contenido de la §6.4 de la L1 (la etiqueta de 40
+// bits del server_id, el número de un solo uso, el código de solicitud y la nueva hora confiable), firmada con la llave
+// que se le pase. La herramienta ya no existe: esto solo la imita para comprobar que nada la acepta.
+func legacySupportResponse(t *testing.T, private ed25519.PrivateKey, kid, serverID string, newTrusted time.Time) string {
+	t.Helper()
+	tag := sha256.Sum256([]byte("ADELPOS-SOPORTE-V1\n" + serverID))
+	content, err := json.Marshal(map[string]string{
+		"schema_version": "1.0", "product_id": licensing.ProductID, "environment": licensing.BuildEnvironment,
+		"installation_tag": hex.EncodeToString(tag[:5]), "request_nonce": "0102030405",
+		"request_code": "10G2-0G40-C0A0-0000-0000-0000", "new_trusted_time": newTrusted.UTC().Format(time.RFC3339),
+		"issued_at": newTrusted.UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kidJSON, _ := json.Marshal(kid)
+	encode := base64.RawURLEncoding.EncodeToString
+	header := encode([]byte(`{"alg":"EdDSA","kid":` + string(kidJSON) + `,"typ":"adelpos-unlock+jws"}`))
+	body := encode(content)
+	return header + "." + body + "." + encode(ed25519.Sign(private, []byte(header+"."+body)))
 }

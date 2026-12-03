@@ -377,31 +377,42 @@ func TestClientTransportFailures(t *testing.T) {
 	}
 }
 
-// La hora del servidor de licencias para la §6.3 (L1-D5): el desafío sin activación y refresh con ella.
+// La hora del servidor de licencias para la §6.3: solo un desafío, sin activación y con ella (etapa L2, D-9), con su
+// server_time o, de un servidor 1.0, su expires_at menos 5 minutos. Los detalles, en client_time_test.go.
 func TestClientServerTime(t *testing.T) {
 	h := newClientHarness(t)
 	ctx := context.Background()
 	h.server.SetOffset(-3 * time.Hour)
 	computer := h.station("installation-fixture-a")
 	fromChallenge, err := computer.client.ServerTime(ctx)
-	if err != nil || fromChallenge.Source != licensing.ServerTimeFromChallenge {
+	if err != nil || (fromChallenge.Source != licensing.ServerTimeFromChallenge && fromChallenge.Source != licensing.ServerTimeFromChallengeExpiry) {
 		t.Fatalf("sin activación, el desafío: %+v %v", fromChallenge, err)
 	}
 	if difference := fromChallenge.Time.Sub(time.Now().Add(-3 * time.Hour)); difference > time.Minute || difference < -time.Minute {
-		t.Fatalf("la hora del desafío es su expires_at menos 5 minutos: %v", fromChallenge.Time)
+		t.Fatalf("la hora del desafío: %v", fromChallenge.Time)
 	}
 	if !computer.manager.TrustedTime().IsZero() {
-		t.Fatal("la hora del desafío no es hora confiable (L1-D26)")
+		t.Fatal("la hora del desafío no es hora confiable (L1-D26, L2-D1)")
 	}
 	if _, err := computer.client.Activate(ctx, perpetualKey); err != nil {
 		t.Fatal(err)
 	}
-	fromRefresh, err := computer.client.ServerTime(ctx)
-	if err != nil || fromRefresh.Source != licensing.ServerTimeFromRefresh {
-		t.Fatalf("con activación, refresh: %+v %v", fromRefresh, err)
+	trusted := computer.manager.TrustedTime()
+	h.server.SetOffset(3 * time.Hour)
+	fromActivation, err := computer.client.ServerTime(ctx)
+	if err != nil || (fromActivation.Source != licensing.ServerTimeFromChallenge && fromActivation.Source != licensing.ServerTimeFromChallengeExpiry) {
+		t.Fatalf("con activación, el desafío: %+v %v", fromActivation, err)
 	}
-	if difference := fromRefresh.Time.Sub(time.Now().Add(-3 * time.Hour)); difference > time.Minute || difference < -time.Minute {
-		t.Fatalf("la hora de refresh es su server_time: %v", fromRefresh.Time)
+	if difference := fromActivation.Time.Sub(time.Now().Add(3 * time.Hour)); difference > time.Minute || difference < -time.Minute {
+		t.Fatalf("con activación, la hora del desafío: %v", fromActivation.Time)
+	}
+	if !computer.manager.TrustedTime().Equal(trusted) {
+		t.Fatal("con activación, la hora del desafío tampoco es hora confiable (L2-D1)")
+	}
+	for _, call := range h.server.Calls() {
+		if call.Action == licensing.ActionRefresh {
+			t.Fatal("«Comprobar la hora» ya no hace la consulta de actualización (D-9)")
+		}
 	}
 }
 

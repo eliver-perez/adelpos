@@ -282,8 +282,8 @@ func clockDetails(clock licensing.ClockStatus, status licensing.Status, location
 	return details
 }
 
-// clockFault es el rechazo por «Hora del equipo incorrecta»: SYSTEM_CLOCK_INVALID (no empieza con «LICENSE» para que
-// nadie lo confunda con la licencia).
+// clockFault es el rechazo por «Hora no confiable» (§6 del contrato; en la L1, «Hora del equipo incorrecta»):
+// SYSTEM_CLOCK_INVALID (no empieza con «LICENSE» para que nadie lo confunda con la licencia).
 func (service *Service) clockFault(ctx context.Context, tx pgx.Tx, clock licensing.ClockStatus, status licensing.Status) error {
 	location, timezone, err := restaurantLocation(ctx, tx)
 	if err != nil {

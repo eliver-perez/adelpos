@@ -28,8 +28,9 @@ export type LicenseSeat = 'cash_registers' | 'order_takers' | 'kitchen_displays'
 
 export const licenseSeats: LicenseSeat[] = ['cash_registers', 'order_takers', 'kitchen_displays'];
 
-// Hora de la computadora principal (LicenseClock de Go, Fase C): con blocked, «Hora del equipo incorrecta». Las dos
-// fechas ya vienen completas, en la zona horaria del restaurante (local_time_text y last_activity_time_text).
+// Hora de la computadora principal (LicenseClock de Go, Fase C): con blocked, «Hora no confiable» (§6 del contrato; en la
+// L1, «Hora del equipo incorrecta»). Las dos fechas ya vienen completas, en la zona horaria del restaurante
+// (local_time_text y last_activity_time_text).
 export interface LicenseClock {
   blocked: boolean;
   local_time: string;
@@ -84,6 +85,8 @@ export interface LicenseDetails {
   expires_at: string | null;
   grace_days: number;
   grace_ends_at: string | null;
+  // Etapa L2 (Fase E): «Reportes en línea». Solo con la capacidad license-cloud-v1.
+  cloud?: LicenseCloud;
 }
 
 // GET license/status con sesión (Fase B).
@@ -227,6 +230,44 @@ export function expiryText(
 // servidor de licencias de pruebas).
 export function environmentLabel(environment: string) {
   return environment === 'test' ? 'Servidor de licencias de pruebas' : '';
+}
+
+// --- «Reportes en línea» (etapa L2, Fase E) --------------------------------------------------------------------------
+//
+// La función cloud del contrato de licencias v1.1.1 (§4.1; ADEL POS Cloud), con el nombre de AD-EL POS (L2-D5). Go la
+// evalúa (license.cloud de license/status): el escritorio solo elige el texto (L2-D3) y formatea la fecha.
+
+// Capacidad del servidor 0.19.0. Sin ella no se muestra la línea.
+export const licenseCloudCapability = 'license-cloud-v1';
+
+export const cloudLineLabel = 'Reportes en línea';
+
+// license.cloud (LicenseCloud de Go). active es lo único que decide; reason dice qué condición lo decidió («grace»:
+// activa dentro de su propia tolerancia). source, until, grace_days y grace_ends_at son la condición firmada, o null.
+export interface LicenseCloud {
+  active: boolean;
+  reason: string;
+  source: string | null;
+  until: string | null;
+  grace_days: number | null;
+  grace_ends_at: string | null;
+}
+
+// cloudText es el texto de la línea «Reportes en línea» (L2-D3):
+//   - inactiva por cualquier motivo (sin la función, licencia vencida, revocada o cerrada, función vencida o condición
+//     mal formada): «No incluido»;
+//   - activa por el plan: «Incluido en el plan»;
+//   - activa como agregado, o con un origen que el escritorio no conoce (se trata como agregado): «Agregado activo hasta
+//     el <until>» o, en su tolerancia, hasta el fin de la tolerancia; sin fecha, «Agregado activo».
+export function cloudText(cloud: LicenseCloud | null | undefined, timezone: string) {
+  if (!cloud?.active) {
+    return 'No incluido';
+  }
+  if (cloud.source === 'plan') {
+    return 'Incluido en el plan';
+  }
+  const end = cloud.reason === 'grace' ? cloud.grace_ends_at : cloud.until;
+  return end ? `Agregado activo hasta el ${licenseDate(end, timezone)}` : 'Agregado activo';
 }
 
 // --- Avisos (§7) -----------------------------------------------------------------------------------------------------
@@ -398,7 +439,9 @@ export function seatUnavailableText(details: {
   const count = `(${inUse} de ${limit} en uso)`;
   switch (seat) {
     case 'cash_registers':
-      return `No hay cupo de caja libre ${count}. Se libera al cerrar un turno de caja.`;
+      // Etapa L2 (L2-D2): cada terminal que trabaja como caja (abre el turno, cobra, registra efectivo o captura con el
+      // turno abierto) ocupa su propio cupo, aunque comparta el turno o el cajón con otra. El texto lo explica al cobrar.
+      return `No hay cupo de caja libre ${count}: cada terminal que trabaja como caja ocupa uno. Usa una terminal que ya sea caja o cierra un turno de caja.`;
     case 'kitchen_displays':
       // Etapa K1: las tabletas de cocina ocupan el cupo mientras están emparejadas (no solo Preparación).
       return serverHas(kitchenDisplayCapability)
@@ -431,16 +474,30 @@ export function releasableSeats(seats: unknown) {
 
 // --- Código de la licencia (L1-D4) -----------------------------------------------------------------------------------
 
-// El formato del servidor de licencias: 15 símbolos de este alfabeto en grupos de 3, 4, 4 y 4, con guiones opcionales y
-// sin distinguir mayúsculas. Go lo vuelve a validar y lo normaliza antes de enviarlo.
+// El formato del código comercial (contrato §8.3 y C8; decisión D-13 de la etapa L2): 15 símbolos de este alfabeto (sin
+// 0, 1, I, L ni O) en grupos de 3, 4, 4 y 4, con o sin guiones (exactamente en esa agrupación o los 15 seguidos), en
+// mayúsculas o minúsculas y con espacios al inicio o al final. Go lo vuelve a validar y lo normaliza antes de enviarlo.
 export const licenseKeyAlphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 const licenseKeyGroups = [3, 4, 4, 4];
 const licenseKeyLength = 15;
 
-// formatLicenseKey ordena lo que se escribe: mayúsculas, sin espacios y con los guiones en su lugar.
+// licenseKeyPatternSource es, sin cambios, el `pattern` de `license_key` en contracts/licencias/v1/openapi.yaml
+// (contrato v1.1.1): solo espacios ASCII (U+0020) en los extremos y solo letras ASCII. licenseKeyPattern.test.ts lo
+// compara con el del archivo del contrato. El esquema limita además el texto a 256 caracteres (maxLength).
+export const licenseKeyPatternSource =
+  '^ *(?:[2-9A-HJKMNP-Za-hjkmnp-z]{3}-[2-9A-HJKMNP-Za-hjkmnp-z]{4}-[2-9A-HJKMNP-Za-hjkmnp-z]{4}-[2-9A-HJKMNP-Za-hjkmnp-z]{4}|[2-9A-HJKMNP-Za-hjkmnp-z]{15}) *$';
+const licenseKeyPattern = new RegExp(licenseKeyPatternSource);
+const licenseKeyMaxLength = 256;
+
+// asciiUpper pasa a mayúsculas solo las letras ASCII: «ſ» o «ı» no se vuelven «S» o «I», como en el contrato.
+function asciiUpper(text: string) {
+  return text.replace(/[a-z]/g, (letter) => letter.toUpperCase());
+}
+
+// formatLicenseKey ordena lo que se escribe: mayúsculas, sin espacios y con los guiones en su lugar. Lo que se envía
+// es siempre esta forma normalizada.
 export function formatLicenseKey(text: string) {
-  const compact = text
-    .toUpperCase()
+  const compact = asciiUpper(text)
     .replace(/[\s-]/g, '')
     .slice(0, licenseKeyLength + 4);
   const parts: string[] = [];
@@ -456,16 +513,27 @@ export function formatLicenseKey(text: string) {
   return parts.join('-');
 }
 
-// licenseKeyProblem dice qué le falta al código mientras se escribe; null si ya tiene el formato.
+// licenseKeyProblem dice qué le falta al código mientras se escribe; null exactamente cuando cumple el formato del
+// contrato (licenseKeyPatternSource y hasta 256 caracteres).
 export function licenseKeyProblem(text: string): string | null {
-  const compact = text.toUpperCase().replace(/[\s-]/g, '');
+  if (text.length > licenseKeyMaxLength) {
+    return 'El código tiene caracteres de más: son 15 letras y números.';
+  }
+  if (licenseKeyPattern.test(text)) {
+    return null;
+  }
+  const compact = text.replace(/^ +| +$/g, '').replace(/-/g, '');
   if (compact === '') {
     return 'Escribe el código de la licencia: 15 letras y números en grupos de 3, 4, 4 y 4.';
   }
-  const invalid = [...compact].filter((symbol) => !licenseKeyAlphabet.includes(symbol));
+  const invalid = [...compact].filter((symbol) => !licenseKeyAlphabet.includes(asciiUpper(symbol)));
+  const others = invalid.filter((symbol) => !/\s/.test(symbol));
+  if (others.length > 0) {
+    const unique = [...new Set(others)].join(', ');
+    return `El código no usa ${unique}: revisa ese carácter (los códigos no llevan 0, 1, I, L ni O).`;
+  }
   if (invalid.length > 0) {
-    const unique = [...new Set(invalid)].join(', ');
-    return `El código no usa ${unique}: revisa ese carácter (los códigos no llevan 0, 1, I, L, O ni U).`;
+    return 'El código tiene un espacio que no va: son 15 letras y números en grupos de 3, 4, 4 y 4.';
   }
   if (compact.length < licenseKeyLength) {
     const missing = licenseKeyLength - compact.length;
@@ -474,7 +542,8 @@ export function licenseKeyProblem(text: string): string | null {
   if (compact.length > licenseKeyLength) {
     return 'El código tiene caracteres de más: son 15 letras y números.';
   }
-  return null;
+  // Los 15 símbolos están bien, pero los guiones no van entre los grupos.
+  return 'Los guiones van entre los grupos de 3, 4, 4 y 4, o se escribe sin guiones.';
 }
 
 // --- Mensajes por código de error (L1-D17) ---------------------------------------------------------------------------
@@ -516,15 +585,6 @@ function fileProblem(reason: unknown) {
   }
   return 'El archivo de licencia no es válido para esta computadora y no se instaló. Tu licencia actual no cambió.';
 }
-
-const supportUnlockProblems: Record<string, string> = {
-  used: 'Esta respuesta de soporte ya se usó. Pide un código nuevo y envíalo a soporte.',
-  other_installation: 'Esta respuesta de soporte es de otra computadora.',
-  expired: 'La solicitud venció: vale 24 horas. Pide un código nuevo y envíalo a soporte.',
-  altered: 'La respuesta de soporte no es válida. Revisa que se haya copiado completa.',
-  not_requested:
-    'Esta respuesta no corresponde al código de esta computadora. Pide un código nuevo y envíalo a soporte.',
-};
 
 // licenseErrorText es el texto de un rechazo de la licencia, de los cupos o de la hora; null si el código no es de
 // la licencia (entonces se muestra el mensaje de Go de siempre).
@@ -590,6 +650,9 @@ export function licenseErrorText(code: string, rawDetails: unknown): string | nu
       return 'La licencia que envió el servidor de licencias no es válida y no se instaló. Tu licencia actual no cambió.';
     case 'LICENSE_FILE_INVALID':
       return fileProblem(details.reason);
+    // El archivo de desbloqueo de la hora (etapa L2, Fase B).
+    case 'LICENSE_UNLOCK_INVALID':
+      return unlockFileProblem(details.reason);
     case 'LICENSE_STATE_NOT_SAVED':
       return 'No se pudo guardar la licencia en esta computadora. No se cambió nada; inténtalo de nuevo.';
     case 'IDENTITY_UNAVAILABLE':
@@ -607,15 +670,53 @@ export function licenseErrorText(code: string, rawDetails: unknown): string | nu
       return typeof details.server_time_text === 'string' && details.server_time_text !== ''
         ? `La fecha y hora de esta computadora no coinciden con la de internet. Corrígela a ${details.server_time_text} y vuelve a comprobar.`
         : 'La fecha y hora de esta computadora no coinciden con la de internet. Corrígela y vuelve a comprobar.';
-    case 'SUPPORT_UNLOCK_INVALID':
-      return (
-        supportUnlockProblems[String(details.reason)] ??
-        'La respuesta de soporte no es válida. Revisa que se haya copiado completa.'
-      );
-    case 'SUPPORT_UNLOCK_UNAVAILABLE':
-      return 'El desbloqueo de soporte no está disponible en esta versión. Comunícate con soporte.';
   }
   return null;
+}
+
+// --- Archivo de desbloqueo de la hora (etapa L2, Fase B) ---------------------------------------------------------
+//
+// «Importar archivo de desbloqueo» (contrato de licencias §9.3): soporte lo genera en el panel de licencias y vale una sola
+// vez, en esta computadora y durante 24 horas. Primero se corrige la fecha y hora y después se importa. Solo con un
+// servidor que anuncia license-unlock-v1 y en la computadora principal (Go exige la escucha local).
+export const licenseUnlockCapability = 'license-unlock-v1';
+
+export const unlockFileButtonLabel = 'Importar archivo de desbloqueo';
+
+// En la pantalla de la fecha y hora, debajo de «Si la hora de la computadora es correcta y el problema sigue, comunícate
+// con soporte» (especificación §2.1); en Configuración › Licencia, con su explicación completa.
+export const unlockFileClockText =
+  'Soporte te enviará un archivo de desbloqueo. Primero corrige la fecha y hora de la computadora; después importa el archivo.';
+
+export const unlockFileHelpText =
+  'Si la computadora tuvo la fecha adelantada y el sistema sigue detenido aunque la hora ya es correcta, soporte te enviará un archivo de desbloqueo. Primero corrige la fecha y hora de la computadora; después importa el archivo aquí. Cada archivo sirve una sola vez, solo en esta computadora y durante 24 horas.';
+
+export const unlockFileAppliedText =
+  'Se aplicó el archivo de desbloqueo: el sistema ya funciona con normalidad.';
+
+export const unlockFileAppliedStillBlockedText =
+  'Se aplicó el archivo de desbloqueo, pero la fecha y hora de la computadora sigue siendo anterior a la última actividad. Corrígela.';
+
+// unlockFileProblem es el texto de cada rechazo de LICENSE_UNLOCK_INVALID por su motivo (details.reason, L2-D8). En
+// ninguno se cambió nada.
+export function unlockFileProblem(reason: unknown) {
+  switch (reason) {
+    case 'used':
+      return 'Este archivo de desbloqueo ya se usó en esta computadora: cada archivo sirve una sola vez. Si el sistema sigue detenido, pide uno nuevo a soporte.';
+    case 'other_installation':
+      return 'El archivo de desbloqueo es de otra computadora y no se aplicó. Pide a soporte uno para esta computadora.';
+    case 'other_license':
+      return 'El archivo de desbloqueo es de otra licencia o de una activación anterior y no se aplicó. Pide a soporte uno nuevo para la licencia de esta computadora.';
+    case 'not_activated':
+      return 'Esta computadora no tiene una licencia activada, así que el archivo de desbloqueo no se puede aplicar.';
+    case 'not_yet_valid':
+      return 'Primero corrige la fecha y hora de la computadora y después importa el archivo de desbloqueo: la hora de la computadora es anterior a la fecha en que se emitió.';
+    case 'expired':
+      return 'El archivo de desbloqueo venció: vale 24 horas desde que se emitió. Revisa que la fecha y hora de la computadora sean correctas; si lo son, pide uno nuevo a soporte.';
+    case 'untrusted_key':
+      return 'El archivo de desbloqueo está firmado con una llave que esta computadora no reconoce y no se aplicó. Pide a soporte uno nuevo.';
+  }
+  return 'El archivo de desbloqueo está alterado o dañado y no se aplicó. Pide a soporte que te lo envíe otra vez, sin abrirlo ni editarlo.';
 }
 
 // Rechazos que cambian el estado que se muestra: la sesión vuelve a leer la licencia en cuanto llegan.
@@ -642,6 +743,20 @@ export function clockWhatHappened(clock: LicenseClock) {
   };
 }
 
+// Etapa L2, Fase C (D-9): «Comprobar la hora con internet» solo compara y avisa; nunca cambia la última actividad. Si no
+// coincide, Go responde LICENSE_TIME_MISMATCH con la hora de internet (licenseErrorText). Si coincide pero el sistema
+// sigue detenido, la última actividad quedó con una fecha adelantada y solo la quita un archivo de desbloqueo
+// (unlock_required). Un servidor sin unlock_required no cambia nada en esta pantalla: se decide por clock.blocked.
+export function clockCheckNeedsUnlock(result: { unlock_required?: boolean; clock: LicenseClock }) {
+  return result.unlock_required ?? result.clock.blocked;
+}
+
+export const clockCheckUnlockText =
+  'La hora de esta computadora es correcta: coincide con la de internet. El sistema sigue detenido porque la última actividad quedó registrada con una fecha adelantada. Para quitar el bloqueo hace falta un archivo de desbloqueo de soporte: comunícate con soporte.';
+
+export const clockCheckMatchesText =
+  'La hora de esta computadora coincide con la de internet. El sistema ya funciona con normalidad.';
+
 export const clockWhyText =
   'Para proteger tus cortes y reportes: si se registran ventas o cobros con una fecha atrasada, quedarían fuera de orden y los cortes no cuadrarían.';
 
@@ -664,8 +779,3 @@ export const clockLicenseMayClearText =
 
 export const clockLicenseSeparateText =
   'Es otro problema, aparte de la fecha y hora: corregir el reloj no lo resuelve.';
-
-// supportCodeGroups separa el código de solicitud en sus grupos para dictarlo por teléfono.
-export function supportCodeGroups(code: string) {
-  return code.split('-').filter((group) => group !== '');
-}

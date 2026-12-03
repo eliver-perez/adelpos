@@ -38,6 +38,7 @@ fn main() {
             // Etapa L1: archivos de la licencia (license_files.rs).
             "license_save_request",
             "license_import_file",
+            // Etapa L2 (Fase B): el archivo de desbloqueo de la hora (.unlock).
             "license_import_unlock_file",
         ]));
     tauri_build::try_build(attributes).expect("No se pudo preparar la aplicación Tauri");

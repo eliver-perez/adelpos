@@ -4,9 +4,11 @@
 //
 // Reglas (decisiones L1-D2, L1-D3, L1-D7, L1-D13 y L1-D16 del coordinador):
 //
-//   - Caja, por terminal (L1-D3): la terminal que abre el turno ocupa un cupo, y la que captura con un turno activo en
-//     su caja (aunque lo abriera otra) ocupa el suyo en su primera captura. Se liberan todos al cerrar el turno, también
-//     desde otra computadora. Cobrar y las operaciones de efectivo nunca piden cupo.
+//   - Caja, por terminal (L1-D3 y, desde la etapa L2, L2-D2 y D-8 con el §7 del contrato v1.1.1): la terminal que abre
+//     el turno ocupa un cupo, y la que captura, cobra o registra efectivo con un turno activo en su caja (aunque lo
+//     abriera otra) ocupa el suyo en la primera de esas operaciones. Se liberan todos al cerrar el turno, también desde
+//     otra computadora, y el de cada terminal al revocarla o si deja de estar en la caja del turno. Entregar, imprimir,
+//     cancelar y descontar no piden cupo.
 //   - Comandero, por terminal (L1-D2): varios meseros con su PIN en una tableta ocupan un cupo. Se ocupa al primer
 //     intento de crear o modificar un pedido sin turno activo en su caja, también con la credencial de envío de una
 //     tableta sin sesión; las previas solo renuevan la actividad. Cuenta por actividad: mientras su última captura
@@ -129,9 +131,10 @@ type Options struct {
 	// de una pantalla de cocina, para que un desfase del reloj de los cupos no la dé por vencida (revisión R3, R3-2).
 	SessionNow func() time.Time
 	// ClockTrusted dice si la hora de Go (Now) es confiable en este momento: la protección de la hora de la Fase C no
-	// está en «Hora del equipo incorrecta». Sin valor, siempre lo es. Solo con la hora confiable se baja a «ahora» una
-	// actividad de comandero registrada en el futuro (hallazgo R2-2, L1-D43): con el reloj atrasado, «ahora» es la hora
-	// equivocada y bajarla liberaría antes de tiempo el cupo de una terminal que sí está capturando.
+	// está en «Hora no confiable» (hasta la etapa L1, «Hora del equipo incorrecta»). Sin valor, siempre lo es. Solo con
+	// la hora confiable se baja a «ahora» una actividad de comandero registrada en el futuro (hallazgo R2-2, L1-D43): con
+	// el reloj atrasado, «ahora» es la hora equivocada y bajarla liberaría antes de tiempo el cupo de una terminal que sí
+	// está capturando.
 	ClockTrusted func() bool
 	// OrderTakerIdle sustituye los 15 minutos del comandero (solo las pruebas). Sin valor, OrderTakerIdle.
 	OrderTakerIdle time.Duration

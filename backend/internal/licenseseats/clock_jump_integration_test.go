@@ -15,7 +15,7 @@ import (
 // esa fecha y después se corrigió el reloj. Su actividad «en el futuro» cuenta como actividad de ahora y vence 15
 // minutos reales después: la primera asignación o previa con la hora corregida la baja a «ahora» y la guarda. Si esa
 // asignación se rechaza por falta de cupo, la transacción se revierte y la guarda SettleFutureActivity en una propia
-// (administration lo hace en Execute). Con la hora en «Hora del equipo incorrecta» no se baja nada.
+// (administration lo hace en Execute). Con la hora en «Hora no confiable» no se baja nada.
 func TestSeatActivityFromAClockJumpCountsAsNow(t *testing.T) {
 	db := newSeatsDatabase(t)
 	source := seatstest.NewSource(1, 1, 1)
@@ -131,7 +131,7 @@ func TestSeatActivityFromAClockJumpCountsAsNow(t *testing.T) {
 
 	t.Run("con la hora bloqueada no se baja nada", func(t *testing.T) {
 		jump()
-		// «Hora del equipo incorrecta»: no se sabe si la equivocada es la actividad o la hora de ahora.
+		// «Hora no confiable»: no se sabe si la equivocada es la actividad o la hora de ahora.
 		trusted = false
 		renew(first)
 		settle()

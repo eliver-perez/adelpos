@@ -7,8 +7,10 @@
 //
 //	license-test issue  [opciones]   emite un .lic de prueba para una instalación
 //	license-test server [opciones]   servidor de licencias simulado, con TLS, en loopback
+//	license-test unlock [opciones]   emite un .unlock de prueba (desbloqueo de hora, contrato v1.1.1 §9.3)
 //
-// La guía de uso está en el resumen de la Fase B del avance (docs/ETAPA_L1_AVANCE.md).
+// La guía de uso está en el resumen de la Fase B del avance (docs/ETAPA_L1_AVANCE.md) y, para lo del contrato v1.1.1
+// (issue con «cloud» y la orden unlock), en el de la Fase A de la L2 (docs/ETAPA_L2_AVANCE.md).
 package main
 
 import (
@@ -24,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -49,6 +52,12 @@ type result struct {
 	URL       string `json:"url,omitempty"`
 	CA        string `json:"ca,omitempty"`
 	Message   string `json:"message,omitempty"`
+	// Desbloqueo de hora (orden unlock): su unlock_id, sus fechas y lo que respondería la verificación del contrato
+	// con la hora local de ahora («accepted» o el motivo del rechazo).
+	UnlockID  string `json:"unlock_id,omitempty"`
+	IssuedAt  string `json:"issued_at,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+	Expected  string `json:"expected,omitempty"`
 }
 
 func emit(stdout io.Writer, value result) {
@@ -67,15 +76,17 @@ func run(ctx context.Context, arguments []string, stdout io.Writer, ready chan<-
 		return failed(stdout, 2, "license-test solo corre en modo de pruebas (ADEL_TEST_MODE=1).")
 	}
 	if len(arguments) == 0 {
-		return failed(stdout, 2, "Uso: license-test issue|server [opciones]")
+		return failed(stdout, 2, "Uso: license-test issue|server|unlock [opciones]")
 	}
 	switch arguments[0] {
 	case "issue":
 		return runIssue(arguments[1:], stdout)
 	case "server":
 		return runServer(ctx, arguments[1:], stdout, ready)
+	case "unlock":
+		return runUnlock(arguments[1:], stdout)
 	}
-	return failed(stdout, 2, "Orden desconocida: usa issue o server.")
+	return failed(stdout, 2, "Orden desconocida: usa issue, server o unlock.")
 }
 
 // fixturesPath es --fixtures o, sin él, ADEL_TEST_LICENSE_TRUST (la misma ruta que recibe el Go temporal).
@@ -112,8 +123,16 @@ func runIssue(arguments []string, stdout io.Writer) int {
 	licenseID := flags.String("license-id", "", "license_id (por omisión, uno nuevo)")
 	activationID := flags.String("activation-id", "", "activation_id (por omisión, uno nuevo)")
 	licensee := flags.String("licensee", "", "licensee_name")
+	// Etapa L2 (contrato v1.1.1): versión del contenido y la función «cloud» (§4.1 y §11.5).
+	schemaVersion := flags.String("schema-version", "1.1", "1.1 (con feature_terms) o 1.0 (sin feature_terms)")
+	cloudSource := flags.String("cloud", "", "función cloud: plan, addon u otro origen (sin la opción, no la lleva)")
+	cloudUntil := flags.String("cloud-until", "", "until de cloud: RFC 3339 o desfase (por omisión, el del servidor)")
+	cloudGrace := flags.Int("cloud-grace-days", -1, "grace_days de cloud (por omisión: por plan, el de la licencia; si no, 5)")
 	if err := flags.Parse(arguments); err != nil || flags.NArg() != 0 {
 		return failed(stdout, 2, "Opciones inválidas de license-test issue.")
+	}
+	if (*cloudUntil != "" || *cloudGrace >= 0) && *cloudSource == "" {
+		return failed(stdout, 2, "--cloud-until y --cloud-grace-days necesitan --cloud.")
 	}
 	loaded, err := licensetest.LoadFixtures(fixturesPath(*fixtures))
 	if err != nil {
@@ -122,7 +141,13 @@ func runIssue(arguments []string, stdout io.Writer) int {
 	options := licensetest.IssueOptions{
 		Kid: *kid, ServerID: *serverID, PublicKey: *publicKey, Type: *licenseType, BillingPeriod: *billing,
 		PlanID: *plan, Status: *status, Reason: *reason, Revision: *revision, LicenseID: *licenseID,
-		ActivationID: *activationID, LicenseeName: *licensee,
+		ActivationID: *activationID, LicenseeName: *licensee, SchemaVersion: *schemaVersion,
+	}
+	if *cloudSource != "" {
+		options.Cloud = &licensetest.CloudOptions{Source: *cloudSource}
+		if *cloudGrace >= 0 {
+			options.Cloud.GraceDays = cloudGrace
+		}
 	}
 	if *identity != "" {
 		loadedIdentity, err := localsetup.LoadIdentity(*identity)
@@ -136,13 +161,20 @@ func runIssue(arguments []string, stdout io.Writer) int {
 		options.ServerID, options.PublicKey = loadedIdentity.ServerID, key.PublicKey
 	}
 	now := time.Now()
-	for _, field := range []struct {
+	fields := []struct {
 		text   string
 		target *time.Time
 	}{
 		{*issuedAt, &options.IssuedAt}, {*startsAt, &options.PeriodStartsAt}, {*expiresAt, &options.ExpiresAt},
 		{*updatesUntil, &options.UpdatesUntil},
-	} {
+	}
+	if options.Cloud != nil {
+		fields = append(fields, struct {
+			text   string
+			target *time.Time
+		}{*cloudUntil, &options.Cloud.Until})
+	}
+	for _, field := range fields {
 		if field.text == "" {
 			continue
 		}
@@ -176,6 +208,132 @@ func runIssue(arguments []string, stdout io.Writer) int {
 	}
 	emit(stdout, result{Event: "issued", Output: *output, LicenseID: licenseIDOut, Revision: revisionOut})
 	return 0
+}
+
+// runUnlock firma un desbloqueo de hora de prueba (§9.3) para una instalación: la de una carpeta identity (su server_id,
+// su llave pública y su licencia aceptada más reciente, de licencia/estado.json) o la de los datos que se den. Con
+// --case fabrica los casos que AD-EL POS debe rechazar. La línea JSON dice qué respondería la verificación del
+// contrato con la hora local de ahora.
+func runUnlock(arguments []string, stdout io.Writer) int {
+	flags := flag.NewFlagSet("unlock", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	fixtures := flags.String("fixtures", "", "vectors.json del contrato (por omisión, ADEL_TEST_LICENSE_TRUST)")
+	identity := flags.String("identity", "", "carpeta identity de la instalación (con su licencia en licencia/estado.json)")
+	serverID := flags.String("server-id", "", "server_id de la instalación (sin --identity)")
+	publicKey := flags.String("public-key", "", "llave pública de licencias en base64url (sin --identity)")
+	licenseID := flags.String("license-id", "", "license_id de su licencia aceptada más reciente (por omisión, el de estado.json)")
+	activationID := flags.String("activation-id", "", "activation_id de esa licencia (por omisión, el de estado.json)")
+	kid := flags.String("kid", licensetest.DefaultKid, "llave de firma de prueba")
+	unlockID := flags.String("unlock-id", "", "unlock_id (por omisión, uno nuevo)")
+	issuedAt := flags.String("issued-at", "", "issued_at: RFC 3339 o desfase desde ahora (por omisión, ahora)")
+	expiresAt := flags.String("expires-at", "", "expires_at: RFC 3339 o desfase (por omisión, issued_at + 24 h)")
+	kase := flags.String("case", licensetest.UnlockValid, "caso: "+strings.Join(licensetest.UnlockCases, ", "))
+	output := flags.String("output", "", "archivo .unlock que se crea (sin él, el .unlock va en «output» de la línea JSON)")
+	if err := flags.Parse(arguments); err != nil || flags.NArg() != 0 {
+		return failed(stdout, 2, "Opciones inválidas de license-test unlock.")
+	}
+	loaded, err := licensetest.LoadFixtures(fixturesPath(*fixtures))
+	if err != nil {
+		return failed(stdout, 1, err.Error())
+	}
+	options := licensetest.UnlockOptions{
+		Kid: *kid, ServerID: *serverID, PublicKey: *publicKey, LicenseID: *licenseID, ActivationID: *activationID,
+		UnlockID: *unlockID, Case: *kase,
+	}
+	if *identity != "" {
+		loadedIdentity, err := localsetup.LoadIdentity(*identity)
+		if err != nil {
+			return failed(stdout, 1, "No se pudo leer la identidad de "+*identity+".")
+		}
+		key, err := localsetup.LoadLicenseKey(*identity)
+		if err != nil {
+			return failed(stdout, 1, "No se pudo leer la llave de licencias de "+*identity+" (arranca antes el servidor).")
+		}
+		options.ServerID, options.PublicKey = loadedIdentity.ServerID, key.PublicKey
+		if options.LicenseID == "" || options.ActivationID == "" {
+			current, err := currentLicense(*identity)
+			if err != nil {
+				return failed(stdout, 1, err.Error())
+			}
+			if options.LicenseID == "" {
+				options.LicenseID = current.LicenseID
+			}
+			if options.ActivationID == "" {
+				options.ActivationID = current.ActivationID
+			}
+		}
+	}
+	now := time.Now()
+	for _, field := range []struct {
+		text   string
+		target *time.Time
+	}{{*issuedAt, &options.IssuedAt}, {*expiresAt, &options.ExpiresAt}} {
+		if field.text == "" {
+			continue
+		}
+		value, err := parseWhen(field.text, now)
+		if err != nil {
+			return failed(stdout, 2, err.Error())
+		}
+		*field.target = value
+	}
+	options.Now = now
+	issued, err := loaded.IssueUnlock(options)
+	if err != nil {
+		return failed(stdout, 1, err.Error())
+	}
+	line := result{
+		Event: "unlock", Output: issued.JWS, LicenseID: options.LicenseID, UnlockID: issued.UnlockID,
+		IssuedAt: issued.IssuedAt.Format(time.RFC3339Nano), ExpiresAt: issued.ExpiresAt.Format(time.RFC3339Nano),
+		Expected: issued.Expected,
+	}
+	if *output != "" {
+		if err := os.WriteFile(*output, []byte(issued.JWS), 0600); err != nil {
+			return failed(stdout, 1, "No se pudo escribir "+*output+".")
+		}
+		line.Output = *output
+	}
+	emit(stdout, line)
+	return 0
+}
+
+// installedLicense son los datos de la licencia vigente de una instalación que lleva su desbloqueo.
+type installedLicense struct {
+	LicenseID    string
+	ActivationID string
+}
+
+// currentLicense lee license_id y activation_id de la licencia vigente guardada en identity/licencia/estado.json (sin
+// verificarla: la verifica el servidor al importar el desbloqueo).
+func currentLicense(identity string) (installedLicense, error) {
+	var current installedLicense
+	raw, err := os.ReadFile(filepath.Join(identity, localsetup.LicenseStateFolder, "estado.json"))
+	if err != nil {
+		return current, errors.New("No se pudo leer licencia/estado.json de " + identity + " (¿tiene licencia?).")
+	}
+	var state struct {
+		License string `json:"license_jws"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil || state.License == "" {
+		return current, errors.New("La instalación de " + identity + " no tiene una licencia aceptada.")
+	}
+	parts := strings.Split(state.License, ".")
+	if len(parts) != 3 {
+		return current, errors.New("La licencia de estado.json no es un JWS.")
+	}
+	content, err := decodeSegment(parts[1])
+	if err != nil {
+		return current, errors.New("La licencia de estado.json no es un JWS.")
+	}
+	var fields struct {
+		LicenseID    string `json:"license_id"`
+		ActivationID string `json:"activation_id"`
+	}
+	if err := json.Unmarshal(content, &fields); err != nil || fields.LicenseID == "" || fields.ActivationID == "" {
+		return current, errors.New("La licencia de estado.json no trae license_id ni activation_id.")
+	}
+	current.LicenseID, current.ActivationID = fields.LicenseID, fields.ActivationID
+	return current, nil
 }
 
 // customLimits completa con los del plan los cupos que no se dieron.

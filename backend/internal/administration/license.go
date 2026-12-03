@@ -17,7 +17,7 @@ import (
 )
 
 // Rutas de la licencia de la etapa L1, Fase B (§3 de la especificación; contrato §8 a §10). Las de la hora (Fase C:
-// license/time-check, license/support-request y license/support-unlock) van en su propio archivo.
+// license/time-check; desde la etapa L2, license/time-unlock) van en license_clock.go y license_unlock.go.
 //
 //   - GET license/status: el estado, con cualquier sesión (ver el estado no pide permiso, L1-D21). Con solo la
 //     credencial del dispositivo (Android en «¿Quién eres?»), el resumen: estado, entorno y si es una copia.
@@ -111,6 +111,34 @@ type licenseView struct {
 	ExpiresAt      *string           `json:"expires_at"`
 	GraceDays      int               `json:"grace_days"`
 	GraceEndsAt    *string           `json:"grace_ends_at"`
+	// Cloud: «Reportes en línea» (etapa L2, Fase E; capacidad license-cloud-v1).
+	Cloud licenseCloudView `json:"cloud"`
+}
+
+// licenseCloudView es la función «cloud» de la licencia vigente (ADEL POS Cloud; en AD-EL POS, «Reportes en línea»),
+// evaluada por Go con el ahora efectivo de la §5.6 (contrato §4.1). Solo Active decide; features es lo que se firmó.
+//   - Reason es el motivo de EvaluateFeature: active, grace (activa en su propia tolerancia), license_revoked,
+//     license_expired, not_in_features, without_terms, malformed_terms o expired.
+//   - Source, Until, GraceDays y GraceEndsAt son la condición firmada (null sin la función o con una condición mal
+//     formada). GraceEndsAt es until + grace_days × 86 400 s: desde ahí la función queda inactiva.
+type licenseCloudView struct {
+	Active      bool    `json:"active"`
+	Reason      string  `json:"reason"`
+	Source      *string `json:"source"`
+	Until       *string `json:"until"`
+	GraceDays   *int64  `json:"grace_days"`
+	GraceEndsAt *string `json:"grace_ends_at"`
+}
+
+// cloudView arma licenseCloudView con el estado de la función.
+func cloudView(cloud licensing.FeatureStatus) licenseCloudView {
+	view := licenseCloudView{Active: cloud.Active, Reason: cloud.Reason}
+	if term := cloud.Term; term != nil {
+		source, graceDays := term.Source, term.GraceDays
+		until, graceEnds := formatLicenseTime(term.Until), formatLicenseTime(term.GraceLimit())
+		view.Source, view.Until, view.GraceDays, view.GraceEndsAt = &source, &until, &graceDays, &graceEnds
+	}
+	return view
 }
 
 type licensePlanView struct {
@@ -194,6 +222,7 @@ func (service *Service) licenseStatusView(principal Principal, local bool) licen
 			ExpiresAt:      optionalLicenseTime(status.ExpiresAt),
 			GraceDays:      status.GraceDays,
 			GraceEndsAt:    optionalLicenseTime(status.GraceEndsAt),
+			Cloud:          cloudView(status.Cloud),
 		}
 	}
 	return view

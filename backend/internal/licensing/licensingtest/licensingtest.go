@@ -4,6 +4,9 @@
 // instalación de esos mismos archivos, con un reloj simulado y una carpeta temporal. Nunca usa las llaves del servidor
 // de licencias ni llama a ningún servidor.
 //
+// Desde la etapa L2 firma el contenido 1.1 del contrato v1.1.1 (con «feature_terms» y, si se pide, la función «cloud»)
+// o, con SchemaVersion «1.0», el de la L1; y firma desbloqueos de hora (SignUnlock, §9.3) para esa instalación.
+//
 // Solo lo importan archivos de prueba: fuera de una prueba (testing.Testing) no arma nada.
 package licensingtest
 
@@ -29,8 +32,9 @@ import (
 const (
 	signingKid       = "adelpos-test-fixture-a"
 	installationName = "installation-fixture-a"
-	licenseID        = "10000000-0000-4000-8000-0000000000c1"
-	activationID     = "30000000-0000-4000-8000-0000000000c1"
+	// LicenseID y ActivationID son los de las licencias que firma Sign (y a los que va un desbloqueo de SignUnlock).
+	LicenseID    = "10000000-0000-4000-8000-0000000000c1"
+	ActivationID = "30000000-0000-4000-8000-0000000000c1"
 	// MachineID es el identificador de equipo simulado de la computadora original (nunca el real).
 	MachineID = "CCCCCCCC-1111-2222-3333-444444444444"
 	// OtherMachineID es el de otra computadora (una carpeta de datos copiada).
@@ -83,6 +87,7 @@ type Fixture struct {
 	machine  string
 	signing  ed25519.PrivateKey
 	revision int64
+	unlocks  int64
 	// private es la llave de licencias de la instalación de prueba (semilla pública de vectors.json): firma el registro
 	// de la huella y las pruebas de posesión del cliente.
 	private ed25519.PrivateKey
@@ -173,7 +178,7 @@ func New(t *testing.T, clock *Clock) *Fixture {
 		fixture.Installation = licensing.Installation{ServerID: installation.ServerID, PublicKey: installation.PublicKey}
 	}
 	if fixture.signing == nil || fixture.Installation.ServerID == "" ||
-		licensing.EncodeSupportPublicKey(fixture.private.Public().(ed25519.PublicKey)) != fixture.Installation.PublicKey {
+		base64.RawURLEncoding.EncodeToString(fixture.private.Public().(ed25519.PublicKey)) != fixture.Installation.PublicKey {
 		t.Fatal("faltan la llave o la instalación de prueba en vectors.json")
 	}
 	// El registro firmado de la huella de la computadora original, junto a la llave (como lo crea
@@ -240,6 +245,18 @@ type Claims struct {
 	// ExpiresAt es el vencimiento de una suscripción o una prueba.
 	ExpiresAt time.Time
 	Limits    licensing.Limits
+	// SchemaVersion es «1.1» (sin valor) o «1.0» (sin «feature_terms», como las licencias de la L1).
+	SchemaVersion string
+	// Cloud es la función «cloud» (nil: sin ella). En la 1.0 solo se firma «features.cloud».
+	Cloud *Cloud
+}
+
+// Cloud es la condición de la función «cloud» (§4.1): Source es plan, addon u otro texto (vacío es una condición mal
+// formada), Until su fin exclusivo y GraceDays su tolerancia.
+type Cloud struct {
+	Source    string
+	Until     time.Time
+	GraceDays int
 }
 
 // Sign firma una licencia de prueba para la instalación, con una revisión mayor que la anterior.
@@ -253,15 +270,16 @@ func (fixture *Fixture) Sign(claims Claims) string {
 	if issued.IsZero() {
 		issued = fixture.Clock.Now().Add(-time.Hour)
 	}
-	instant := func(value time.Time) string {
-		return value.UTC().Format("2006-01-02T15:04:05.000000Z")
+	schemaVersion := claims.SchemaVersion
+	if schemaVersion == "" {
+		schemaVersion = "1.1"
 	}
 	content := map[string]any{
-		"schema_version":          "1.0",
+		"schema_version":          schemaVersion,
 		"product_id":              licensing.ProductID,
 		"environment":             "test",
-		"license_id":              licenseID,
-		"activation_id":           activationID,
+		"license_id":              LicenseID,
+		"activation_id":           ActivationID,
 		"server_id":               fixture.Installation.ServerID,
 		"installation_public_key": fixture.Installation.PublicKey,
 		"licensee_name":           "Restaurante de Pruebas",
@@ -295,14 +313,106 @@ func (fixture *Fixture) Sign(claims Claims) string {
 		content["license_status"] = "revoked"
 		content["status_reason"] = claims.Reason
 	}
+	// Desde la 1.1, «feature_terms» va siempre (vacío si no hay funciones).
+	terms := map[string]any{}
+	if schemaVersion != "1.0" {
+		content["feature_terms"] = terms
+	}
+	if claims.Cloud != nil {
+		content["features"] = map[string]any{licensing.FeatureCloud: true}
+		terms[licensing.FeatureCloud] = map[string]any{
+			"source": claims.Cloud.Source, "until": instant(claims.Cloud.Until), "grace_days": claims.Cloud.GraceDays,
+		}
+	}
 	body, err := json.Marshal(content)
 	if err != nil {
 		fixture.t.Fatal(err)
 	}
+	return fixture.signCompact(licenseJWSType, body)
+}
+
+// licenseJWSType es el «typ» de una licencia firmada (§3).
+const licenseJWSType = "adelpos-lic+jws"
+
+// signCompact firma un contenido con la llave de prueba y el encabezado exacto del contrato.
+func (fixture *Fixture) signCompact(typ string, body []byte) string {
 	encode := base64.RawURLEncoding.EncodeToString
-	header := encode([]byte(fmt.Sprintf(`{"alg":"EdDSA","kid":%q,"typ":"adelpos-lic+jws"}`, signingKid)))
+	header := encode([]byte(fmt.Sprintf(`{"alg":"EdDSA","kid":%q,"typ":%q}`, signingKid, typ)))
 	payload := encode(body)
 	return header + "." + payload + "." + encode(ed25519.Sign(fixture.signing, []byte(header+"."+payload)))
+}
+
+// UnlockClaims es el contenido variable de un desbloqueo de hora de prueba (§9.3). Lo que queda en cero toma el valor
+// de la instalación de prueba y de su licencia (la de Sign).
+type UnlockClaims struct {
+	// UnlockID (sin valor, uno nuevo con su número de serie).
+	UnlockID string
+	// IssuedAt (sin valor, la hora del reloj simulado) y ExpiresAt (sin valor, IssuedAt + 24 h).
+	IssuedAt  time.Time
+	ExpiresAt time.Time
+	// LicenseID, ActivationID, ServerID y PublicKey cambian el destinatario (otra licencia, otra computadora).
+	LicenseID    string
+	ActivationID string
+	ServerID     string
+	PublicKey    string
+	// Untrusted firma con una llave que la instalación no conoce.
+	Untrusted bool
+}
+
+// SignUnlock firma un desbloqueo de hora para la instalación de prueba y su licencia, como el que genera el
+// propietario en el panel de licencias. Un archivo alterado se arma cambiando el texto que devuelve.
+func (fixture *Fixture) SignUnlock(claims UnlockClaims) string {
+	fixture.t.Helper()
+	fixture.mutex.Lock()
+	fixture.unlocks++
+	serial := fixture.unlocks
+	fixture.mutex.Unlock()
+	issued := claims.IssuedAt
+	if issued.IsZero() {
+		issued = fixture.Clock.Now()
+	}
+	expires := claims.ExpiresAt
+	if expires.IsZero() {
+		expires = issued.Add(24 * time.Hour)
+	}
+	pick := func(value, fallback string) string {
+		if value != "" {
+			return value
+		}
+		return fallback
+	}
+	content := map[string]any{
+		"schema_version":          "1.1",
+		"product_id":              licensing.ProductID,
+		"environment":             "test",
+		"unlock_id":               pick(claims.UnlockID, fmt.Sprintf("77777777-7777-4777-8777-%012d", serial)),
+		"license_id":              pick(claims.LicenseID, LicenseID),
+		"activation_id":           pick(claims.ActivationID, ActivationID),
+		"server_id":               pick(claims.ServerID, fixture.Installation.ServerID),
+		"installation_public_key": pick(claims.PublicKey, fixture.Installation.PublicKey),
+		"issued_at":               instant(issued),
+		"expires_at":              instant(expires),
+	}
+	body, err := json.Marshal(content)
+	if err != nil {
+		fixture.t.Fatal(err)
+	}
+	if !claims.Untrusted {
+		return fixture.signCompact(licensing.UnlockJWSType, body)
+	}
+	_, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		fixture.t.Fatal(err)
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	header := encode([]byte(fmt.Sprintf(`{"alg":"EdDSA","kid":%q,"typ":%q}`, "adelpos-test-no-confiable", licensing.UnlockJWSType)))
+	payload := encode(body)
+	return header + "." + payload + "." + encode(ed25519.Sign(private, []byte(header+"."+payload)))
+}
+
+// instant es el formato que firma el servidor de licencias: seis decimales (§3).
+func instant(value time.Time) string {
+	return value.UTC().Format("2006-01-02T15:04:05.000000Z")
 }
 
 // Accept firma y acepta una licencia en el gestor; la prueba falla si no se acepta.
@@ -335,38 +445,4 @@ func Revoked(reason string) Claims {
 	claims.Revoked = true
 	claims.Reason = reason
 	return claims
-}
-
-// SupportKey es una llave de soporte de prueba (nunca la de ~/.adel-pos-dev/soporte): su privada para firmar
-// respuestas y la confianza que se inyecta en el servidor (administration.Service.SupportTrust).
-type SupportKey struct {
-	Kid     string
-	Private ed25519.PrivateKey
-	Trust   licensing.SupportTrust
-}
-
-// NewSupportKey crea una llave de soporte de prueba del entorno de compilación.
-func NewSupportKey(t *testing.T) SupportKey {
-	t.Helper()
-	public, private, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kid := "soporte-de-prueba"
-	return SupportKey{Kid: kid, Private: private, Trust: licensing.SupportTrust{
-		Environment: licensing.BuildEnvironment, Keys: map[string]ed25519.PublicKey{kid: public}}}
-}
-
-// Respond firma la respuesta a un código de solicitud, con la nueva última hora confiable.
-func (key SupportKey) Respond(t *testing.T, code string, newTrustedTime, issuedAt time.Time) string {
-	t.Helper()
-	parsed, err := licensing.ParseSupportCode(code)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := licensing.SignSupportResponse(key.Private, key.Kid, licensing.BuildEnvironment, parsed, newTrustedTime, issuedAt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return response
 }

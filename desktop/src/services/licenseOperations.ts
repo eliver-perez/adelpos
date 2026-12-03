@@ -3,8 +3,8 @@ import { api, APIError, rejectionOf } from './api';
 import type { LicenseClock, LicenseStatus, SeatUsage } from './license';
 
 // Operaciones de la licencia del escritorio (etapa L1, Fase E). Las rutas están en la lista cerrada de api.rs; la
-// solicitud sin internet y los archivos (.lic y la respuesta de soporte) los manejan las operaciones propias de Rust de
-// license_files.rs: React nunca recibe una ruta ni el contenido de un archivo. Los textos de cada rechazo los pone
+// solicitud sin internet y los archivos (.lic y, desde la etapa L2, el .unlock) los manejan las operaciones propias de
+// Rust de license_files.rs: React nunca recibe una ruta ni el contenido de un archivo. Los textos de cada rechazo los pone
 // services/api.ts con services/license.ts.
 
 export function readLicenseStatus() {
@@ -47,36 +47,18 @@ export function regenerateIdentity() {
 
 // --- La fecha y hora (Fase C) ----------------------------------------------------------------------------------------
 
+// «Comprobar la hora con internet» (etapa L2, Fase C: solo compara y avisa). replaced siempre es false desde la L2;
+// unlock_required dice que la hora coincide pero sigue detenido y hace falta un archivo de desbloqueo.
 export interface TimeCheck {
   matches: boolean;
   replaced: boolean;
+  unlock_required?: boolean;
   server_time_text: string;
   clock: LicenseClock;
 }
 
 export function checkTimeWithInternet() {
   return api<TimeCheck>('license_time_check', { body: {} });
-}
-
-export interface SupportRequest {
-  request_code: string;
-  expires_at: string;
-  expires_at_text: string;
-  last_activity_time_text: string;
-  reused: boolean;
-}
-
-export function requestSupportCode(renew = false) {
-  return api<SupportRequest>('license_support_request', { body: renew ? { renew: true } : {} });
-}
-
-export interface SupportUnlock {
-  accepted: boolean;
-  clock: LicenseClock;
-}
-
-export function unlockWithSupportText(response: string) {
-  return api<SupportUnlock>('license_support_unlock', { body: { response, source: 'text' } });
 }
 
 // --- Cupos (Fase D) --------------------------------------------------------------------------------------------------
@@ -148,9 +130,19 @@ export async function importLicenseFile() {
   return (await bridge('license_import_file')) as LicenseImport;
 }
 
-export type UnlockImport = { result: 'cancelled' } | { result: 'unlocked'; unlock: SupportUnlock };
+// Etapa L2, Fase B: «Importar archivo de desbloqueo» (POST license/time-unlock, capacidad license-unlock-v1). Rust abre el
+// diálogo, lee el .unlock y lo envía a Go, que lo verifica y lo aplica (contrato de licencias §9.3).
+export interface TimeUnlock {
+  accepted: boolean;
+  unlock_id: string;
+  issued_at: string;
+  previous_last_activity_time: string | null;
+  last_activity_time: string;
+  clock: LicenseClock;
+}
 
-// importSupportResponse es «Importar la respuesta» del desbloqueo de soporte (archivo .desbloqueo).
-export async function importSupportResponse() {
-  return (await bridge('license_import_unlock_file')) as UnlockImport;
+export type TimeUnlockImport = { result: 'cancelled' } | { result: 'unlocked'; unlock: TimeUnlock };
+
+export async function importUnlockFile() {
+  return (await bridge('license_import_unlock_file')) as TimeUnlockImport;
 }

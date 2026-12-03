@@ -300,8 +300,8 @@ export const sections: SectionEntry[] = [
   },
   {
     // Etapa L1 (Fase E, §6.2): «Sistema detenido por la fecha y hora de la computadora», en la computadora principal.
-    // Se abre sola al detectar el bloqueo y desde su aviso fijo; no pide permiso, como «Comprobar la hora con internet»
-    // y el desbloqueo de soporte en Go (quien esté en la caja debe poder resolverlo).
+    // Se abre sola al detectar el bloqueo y desde su aviso fijo; no pide permiso, como las rutas de la hora en Go
+    // (quien esté en la caja debe poder resolverlo).
     id: 'clock',
     label: 'Fecha y hora de la computadora',
     icon: 'clock',

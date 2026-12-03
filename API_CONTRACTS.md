@@ -4184,7 +4184,8 @@ operación lo dice una sola función, `licenseseats.ForOperation(método, ruta)`
 - **Sin cupo** (`openAccount`, `saveDraft`, `confirmDraft`, `editUnits`, `submitOfflineOrder`, `POST payments/shifts` y
   `POST kitchen/display-mode`): `409 LICENSE_SEAT_UNAVAILABLE` con `details: {seat, in_use, limit}`; la operación se
   revierte entera (ni el pedido, ni el turno, ni su `operation_id`). Sin licencia válida, `409 LICENSE_NOT_ACTIVATED`.
-  Cobrar y las operaciones de efectivo nunca piden cupo.
+  Hasta la 0.18.0, cobrar y las operaciones de efectivo nunca pedían cupo; desde la etapa L2 (0.19.0) piden el cupo de
+  caja de la terminal (ver «Etapa L2 · contrato de licencias v1.1.1»).
 - **`GET devices`** (`devices.read`, sin cambio): cada terminal agrega `seats`, los cupos que ocupa en este momento
   (`["cash_registers"]`, `["order_takers", "kitchen_displays"]`…; vacío si ninguno). También el `device` de `GET
 devices/{id}/configuration`.
@@ -4201,7 +4202,8 @@ sessions_closed}`: Terminales › «Liberar cupo». Libera el cupo de comandero 
 - **Revisión R3 (L1-D36 a L1-D39)**: el comandero cuenta por actividad (15 minutos), también el del pedido de la cola
   de una tableta sin sesión, y se borra al cerrarse la última sesión de esa terminal (cerrar sesión, revocar la sesión o
   la terminal, cambiar la contraseña o el PIN, desactivar al usuario, la sesión vencida), con «Liberar cupo» y al abrir
-  turno. `POST devices/{id}/revoke` libera además su comandero y su cocina (la caja sigue hasta cerrar el turno).
+  turno. `POST devices/{id}/revoke` libera además su comandero y su cocina (hasta la 0.18.0 la caja seguía hasta cerrar
+  el turno; desde la etapa L2, la caja de una terminal revocada deja de contar, D-8).
 - **Escritorio**: el puente nativo y las pantallas (Terminales, Preparación, Configuración › Licencia) son de la Fase E,
   escondidos por la capacidad `license-v1`.
 
@@ -4220,7 +4222,8 @@ comercial.
   «Fase B»). Las operaciones en línea corren después de confirmar la autenticación (`completeDeferred`), con su
   auditoría en una transacción corta aparte; el plazo de las rutas de la licencia es de 75 s.
   - `POST license/activate {license_key}`: activar (§8.3). El código se valida y se normaliza (L1-D4: 15 símbolos de
-    `23456789ABCDEFGHJKMNPQRSTUVWXYZ` en grupos 3-4-4-4, guiones opcionales, sin distinguir mayúsculas). Responde el
+    `23456789ABCDEFGHJKMNPQRSTUVWXYZ` en grupos 3-4-4-4, guiones opcionales, sin distinguir mayúsculas; desde la etapa
+    L2, exactamente el `pattern` y el `maxLength` de `license_key` del contrato v1.1.1, D-13). Responde el
     estado. Auditoría `license.activated` o `license.activation_failed` (con el código de error, nunca el comercial).
   - `POST license/transfer {license_key, confirmed: true}`: transferir a esta computadora (§8.4), después de
     `LICENSE_ACTIVATION_LIMIT` con `details.transfer_available: true` y la confirmación del usuario. Auditoría
@@ -4352,3 +4355,41 @@ compartido) y el índice único parcial de `app.table_union_members`.
   `openAccount` con `seen_union_id` de una unión abierta que ya no tiene la mesa responde `TABLE_UNION_CONFLICT`; y una
   mesa que toma el nombre de un grupo activo de su área (crear, renombrar, cambiar de área) responde
   `TABLE_GROUP_NAME_TAKEN`.
+
+## Etapa L2 · contrato de licencias v1.1.1 (esquema 32; servidor 0.19.0)
+
+AD-EL POS adopta el contrato de licencias v1.1.1 (especificación `docs/etapas/ETAPA_L2_LICENCIAS_V1_1.md`; decisiones
+L2-D1 a L2-D14 en `docs/ETAPA_L2_AVANCE.md`; cómo está hecho en `docs/licencias/INTEGRACION.md`). Migración
+`0032_licencias_v1_1.sql`, sección «Fase B» (solo agrega `app.license_used_unlocks`). Capacidades `license-unlock-v1` y
+`license-cloud-v1`. **Sin locks nuevos**: el cupo de caja al cobrar usa el mismo `claim` con 7820148311, como último
+lock y sin publicar nada con él tomado; el desbloqueo de la hora se serializa con un candado en memoria del gestor y de
+la ruta (`timeMutex` y `timeUnlockMutex`), no con uno consultivo.
+
+- **Cupo de caja al operar como caja** (L2-D2 y L2-D11; efecto `licenseseats.CashOperation`): `POST
+payments/accounts/{id}/payments` y `…/refunds`, `POST payments/shifts/{id}/income`, `withdrawals`, `expenses`,
+  `corrections` y `partial-cuts`, y `POST payments/cash/open-drawer` ocupan (o conservan) el cupo de caja **de la
+  terminal** sobre el turno activo de su caja física, aunque el turno o el cajón sean compartidos. Sin cupo, `409
+LICENSE_SEAT_UNAVAILABLE` con `seat: cash_registers` y la transacción se revierte entera (ni el cobro, ni el
+  movimiento, ni la clave de operación); los errores propios de la operación van antes. No piden cupo entregar, la
+  precuenta y los documentos, cancelar, descontar, los cargos, anular ajustes, corregir un pago, el tipo de cambio, el
+  arqueo ni el cierre del turno. La caja deja de contar al revocar la terminal o si ya no está en la caja del turno
+  (D-8, calculado, sin escribir). El `message` de Go no cambia; el escritorio arma «No hay cupo de caja libre (N de N en
+  uso): cada terminal que trabaja como caja ocupa uno. Usa una terminal que ya sea caja o cierra un turno de caja.».
+- **`POST license/time-unlock`** (`{"unlock": "<texto>"}`): «Importar archivo de desbloqueo», solo por la escucha
+  local, con cualquier sesión y en todos los estados; `400 LICENSE_UNLOCK_INVALID` con `details.reason`. Auditoría
+  `license.time_unlocked` (antes de aplicar) y `license.time_unlock_rejected`. Detalle en `docs/API_V1.md`, «Importar el
+  archivo de desbloqueo (`.unlock`) desde la etapa L2». El puente nativo es `license_import_unlock_file` (Rust lee el
+  archivo con el diálogo nativo, `.unlock`, hasta 16 KiB).
+- **`POST license/time-check`** solo compara y avisa: `200` con `matches`, `replaced: false` y `unlock_required` (nuevo),
+  o `409 LICENSE_TIME_MISMATCH`; nunca cambia la última hora confiable. Auditoría `license.clock_internet_check` con
+  `success` igual a `matches`; `license.clock_corrected` ya no se escribe. Detalle en `docs/API_V1.md`,
+  «"Comprobar la hora con internet" desde la etapa L2».
+- **Retiradas**: `POST license/support-request` y `POST license/support-unlock` (el desbloqueo de soporte de la L1) y sus
+  operaciones del puente (`license_support_request`, `license_support_unlock`). Responden `404 NOT_FOUND`, como
+  cualquier ruta `license/*` desconocida (antes de la comprobación genérica del identificador). Las acciones
+  `license.support_*` ya no se escriben y conservan su nombre en el Registro de movimientos.
+- **`GET license/status`**: `license.cloud` («Reportes en línea», contrato §4.1), solo en el estado completo con sesión
+  y en las respuestas de las rutas de la licencia que lo devuelven. Detalle en `docs/API_V1.md`, «"Reportes en línea":
+  la función `cloud` de la licencia».
+- **`license/activate` y `license/transfer`**: el código comercial se valida con el `pattern` y el `maxLength` del
+  contrato (D-13); los reintentos y el `request_id` no cambian (§8.7: ya se cumplía).

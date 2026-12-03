@@ -4,6 +4,7 @@ package apicontract_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -125,6 +126,44 @@ func TestContractV1License(t *testing.T) {
 	exact("LicenseRejection", expired)
 	if !strings.Contains(string(expired), `"LICENSE_EXPIRED"`) {
 		t.Fatalf("vencida: %s", expired)
+	}
+
+	// Etapa L2, Fase E: «Reportes en línea» (license.cloud de license/status, LicenseCloud) con la licencia vencida, por
+	// plan, como agregado en su tolerancia y con una condición mal formada. Cada respuesta cumple la operación y el esquema
+	// exacto.
+	cloudOf := func(what string) map[string]any {
+		t.Helper()
+		body := client.call("GET", "/license/status", nil, nil, 200).Body.Bytes()
+		exact("LicenseStatus", body)
+		status := decodeContract[map[string]any](t, body)
+		license, _ := status["license"].(map[string]any)
+		cloud, _ := license["cloud"].(map[string]any)
+		if cloud == nil {
+			t.Fatalf("%s: license/status sin license.cloud: %s", what, body)
+		}
+		encoded, _ := json.Marshal(cloud)
+		exact("LicenseCloud", encoded)
+		return cloud
+	}
+	if cloud := cloudOf("licencia vencida"); cloud["active"] != false || cloud["reason"] != "license_expired" || cloud["until"] != nil {
+		t.Fatalf("licencia vencida: %v", cloud)
+	}
+	cloudClaims := licensingtest.Subscription(clock.Now().Add(30*24*time.Hour), 2, 2, 1)
+	cloudClaims.Cloud = &licensingtest.Cloud{Source: licensing.FeatureSourcePlan, Until: clock.Now().Add(30 * 24 * time.Hour), GraceDays: 5}
+	licenses.Accept(manager, cloudClaims)
+	if cloud := cloudOf("por plan"); cloud["active"] != true || cloud["source"] != "plan" || cloud["grace_days"] != float64(5) {
+		t.Fatalf("por plan: %v", cloud)
+	}
+	cloudClaims = licensingtest.Perpetual(2, 2, 1)
+	cloudClaims.Cloud = &licensingtest.Cloud{Source: licensing.FeatureSourceAddon, Until: clock.Now().Add(-24 * time.Hour), GraceDays: 5}
+	licenses.Accept(manager, cloudClaims)
+	if cloud := cloudOf("agregado en su tolerancia"); cloud["active"] != true || cloud["reason"] != "grace" || cloud["grace_ends_at"] == nil {
+		t.Fatalf("agregado en su tolerancia: %v", cloud)
+	}
+	cloudClaims.Cloud = &licensingtest.Cloud{Source: "", Until: clock.Now().Add(24 * time.Hour), GraceDays: 5}
+	licenses.Accept(manager, cloudClaims)
+	if cloud := cloudOf("mal formada"); cloud["active"] != false || cloud["reason"] != "malformed_terms" || cloud["source"] != nil {
+		t.Fatalf("mal formada: %v", cloud)
 	}
 
 	// Hora incorrecta con una licencia vigente.
