@@ -89,6 +89,11 @@ type Status struct {
 	// Features son los módulos habilitados (`features`, clave → true). Es una copia: quien la recibe puede
 	// guardarla sin afectar al gestor. Las claves desconocidas no habilitan nada.
 	Features map[string]bool
+	// Cloud es la función «cloud» (ADEL POS Cloud; en AD-EL POS, «Reportes en línea»), evaluada con el ahora efectivo
+	// de la §5.6 (contrato §4.1; etapa L2, Fase E). Es la única que decide si la función está activa: Features es solo
+	// lo que se firmó (D-10 de la Fase 0). Sin licencia válida queda en cero (inactiva). Todavía no se usa para nada más
+	// que mostrarla: el envío a la nube es una etapa futura.
+	Cloud FeatureStatus
 
 	// Perpetual indica una licencia perpetua: no vence y ExpiresAt y GraceEndsAt quedan en nil.
 	Perpetual bool
