@@ -115,7 +115,8 @@ var localRoutes = []gateRoute{
 
 // Prueba de completitud de la puerta (L1-D12): toda operación del puente del escritorio, del contrato y de las rutas
 // locales está en la tabla de la §6, y la clasificación de los cupos de la Fase D es coherente con ella: solo ocupan cupo
-// la captura, abrir turno y el modo Cocina.
+// la captura, abrir turno, el modo Cocina y, desde la etapa L2 (L2-D2), operar como caja (cobrar o devolver, filas de lo
+// ya capturado, y el efectivo del turno, fila de cerrar el turno).
 func TestEveryOperationHasItsLicenseClass(t *testing.T) {
 	bridge, contract := bridgeRoutes(t), contractRoutes(t)
 	if len(bridge) < 300 || len(contract) < 35 {
@@ -130,7 +131,11 @@ func TestEveryOperationHasItsLicenseClass(t *testing.T) {
 		if !operation.Known {
 			t.Errorf("%s (%s) no está en la tabla de la §6", key, item.source)
 		}
-		if len(operation.SeatEffect.Occupies()) > 0 && !occupying[operation.Row] {
+		if operation.SeatEffect == licenseseats.CashOperation {
+			if operation.Row != licensing.RowCaptured && operation.Row != licensing.RowCloseShift {
+				t.Errorf("%s opera como caja para los cupos y es %s para la tabla", key, operation.Row)
+			}
+		} else if len(operation.SeatEffect.Occupies()) > 0 && !occupying[operation.Row] {
 			t.Errorf("%s ocupa cupo (%s) pero su fila es %s", key, operation.SeatEffect, operation.Row)
 		}
 		if operation.SeatEffect == licenseseats.Capture && operation.Row != licensing.RowCapture {

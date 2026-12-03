@@ -398,7 +398,9 @@ export function seatUnavailableText(details: {
   const count = `(${inUse} de ${limit} en uso)`;
   switch (seat) {
     case 'cash_registers':
-      return `No hay cupo de caja libre ${count}. Se libera al cerrar un turno de caja.`;
+      // Etapa L2 (L2-D2): cada terminal que trabaja como caja (abre el turno, cobra, registra efectivo o captura con el
+      // turno abierto) ocupa su propio cupo, aunque comparta el turno o el cajón con otra. El texto lo explica al cobrar.
+      return `No hay cupo de caja libre ${count}: cada terminal que trabaja como caja ocupa uno. Usa una terminal que ya sea caja o cierra un turno de caja.`;
     case 'kitchen_displays':
       // Etapa K1: las tabletas de cocina ocupan el cupo mientras están emparejadas (no solo Preparación).
       return serverHas(kitchenDisplayCapability)

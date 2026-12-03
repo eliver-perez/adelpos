@@ -7,9 +7,9 @@ import "strings"
 type Effect string
 
 const (
-	// None: la operación no ocupa, no renueva ni libera ningún cupo. Es la de casi todas las rutas: lecturas, cobros,
-	// operaciones de efectivo, cancelaciones, reorganizar cuentas, cocina (salvo el modo Cocina), catálogo,
-	// inventario, reportes y administración.
+	// None: la operación no ocupa, no renueva ni libera ningún cupo. Es la de casi todas las rutas: lecturas,
+	// cancelaciones, descuentos y cargos, entregar, precuentas y documentos, cerrar el turno y su arqueo, reorganizar
+	// cuentas, cocina (salvo el modo Cocina), catálogo, inventario, reportes y administración.
 	None Effect = "none"
 	// Capture: crear o modificar un pedido (abrir una cuenta, guardar el borrador, enviar a cocina, modificar lo
 	// enviado y el pedido capturado sin conexión). Si la caja de la terminal tiene un turno activo, ocupa el cupo de
@@ -22,6 +22,15 @@ const (
 	// OpenShift: abrir turno. La terminal ocupa el cupo de caja del turno nuevo (sin cupo no se abre) y se liberan los
 	// comanderos de las terminales de esa caja, que desde ahí capturan como caja.
 	OpenShift Effect = "open_shift"
+	// CashOperation (etapa L2, L2-D2): la terminal opera como caja sobre el turno activo de su caja física: registrar un
+	// cobro o una devolución y las operaciones de efectivo del turno (ingresos, retiros, gastos, sus correcciones, cortes
+	// parciales y abrir el cajón a mano). Ocupa el cupo de caja de esa terminal, o lo conserva si ya lo tiene, aunque el
+	// turno o el cajón sean compartidos (§7 del contrato v1.1.1, B6: «si varias terminales cobran sobre el mismo turno
+	// o el mismo cajón, cada una ocupa su propio cupo»), y deja de ser comandero. Sin turno activo en su caja no pide
+	// nada. Sin cupo, la operación se rechaza y no se guarda nada. Entregar, imprimir la precuenta o un documento,
+	// cancelar, descontar, cerrar el turno y corregir un pago (que actúa sobre el turno del pago, desde cualquier
+	// terminal) no piden cupo de caja.
+	CashOperation Effect = "cash_operation"
 	// CloseShift: confirmar el arqueo de cierre. Libera los cupos de caja de todas las terminales que usaban ese turno,
 	// también desde otra computadora. No escribe: el cupo cuenta solo mientras su turno está activo.
 	CloseShift Effect = "close_shift"
@@ -37,19 +46,20 @@ const (
 	// (authenticateSession, al encontrarla vencida).
 	SessionEnd Effect = "session_end"
 	// DeviceRelease: POST devices/{id}/seat/release. Libera el comandero y la cocina de esa terminal y cierra sus
-	// sesiones. Lo hace la propia ruta. Las cajas se liberan cerrando el turno.
+	// sesiones. Lo hace la propia ruta. La caja no: se libera al cerrar el turno o al revocar la terminal (etapa L2,
+	// D-8; ver inUseCondition).
 	DeviceRelease Effect = "device_release"
 )
 
 // Effects son todos los efectos, para las pruebas y la documentación.
-var Effects = []Effect{None, Capture, Preview, OpenShift, CloseShift, KitchenDisplay, SessionEnd, DeviceRelease}
+var Effects = []Effect{None, Capture, Preview, OpenShift, CashOperation, CloseShift, KitchenDisplay, SessionEnd, DeviceRelease}
 
 // Occupies son los cupos que la operación puede ocupar (y por los que puede rechazarse).
 func (effect Effect) Occupies() []Seat {
 	switch effect {
 	case Capture:
 		return []Seat{CashRegisters, OrderTakers}
-	case OpenShift:
+	case OpenShift, CashOperation:
 		return []Seat{CashRegisters}
 	case KitchenDisplay:
 		return []Seat{KitchenDisplays}
@@ -60,7 +70,7 @@ func (effect Effect) Occupies() []Seat {
 // Releases son los cupos que la operación puede liberar.
 func (effect Effect) Releases() []Seat {
 	switch effect {
-	case Capture, OpenShift:
+	case Capture, OpenShift, CashOperation:
 		return []Seat{OrderTakers}
 	case CloseShift:
 		return []Seat{CashRegisters}
@@ -91,6 +101,13 @@ func ForOperation(method, route string) Effect {
 		return accountEffect(method, parts[3])
 	case method == "POST" && route == "payments/shifts":
 		return OpenShift
+	case method == "POST" && len(parts) == 4 && parts[0] == "payments" && parts[1] == "accounts" &&
+		(parts[3] == "payments" || parts[3] == "refunds"):
+		return CashOperation
+	case method == "POST" && len(parts) == 4 && parts[0] == "payments" && parts[1] == "shifts" && cashMovement(parts[3]):
+		return CashOperation
+	case method == "POST" && route == "payments/cash/open-drawer":
+		return CashOperation
 	case method == "POST" && len(parts) == 5 && parts[0] == "payments" && parts[1] == "shifts" &&
 		parts[3] == "closing" && parts[4] == "confirm":
 		return CloseShift
@@ -108,6 +125,17 @@ func ForOperation(method, route string) Effect {
 		return DeviceRelease
 	}
 	return None
+}
+
+// cashMovement dice si la acción sobre un turno (payments/shifts/{id}/<acción>) es una operación de efectivo de la caja
+// que lo registra: ingresos, retiros, gastos, sus correcciones y cortes parciales. El arqueo y el cierre no lo son: un
+// administrador puede cerrar el turno desde otra computadora (§7), y cerrarlo libera las cajas.
+func cashMovement(action string) bool {
+	switch action {
+	case "income", "withdrawals", "expenses", "corrections", "partial-cuts":
+		return true
+	}
+	return false
 }
 
 // userSessionEnd dice si la acción sobre un usuario puede cerrar sus sesiones: editarlo (al desactivarlo), cambiar su
