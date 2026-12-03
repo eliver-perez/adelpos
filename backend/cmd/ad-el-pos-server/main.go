@@ -264,11 +264,19 @@ func serveHTTP(ctx context.Context, logger *slog.Logger, cfg config.Config, pool
 	if identityErr != nil {
 		licenseIdentity = nil
 	}
+	// Etapa L2, Fase X: el gestor habla con la base por su propio pool pequeño, nunca por el de las peticiones (que
+	// esperan su mutex con una conexión tomada; licensing.OpenPoolProbe). Se cierra al final, después de esperar a su
+	// trabajador (los defer van en orden inverso).
+	licenseDatabase, err := licensing.OpenPoolProbe(pool)
+	if err != nil {
+		return errors.New("no se pudo crear el pool PostgreSQL de la licencia")
+	}
+	defer licenseDatabase.Close()
 	// Etapa L1, fase C: con los cupos de la licencia (useLicense, license.go).
 	useLicense(application, loadLicense(ctx, logger, licenseOptions{
 		identityDir: network.IdentityDir,
 		identity:    licenseIdentity,
-		database:    licensing.PoolProbe{Pool: pool},
+		database:    licenseDatabase,
 		testMode:    testMode,
 	}))
 	// Etapa L1, fase B: el cliente del servidor de licencias (rutas license/* y consulta en segundo plano).
