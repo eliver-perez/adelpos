@@ -23,7 +23,6 @@ import {
   simpleProduct,
   terminalPage,
 } from './license-flow';
-import { notice } from './notices';
 import { openSection, topBar } from './navigation';
 
 // Etapa L1, Fase E (§6.2 y §7 de la especificación), con Go y PostgreSQL reales: el bloqueo por la fecha y hora de la
