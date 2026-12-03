@@ -1286,7 +1286,7 @@ en el servidor, en cada operación, antes que los cupos.
     responde **503** `LICENSE_STATE_NOT_SAVED`, la hora no cambia y la auditoría registra la misma acción con
     `success: false` y `applied: false`.
   - **Etapa L2 (0.19.0)**: el desbloqueo de soporte de la L1 se retiró. `POST license/support-request` y
-    `POST license/support-unlock` ya no existen y responden **404** `NOT_FOUND`, como cualquier ruta desconocida (antes:
+    `POST license/support-unlock` ya no existen y responden **404** `NOT_FOUND`, como cualquier ruta `license/*` desconocida (antes:
     el código de solicitud y la respuesta firmada con la llave de soporte, con `400 SUPPORT_UNLOCK_INVALID`). El
     desbloqueo de la hora es el archivo `.unlock` del panel de licencias: ver
     [licencias/DESBLOQUEO_SOPORTE.md](licencias/DESBLOQUEO_SOPORTE.md).

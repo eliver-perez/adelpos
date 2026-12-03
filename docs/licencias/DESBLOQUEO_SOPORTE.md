@@ -112,7 +112,7 @@ como archivo `.desbloqueo`. **El propietario decidió retirarlo** (especificaci�
 herramienta fuera del panel son una puerta más para un ataque. Desde la 0.19.0:
 
 - ya no existen la herramienta, la llave pública de soporte que llevaba el servidor, las rutas
-  `license/support-request` y `license/support-unlock` (responden 404 como cualquier ruta desconocida) ni las pantallas
+  `license/support-request` y `license/support-unlock` (responden 404) ni las pantallas
   del código y de la respuesta;
 - **un código o una respuesta de la herramienta vieja ya no se acepta** por ningún camino: ni con esas rutas, ni como
   archivo de licencia, ni como archivo de desbloqueo (su llave no es de confianza);

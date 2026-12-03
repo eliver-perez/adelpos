@@ -16,7 +16,7 @@ import (
 //
 // Etapa L2, Fase R (especificación §2.2): el desbloqueo de soporte de la L1 (POST license/support-request y POST
 // license/support-unlock, con su código de solicitud y la respuesta firmada con la llave de soporte) se retiró. Esas
-// rutas ya no existen y responden 404 como cualquier ruta desconocida.
+// rutas ya no existen y responden 404, como cualquier ruta license/* desconocida (routes.go).
 //
 // Son de la pantalla «Sistema detenido por la fecha y hora de la computadora», que se muestra en la computadora
 // principal: solo se aceptan por la escucha local (request.Local) y con una sesión de cualquier usuario, sin permiso

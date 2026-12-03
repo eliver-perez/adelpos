@@ -168,6 +168,12 @@ func (service *Service) protected(ctx context.Context, tx pgx.Tx, request Reques
 	if isLicenseCoreRoute(route) {
 		return service.licenseRoutes(ctx, tx, request, principal, route)
 	}
+	// Etapa L2, Fase R: las rutas license/* se atienden arriba y ninguna lleva identificador. Una desconocida, como las del
+	// desbloqueo de soporte retirado (el código de solicitud y la respuesta), responde 404 y no el 400 de la comprobación
+	// del identificador de más abajo.
+	if strings.HasPrefix(route, "license/") {
+		return nil, &Fault{Status: 404, Code: "NOT_FOUND", Message: "Ruta no disponible."}
+	}
 	// Estado y reinicio del servicio del servidor (etapa 9G, fase A; service_host.go).
 	if route == "maintenance/service" || strings.HasPrefix(route, "maintenance/service/") {
 		return service.serviceRoutes(ctx, tx, request, principal, route)
