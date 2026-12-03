@@ -17,7 +17,7 @@ import (
 // junto con SupportKey/NewSupportKey/Respond de licensingtest (ver el resumen de la Fase R).
 
 // errSupportRetired es la respuesta de todo lo que queda del desbloqueo de soporte retirado.
-var errSupportRetired = errors.New("el desbloqueo de soporte de la etapa L1 se retiró")
+var errSupportRetired = errors.New("el desbloqueo de soporte anterior ya no existe")
 
 // SupportTrust queda solo como tipo para licensingtest: nada lo consulta.
 type SupportTrust struct {
