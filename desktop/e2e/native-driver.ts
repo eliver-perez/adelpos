@@ -241,6 +241,30 @@ export function issueTestLicense(identityDirectory: string, args: string[] = def
   return event.output;
 }
 
+// Etapa L2 (Fase B): issueTestUnlock firma un desbloqueo de hora (.unlock, contrato de licencias §9.3) con
+// `license-test unlock` para la instalación de esa carpeta identity y su licencia vigente (la de licencia/estado.json),
+// con las llaves de prueba de vectors.json. args son las opciones de la orden: --issued-at (RFC 3339 o un desfase desde
+// la hora real, por ejemplo «-3h»), --unlock-id o --case (valid, other-installation, other-activation, expired,
+// untrusted-key, altered o invalid-content). Devuelve el texto del archivo y su unlock_id.
+export function issueTestUnlock(identityDirectory: string, args: string[] = []) {
+  const output = execFileSync(
+    licenseTool(),
+    ['unlock', '--identity', identityDirectory, '--fixtures', licenseVectors, ...args],
+    { env: { ...process.env, ADEL_TEST_MODE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] },
+  ).toString();
+  const line = output.trim().split('\n').pop() ?? '';
+  const event = JSON.parse(line) as {
+    event?: string;
+    output?: string;
+    unlock_id?: string;
+    message?: string;
+  };
+  if (event.event !== 'unlock' || !event.output || !event.unlock_id) {
+    throw new Error(`license-test unlock no firmó el desbloqueo: ${event.message ?? line}`);
+  }
+  return { text: event.output, unlockID: event.unlock_id };
+}
+
 // Reloj simulado del Go temporal (ADEL_TEST_CLOCK_FILE, Fase A): un desfase con formato de duración de Go («-2h»). Nunca
 // se cambia la hora de la Mac. Vacío: sin desfase.
 export function setServerClockOffset(offset: string) {
@@ -1356,13 +1380,15 @@ export async function installDriver(page: Page, options: DriverOptions = {}) {
   // api.rs) y la «guarda» según la cola nextLicenseSave ('save' | 'cancel'; sin respuesta, guarda); license_import_file
   // «elige» el archivo de la cola nextLicenseFile (una ruta o 'cancel'; sin respuesta, se cancela), lo lee con las mismas
   // comprobaciones que Rust y lo envía a Go. El navegador nunca recibe una ruta ni el contenido, como con Rust. (Etapa
-  // L2, Fase R: la respuesta del desbloqueo de soporte de la L1 se retiró.)
+  // L2, Fase R: la respuesta del desbloqueo de soporte de la L1 se retiró.) Etapa L2, Fase B: license_import_unlock_file
+  // hace lo mismo con el archivo de desbloqueo .unlock de la cola nextUnlockFile (POST license/time-unlock).
   const licenseFolder = mkdtempSync(join(tmpdir(), 'adel-license-e2e-'));
   page.on('close', () => {
     rmSync(licenseFolder, { recursive: true, force: true });
   });
   const licenseChoices = { save: [] as string[], license: [] as string[] };
   const savedLicenseRequests: SavedLicenseRequest[] = [];
+  const unlockChoices: string[] = [];
   function readChosenFile(path: string, extension: string, limit: number, wrongFile: string) {
     if (!isAbsolute(path) || extname(path).toLowerCase() !== extension || !existsSync(path)) {
       return { problem: wrongFile };
@@ -1411,6 +1437,20 @@ export async function installDriver(page: Page, options: DriverOptions = {}) {
       const response = await request('POST', 'license/import', { license: chosen.text });
       if (response.status !== 200) return response;
       return { status: 200, body: { result: 'imported', license: response.body } };
+    }
+    if (command === 'license_import_unlock_file') {
+      const path = unlockChoices.shift() ?? 'cancel';
+      if (path === 'cancel') return { status: 200, body: { result: 'cancelled' } };
+      const chosen = readChosenFile(
+        path,
+        '.unlock',
+        16 * 1024,
+        'Elige el archivo de desbloqueo (un archivo terminado en .unlock) que te envió soporte.',
+      );
+      if ('problem' in chosen) return reject(chosen.problem!);
+      const response = await request('POST', 'license/time-unlock', { unlock: chosen.text });
+      if (response.status !== 200) return response;
+      return { status: 200, body: { result: 'unlocked', unlock: response.body } };
     }
     throw new Error('Comando de prueba no autorizado');
   }
@@ -1739,6 +1779,9 @@ export async function installDriver(page: Page, options: DriverOptions = {}) {
       nextSave: (choice: 'save' | 'cancel') => licenseChoices.save.push(choice),
       nextLicenseFile: (path: string) => licenseChoices.license.push(path),
       requests: savedLicenseRequests,
+      // Etapa L2 (Fase B): firmar un .unlock para este Go temporal y «elegirlo» en el diálogo de desbloqueo.
+      issueUnlock: (args: string[] = []) => issueTestUnlock(identityDirectory, args),
+      nextUnlockFile: (path: string) => unlockChoices.push(path),
     },
     // Etapa 9H (fase D): diálogos, preparación simulada, paquetes sintéticos y lo anotado en Go.
     legacy: {
