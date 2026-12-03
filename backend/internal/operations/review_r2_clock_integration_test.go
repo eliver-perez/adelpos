@@ -13,25 +13,20 @@ import (
 	"local/ad-el-pos/server/internal/payments"
 )
 
-// Revisión independiente R2 de la etapa L1 (la protección de la hora). Las pruebas «…Defect…» fallan hasta que se
-// corrija su hallazgo (ver $SP/l1/doc-R2.md).
+// Revisión independiente R2 de la etapa L1 (la protección de la hora; ver docs/ETAPA_L1_AVANCE.md). El nombre
+// «…Defect…» es el de la prueba que reprodujo el hallazgo; desde su corrección comprueba lo correcto.
 //
-// Hallazgo R2-1: «Comprobar la hora con internet» (§6.3) y el desbloqueo de soporte (§6.4) bajan la última hora
-// confiable en identity/licencia/estado.json (ReplaceTrustedTime y AcceptSupportUnlock escriben el archivo de inmediato)
-// y solo después escriben su auditoría dentro de la transacción de la petición. Si la petición falla después de la
-// escritura del archivo (aquí: la inserción en audit_events espera un lock y se agota el plazo; en producción, un
-// servidor de licencias lento que consume casi todo el plazo de 10 s, una desconexión de la base o un fallo al
-// confirmar), la transacción se revierte. Pasa igual en etapa-l1 (91f17ba), donde la comprobación con internet ya corre
-// fuera de la petición pero ReplaceTrustedTime sigue antes de futureOperations, la auditoría y el commit de su
-// transacción corta:
+// Hallazgo R2-1 (corregido en la L1): «Comprobar la hora con internet» (§6.3 de la L1) y el desbloqueo de soporte
+// (§6.4) bajaban la última hora confiable en identity/licencia/estado.json antes de confirmar su auditoría; si la
+// petición fallaba después (aquí: la inserción en audit_events espera un lock y se agota el plazo), la hora quedaba baja
+// sin auditoría, la persona veía un error y la respuesta de soporte quedaba gastada. La corrección: la baja y su auditoría
+// son una sola cosa (primero la auditoría en su transacción corta, después la baja; ver license_clock.go).
 //
-//   - la hora confiable ya bajó y no queda license.clock_corrected ni license.support_unlocked con los dos valores ni la
-//     lista de operaciones con fecha futura (§6.3: «se registra en la auditoría con los dos valores»);
-//   - la persona ve un error aunque el cambio sí se aplicó;
-//   - en la §6.4, además, la respuesta de un solo uso ya quedó gastada: al reintentar, «Esta respuesta de soporte ya se
-//     usó».
-//
-// Lo correcto es que la baja y su auditoría sean una sola cosa: o las dos o ninguna.
+// Etapa L2: ya no queda ninguna de esas dos bajas. «Comprobar la hora con internet» solo compara y avisa (Fase C, D-9),
+// así que la subprueba de abajo comprueba que, con la auditoría bloqueada, la hora no cambia ni al fallar ni al
+// reintentar. El desbloqueo de soporte se retiró (Fase R) y su subprueba se fue con él; lo equivalente para el archivo
+// .unlock (auditoría antes de aplicar, una falla al guardar que no gasta el archivo) está en las pruebas de la Fase B:
+// administration/license_unlock_acceptance_test.go y licensing/unlockaccept_test.go.
 func TestReviewR2DefectClockLoweringIsNotAtomicWithItsAudit(t *testing.T) {
 	resetStage9GDatabase(t)
 	fixture := &licenseGateFixture{restaurantFixture: newFixture(t)}

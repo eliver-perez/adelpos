@@ -65,14 +65,16 @@ func takeLock(ctx context.Context, tx pgx.Tx) error {
 // settleFutureActivity baja a now la actividad de los comanderos registrada después de now (hallazgo R2-2, L1-D43), con
 // el lock de los cupos ya tomado y solo si la hora de Go es confiable.
 //
-// El caso es el de la §6.3: la fecha saltó al futuro, una tableta capturó con esa fecha y después se corrigió el reloj.
+// El caso es el de un salto de la fecha: la fecha saltó al futuro, una tableta capturó con esa fecha y después se
+// corrigió el reloj (y, si la última hora confiable quedó en el futuro, se importó un archivo de desbloqueo .unlock:
+// desde la etapa L2 es lo único que la baja; «Comprobar la hora con internet» solo avisa).
 // Comparar esa fecha con el corte la dejaría «en uso» hasta que el reloj real la alcance. Como no se sabe cuándo ocurrió
 // en realidad (el único reloj que tenía era el adelantado), cuenta como actividad de ahora, que es lo más que puede
 // haber durado: se guarda now y vence 15 minutos reales después, como cualquier captura. Nunca la deja vencida antes de
 // tiempo, porque una fila con now sigue en uso. Se guarda (no basta comparar least(actividad, now) en la consulta, que
 // sería siempre «ahora» y nunca vencería).
 //
-// Con la hora en «Hora del equipo incorrecta» no se toca: entonces no se sabe si la equivocada es la actividad o la
+// Con la hora en «Hora no confiable» no se toca: entonces no se sabe si la equivocada es la actividad o la
 // hora de ahora (el reloj pudo atrasarse), y bajarla liberaría antes de tiempo el cupo de una terminal que sí captura.
 func (manager *Manager) settleFutureActivity(ctx context.Context, tx pgx.Tx, now time.Time) error {
 	if !manager.clockTrusted() {
@@ -265,7 +267,7 @@ func (manager *Manager) OpenShift(ctx context.Context, tx pgx.Tx, deviceID strin
 // después de su última previa, no cuando el reloj real alcance la fecha del salto. Sin greatest no retrocede por una
 // carrera: la fila solo la renueva su propia terminal, cuyas peticiones van en fila (la de app.devices), y cada una lee
 // su hora después de la anterior; los demás solo la bajan a su «ahora» o la borran. Solo con la hora confiable: en «Hora
-// del equipo incorrecta» (las previas pasan la puerta porque no registran nada con fecha) la hora de ahora puede ser la
+// no confiable» (las previas pasan la puerta porque no registran nada con fecha) la hora de ahora puede ser la
 // equivocada, así que la actividad nunca retrocede (greatest), como antes.
 func (manager *Manager) Renew(ctx context.Context, tx pgx.Tx, deviceID string) error {
 	now, cutoff, _ := manager.times()

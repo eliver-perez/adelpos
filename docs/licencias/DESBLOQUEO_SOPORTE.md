@@ -75,7 +75,9 @@ debe poder resolverlo, y la seguridad está en la firma del archivo.
 3. Elegir el archivo `.unlock` que envió soporte (el diálogo solo muestra archivos `.unlock`, de hasta 16 KiB).
 
 Si se acepta y el reloj ya está bien, dice «Se aplicó el archivo de desbloqueo: el sistema ya funciona con
-normalidad.» y la pantalla de la hora pasa a «La fecha y hora de la computadora es correcta». Si se rechaza, el motivo
+normalidad.» y la pantalla de la hora pasa a «La fecha y hora de la computadora es correcta». Si se acepta pero el
+reloj sigue atrasado respecto de la hora nueva, dice «Se aplicó el archivo de desbloqueo, pero la fecha y hora de la
+computadora sigue siendo anterior a la última actividad. Corrígela.». Si se rechaza, el motivo
 queda escrito debajo del botón (ver [Rechazos](#rechazos)). El archivo se importa en la computadora principal: desde
 otra terminal, Go lo rechaza («El archivo de desbloqueo se importa en la computadora principal.»). Con un servidor
 anterior a la 0.19.0 (sin la capacidad `license-unlock-v1`), el escritorio no muestra el botón.
@@ -88,7 +90,10 @@ anterior a la 0.19.0 (sin la capacidad `license-unlock-v1`), el escritorio no mu
   principal y en las terminales.
 - El `unlock_id` queda como usado, en la carpeta de la identidad (`estado.json`) y en la base
   (`app.license_used_unlocks`, migración 0032). Vale la unión de las dos copias: ni reiniciar, ni borrar `estado.json`,
-  ni restaurar un respaldo anterior de la base vuelven a habilitar el archivo.
+  ni restaurar un respaldo anterior de la base vuelven a habilitar el archivo. **Límite conocido** (decisión L2-D13):
+  quien borra `estado.json` **y** además vacía esa tabla, o restaura una instantánea completa de la computadora, puede
+  volver a usar el archivo dentro de sus 24 horas; con eso solo vuelve a poner la última hora confiable en la hora en
+  que se generó el archivo.
 - **Las operaciones registradas con fecha futura no se modifican**: el propietario las revisa en el Registro de
   movimientos.
 - **La auditoría** («Archivo de desbloqueo aplicado», `license.time_unlocked`) registra el desbloqueo con los datos del

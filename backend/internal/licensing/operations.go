@@ -50,7 +50,8 @@ const (
 	// terminales (L1-D6). No se permite sin activar.
 	RowAdministration Row = "administration"
 	// RowLicense es F8, «Activar, transferir, renovar o importar un .lic», con liberar la licencia, «Comprobar la
-	// hora con internet» y el desbloqueo de soporte (L1-D6). Siempre se permite.
+	// hora con internet» (L1-D6) y, desde la etapa L2, importar el archivo de desbloqueo .unlock (la fila «Importar un
+	// desbloqueo de hora» de la §6 del contrato v1.1.1). Siempre se permite, también con la hora no confiable.
 	RowLicense Row = "license"
 	// RowAlways son las operaciones que la tabla no lista y siempre se permiten (L1-D6): la sesión (auth/*), las
 	// preferencias, «Reiniciar», liberar un cupo, cerrar una sesión, el canal de eventos, los avisos de platillos

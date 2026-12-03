@@ -10,26 +10,30 @@ import (
 	"local/ad-el-pos/server/internal/licensing"
 )
 
-// Rutas de la protección de la hora (etapa L1, Fase C; §6.3 y §6.4 de la especificación, decisiones L1-D5 y L1-D19):
+// Rutas de la protección de la hora («hora no confiable»), desde la etapa L2 (contrato de licencias v1.1.1, §5.6, §8.1
+// y §9.3; decisiones L2-D1, D-9 y D-14):
 //
-//   - POST license/time-check: «Comprobar la hora con internet».
+//   - POST license/time-check: «Comprobar la hora con internet» (este archivo). Desde la Fase C solo compara y avisa:
+//     lee el `server_time` de un desafío y responde si el reloj coincide (± 10 min) o 409 LICENSE_TIME_MISMATCH con la
+//     hora del servidor; si coincide y el sistema sigue detenido, unlock_required. Nunca cambia la última hora
+//     confiable. Hasta la L1 (§6.3, L1-D5 y L1-D53) también la bajaba; eso se quitó.
+//   - POST license/time-unlock: «Importar archivo de desbloqueo», el .unlock del panel de licencias (license_unlock.go,
+//     Fase B). Es la única forma de bajar la última hora confiable que queda.
 //
-// Etapa L2, Fase R (especificación §2.2): el desbloqueo de soporte de la L1 (POST license/support-request y POST
-// license/support-unlock, con su código de solicitud y la respuesta firmada con la llave de soporte) se retiró. Esas
-// rutas ya no existen y responden 404, como cualquier ruta license/* desconocida (routes.go).
+// El desbloqueo de soporte de la L1 (§6.4, L1-D19: POST license/support-request y POST license/support-unlock, con
+// su código de solicitud y la respuesta firmada con la llave de soporte) se retiró en la Fase R (especificación §2.2).
+// Esas rutas ya no existen y responden 404, como cualquier ruta license/* desconocida (routes.go).
 //
-// Son de la pantalla «Sistema detenido por la fecha y hora de la computadora», que se muestra en la computadora
-// principal: solo se aceptan por la escucha local (request.Local) y con una sesión de cualquier usuario, sin permiso
-// especial, porque quien esté en la caja debe poder resolverlo. La puerta las deja pasar en todos los estados y con la
-// hora incorrecta (RowLicense). Las demás rutas license/* (activar, transferir, consultar…) son de la Fase B.
+// Son de la pantalla «Sistema detenido por la fecha y hora de la computadora» (y de Configuración › Licencia), que se
+// muestran en la computadora principal: solo se aceptan por la escucha local (request.Local) y con una sesión de
+// cualquier usuario, sin permiso especial, porque quien esté en la caja debe poder resolverlo. La puerta las deja pasar
+// en todos los estados y con la hora no confiable (RowLicense). Las demás rutas license/* (activar, transferir,
+// consultar…) son de license.go.
 //
-// Revisión R2, hallazgo R2-1: las dos formas de bajar la última hora confiable (la §6.3 y la §6.4) corren después de
-// confirmar la petición (completeDeferred) y siguen el mismo orden: se comprueba y se prepara todo sin cambiar nada; la
-// auditoría con los dos valores se confirma en su propia transacción corta; solo entonces se baja la hora, en sus dos
-// copias (R2-3). Si la auditoría no se puede confirmar, no se baja nada (y la respuesta de soporte no se gasta). Si la
-// baja falla después, se audita otra vez la misma acción con success=false y applied=false, y se responde con error: la
-// hora no cambió. Lo único que puede quedar es una auditoría de una baja que no llegó a aplicarse si el servidor se
-// apaga justo en medio; nunca una baja sin su auditoría.
+// Revisión R2 de la L1, hallazgo R2-1: lo que baja la hora corre después de confirmar la petición (completeDeferred) y
+// en este orden: se comprueba todo sin cambiar nada; la auditoría con los dos valores se confirma en su propia
+// transacción corta; solo entonces se baja la hora, en sus dos copias (R2-3). Desde la L2 eso solo lo hace el .unlock (el detalle,
+// en license_unlock.go). La comprobación con internet ya no baja nada: solo se audita (license.clock_internet_check).
 
 // LicenseServerClock entrega la hora del servidor de licencias para la §6.3 (etapa L2, Fase C; D-9): el `server_time` de
 // un desafío que no se usa (`refresh` con activación, `activate` sin ella) o, de un servidor de licencias 1.0 sin él, su

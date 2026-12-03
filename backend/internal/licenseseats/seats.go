@@ -131,9 +131,10 @@ type Options struct {
 	// de una pantalla de cocina, para que un desfase del reloj de los cupos no la dé por vencida (revisión R3, R3-2).
 	SessionNow func() time.Time
 	// ClockTrusted dice si la hora de Go (Now) es confiable en este momento: la protección de la hora de la Fase C no
-	// está en «Hora del equipo incorrecta». Sin valor, siempre lo es. Solo con la hora confiable se baja a «ahora» una
-	// actividad de comandero registrada en el futuro (hallazgo R2-2, L1-D43): con el reloj atrasado, «ahora» es la hora
-	// equivocada y bajarla liberaría antes de tiempo el cupo de una terminal que sí está capturando.
+	// está en «Hora no confiable» (hasta la etapa L1, «Hora del equipo incorrecta»). Sin valor, siempre lo es. Solo con
+	// la hora confiable se baja a «ahora» una actividad de comandero registrada en el futuro (hallazgo R2-2, L1-D43): con
+	// el reloj atrasado, «ahora» es la hora equivocada y bajarla liberaría antes de tiempo el cupo de una terminal que sí
+	// está capturando.
 	ClockTrusted func() bool
 	// OrderTakerIdle sustituye los 15 minutos del comandero (solo las pruebas). Sin valor, OrderTakerIdle.
 	OrderTakerIdle time.Duration

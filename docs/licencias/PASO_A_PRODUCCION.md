@@ -1,7 +1,7 @@
 # Paso a producción de las licencias
 
-Qué falta para que AD-EL POS salga en su versión del restaurante, con licencias reales. La etapa L1 solo trabajó con el
-entorno `test` del servidor de licencias: **la versión 0.15.0 es de desarrollo**, y también la 0.16.0 de la etapa K1, la 0.17.0 de la K1.1 y la 0.18.0 de la M1 (§1.2 de la
+Qué falta para que AD-EL POS salga en su versión del restaurante, con licencias reales. Las etapas L1 y L2 solo
+trabajaron con el entorno `test` del servidor de licencias: **la versión 0.15.0 es de desarrollo**, y también la 0.16.0 de la etapa K1, la 0.17.0 de la K1.1, la 0.18.0 de la M1 y la 0.19.0 de la L2 (§1.2 de la
 [especificación](../etapas/ETAPA_L1_LICENCIAS_v2.md) y L1-D18 del [avance](../ETAPA_L1_AVANCE.md)). Cómo está hecha la
 integración: [INTEGRACION.md](INTEGRACION.md).
 
@@ -31,7 +31,7 @@ servidor de licencias de pruebas (§0 «Secretos» de la especificación).
 - Instalar el servidor de licencias en su entorno `production`, aparte del de pruebas, con su propia dirección https.
 - Crear ahí sus planes, sus clientes y sus licencias. Las de `test` (la Perpetua, la Mensual y la Prueba) **no sirven**
   en producción: están firmadas con la llave `test`.
-- Generar la llave de firma de producción **sin activarla todavía** (§3 de la [guía](INTEGRACION_ADEL_POS.md)).
+- Generar la llave de firma de producción **sin activarla todavía** (§5 de la [guía](INTEGRACION_ADEL_POS.md)).
 
 ### 2. Sus llaves públicas en AD-EL POS
 
@@ -79,7 +79,7 @@ Solo cuando las computadoras de producción tengan instalada la versión que con
 
 ## Qué pasa con una instalación de desarrollo
 
-Una computadora con una versión de desarrollo, la 0.15.0, la 0.16.0, la 0.17.0 o la 0.18.0 (como la Mac de pruebas del propietario), que reciba una versión de
+Una computadora con una versión de desarrollo, de la 0.15.0 a la 0.19.0 (como la Mac de pruebas del propietario), que reciba una versión de
 producción:
 
 - **La licencia `test` deja de valer**: su `kid` no es de confianza en producción, así que se ignora y la instalación
