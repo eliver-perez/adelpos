@@ -166,6 +166,7 @@ func TestRetiredSupportToolLeavesNoTrace(t *testing.T) {
 		"adelpos-soporte-", "k4dgb1b8apc8QfDQparWJ2ZgZOxjmE_CNUvj64hwb5c", "soporte-desbloqueo", "ADELPOS-SOPORTE-V1",
 		`license/support-request"`, `license/support-unlock"`, `license/support-request'`, `license/support-unlock'`,
 		"license_support_request", "license_support_unlock", ".desbloqueo", "soporte-development.pub", "soporte-production.pub",
+		"SupportTrust", "SignSupportResponse", "ParseSupportCode", "EncodeSupportPublicKey", "SupportKey",
 	}
 	skipped := map[string]bool{"node_modules": true, "target": true, "dist": true, "gen": true, ".cache": true}
 	scanned := 0

@@ -446,37 +446,3 @@ func Revoked(reason string) Claims {
 	claims.Reason = reason
 	return claims
 }
-
-// SupportKey es una llave de soporte de prueba (nunca la de ~/.adel-pos-dev/soporte): su privada para firmar
-// respuestas y la confianza que se inyecta en el servidor (administration.Service.SupportTrust).
-type SupportKey struct {
-	Kid     string
-	Private ed25519.PrivateKey
-	Trust   licensing.SupportTrust
-}
-
-// NewSupportKey crea una llave de soporte de prueba del entorno de compilación.
-func NewSupportKey(t *testing.T) SupportKey {
-	t.Helper()
-	public, private, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kid := "soporte-de-prueba"
-	return SupportKey{Kid: kid, Private: private, Trust: licensing.SupportTrust{
-		Environment: licensing.BuildEnvironment, Keys: map[string]ed25519.PublicKey{kid: public}}}
-}
-
-// Respond firma la respuesta a un código de solicitud, con la nueva última hora confiable.
-func (key SupportKey) Respond(t *testing.T, code string, newTrustedTime, issuedAt time.Time) string {
-	t.Helper()
-	parsed, err := licensing.ParseSupportCode(code)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := licensing.SignSupportResponse(key.Private, key.Kid, licensing.BuildEnvironment, parsed, newTrustedTime, issuedAt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return response
-}
