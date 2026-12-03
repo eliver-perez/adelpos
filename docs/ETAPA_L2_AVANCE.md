@@ -2655,3 +2655,231 @@ Playwright ni Android. No se llamó a `licensing.sicrat.com` ni se leyó el arch
 | `4d2970a1` | API_V1.md y API_CONTRACTS.md con la etapa L2                                                           |
 | `c0bec451` | CLAUDE.md con la etapa L2                                                                              |
 | `804627ad` | la guía de Android explica el archivo de desbloqueo y el cupo de caja por terminal                     |
+
+## Fase G · Regresión completa (03/12/2026)
+
+Árbol `$SP/wt/l2-reg`, rama `etapa-l2-reg`, en la punta final de la etapa (`6dc522ad`: todas las fases, la revisión y
+la Fase X unidas; servidor **0.19.0**, esquema **32**). `ISO_TAG=R2`; puertos: Go compartido de Playwright 8411, red
+8412, vista previa 8413, simulador de licencias 8414, Go sin activar 8415 y Go con base limpia 8416. Registros en
+`$SP/l2/reg-logs/` (`resumen.txt`: cada paso con su estado y su hora) y scripts en `$SP/l2/reg-scripts/` (`reg.sh`,
+`go-rest.sh` y `count-tests.sh`).
+
+**Condiciones.** Todo dentro de `caffeinate -di`. La Mac **no se durmió** ni tuvo la pantalla bloqueada durante
+ninguna corrida (`pmset -g log` sin «Sleep», «Wake» ni «DarkWake» desde las 08:35; `ioreg` sin
+`CGSSessionScreenIsLocked`). Corrió con batería, sin conectar (66 % a las 08:35 y 32 % a las 09:35). Carga: al
+principio, el Chromium sin ventana del otro proyecto del propietario (≈ 800 % de CPU, no se tocó) más `go-int`,
+Playwright y el agente de Android (`ISO_TAG=AN`, sus emuladores) a la vez: carga de la Mac hasta **99** a las 08:39;
+desde las 08:50 ese Chromium ya no estaba y la carga bajó a 4–25. Lejos de las 05:00 (M1-D23 y
+`TestOperationalReports`).
+
+**Ningún servidor de licencias real.** Los seis Go temporales de Playwright (dos corridas × compartido, sin activar y
+base limpia) tenían `license_server_url` = `https://127.0.0.1:8414` (el simulador `license-test`) y `test_mode: true`;
+ningún registro de la regresión ni de esos Go nombra `sicrat`. Las pruebas de Go usan los vectores del contrato y
+`licensetest`. No se leyó el archivo de códigos de prueba.
+
+### Resultados
+
+| Suite                                                                                                                                                 | Motor    | Pruebas                                                                                                                                                                                                                           | Resultado                                                                                                                         | Tiempo                 |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| Verificador de referencia copiado (`go run -C contracts/licencias/v1/verify . ../fixtures/vectors.json`, `GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off`) | Go       | 20 licencias, 17 negativos, 10 de revisión, 13 estados, 4 posesión, 3 `.licreq`; V1.1: 8 + 10 licencias, 6 negativos de funciones, 39 evaluaciones, 21 casos v1.0.0, 1 desbloqueo válido, 23 casos de desbloqueo y 1 de reintento | **OK**                                                                                                                            | 5 s                    |
+| Comprobación de `contracts/licencias/ORIGEN.md` (`shasum -a 256 -c`)                                                                                  | —        | 57 archivos copiados                                                                                                                                                                                                              | **57 OK**                                                                                                                         | (en el anterior)       |
+| `format` (no cambió nada), `fmt-check` (con `check-legacy-data`, Prettier, `gofmt`, `cargo fmt`) y `sync-check`                                       | —        | —                                                                                                                                                                                                                                 | **Aprobados**; árbol sin cambios; md5 de la especificación `0ab8633a…` sin cambio                                                 | 72 s, 66 s y 0 s       |
+| `go-unit` (vet normal e `integration`, `go test -race ./...`)                                                                                         | Go       | 40 paquetes, 631 pruebas de primer nivel                                                                                                                                                                                          | **39/40** a la primera: fallaron por tiempo las dos de barridos JPEG de `catalog` (abajo)                                         | 77 s                   |
+| Las dos de `catalog`, solas (`-race`), tres veces                                                                                                     | Go       | 2 × 3                                                                                                                                                                                                                             | **6/6** (0,21–0,28 s cada una)                                                                                                    | 30 s con lo siguiente  |
+| `GOOS=windows` build, vet y vet `integration` (el `go-unit` se detuvo antes por `set -e`; corridos aparte con `go-rest.sh`)                           | Go       | —                                                                                                                                                                                                                                 | **Aprobados**                                                                                                                     | (en el anterior)       |
+| `go-unit` completo otra vez al final, con menos carga (carga 3)                                                                                       | Go       | 40 paquetes, 631                                                                                                                                                                                                                  | **40/40**, con los pasos de `GOOS=windows` («go-unit aprobado»)                                                                   | 27 s (09:35)           |
+| `go-int ./internal/database`                                                                                                                          | Go + PG  | 24                                                                                                                                                                                                                                | aprobado                                                                                                                          | 64 s                   |
+| `go-int ./internal/administration` (con `TestStage9HLegacyMigrationRoutes`)                                                                           | Go + PG  | 45                                                                                                                                                                                                                                | aprobado                                                                                                                          | 479 s                  |
+| `go-int ./internal/catalog`                                                                                                                           | Go + PG  | 38                                                                                                                                                                                                                                | aprobado                                                                                                                          | 37 s                   |
+| `go-int ./internal/operations`                                                                                                                        | Go + PG  | 43                                                                                                                                                                                                                                | aprobado                                                                                                                          | 974 s                  |
+| `go-int ./internal/payments`, `reports`, `reports/operational` (a las 09:04)                                                                          | Go + PG  | 39, 37 y 2                                                                                                                                                                                                                        | aprobados                                                                                                                         | 3, 151 y 46 s          |
+| `go-int ./internal/designer`, `identity`, `apicontract` (`TestContractV1`), `backupschedule`                                                          | Go + PG  | 6, 9, 6 y 24                                                                                                                                                                                                                      | aprobados                                                                                                                         | 25, 23, 55 y 10 s      |
+| `go-int ./internal/discovery`, `legacyimport`, `licensing`, `licenseseats`                                                                            | Go + PG  | 8, 29, 98 y 10                                                                                                                                                                                                                    | aprobados                                                                                                                         | 6, 15, 24 y 7 s        |
+| `go-int ./cmd/ad-el-pos-server` (con el candado `$SP/l2/candado-cmd`, liberado al terminar)                                                           | Go + PG  | 8                                                                                                                                                                                                                                 | aprobado                                                                                                                          | 67 s                   |
+| **Integración: 16 de 16 paquetes de la tupla** de `scripts/database.py`, todos a la primera                                                           | Go + PG  | **426** pruebas de primer nivel                                                                                                                                                                                                   | **16/16**                                                                                                                         | ≈ 33 min (08:35–09:09) |
+| `scripts/macos-pkg/test-scripts.sh` (destino falso, sin root)                                                                                         | —        | 31 comprobaciones                                                                                                                                                                                                                 | **31 ok**, 0 fallas («Scripts del instalador: todo correcto»)                                                                     | 5 s                    |
+| Vitest (con `tsc --noEmit`)                                                                                                                           | Node     | 116 archivos, **1 110** pruebas                                                                                                                                                                                                   | **0 fallas**                                                                                                                      | 58 s                   |
+| `npm run build`                                                                                                                                       | Node     | —                                                                                                                                                                                                                                 | aprobado                                                                                                                          | 26 s                   |
+| `cargo test --locked --offline`                                                                                                                       | Rust     | 124 aprobadas, 4 ignoradas                                                                                                                                                                                                        | **0 fallas**                                                                                                                      | 75 s                   |
+| **Playwright, suite completa** con los cuatro servidores (`ISO_LICENSE_SIM=1`, 8414, 8415 y 8416), sin filtros                                        | Chromium | 62 (50 especificaciones)                                                                                                                                                                                                          | **62/62** a la primera                                                                                                            | 28,2 min (08:38–09:06) |
+| **Playwright, suite completa**, lo mismo                                                                                                              | WebKit   | 62 (50 especificaciones)                                                                                                                                                                                                          | **62/62** a la primera                                                                                                            | 28,1 min (09:06–09:35) |
+| Lector del sistema anterior con Docker real (`ADEL_TEST_DOCKER=1`)                                                                                    | —        | —                                                                                                                                                                                                                                 | **No corrido**: Docker Desktop no estaba en marcha (`docker info`: sin `docker.sock`) y no se arrancó; la etapa no toca el lector | —                      |
+
+Los números de pruebas de Go son las de primer nivel que lista `go test -list` con las mismas banderas (`-race`, y
+`-tags=integration` en `go-int`); las subpruebas no se cuentan.
+
+### Fallas y cómo se resolvieron
+
+- **`TestCatalogImageRejectsProgressiveJPEGWithTooManyScans` y `TestCatalogImageCountsScansAfterStrayByteAfterSOI`**
+  (`backend/internal/catalog/images_test.go:89` y `:110`) fallaron en el primer `go-unit` (08:37–08:38) con «El rechazo
+  tardó 571 ms / 558 ms» contra su límite de 500 ms, con la carga de la Mac cerca de 99 (el Chromium del otro proyecto,
+  `go-int` de `administration` y Playwright a la vez). Solas, tres veces seguidas con `-race`: 6/6 (0,21–0,28 s); y el
+  `go-unit` completo repetido al final, 40/40. Miden tiempo de reloj; la etapa no las toca (último cambio en la 9C,
+  `eb148c95`). **No son de la etapa**: es la misma falla por carga que ya vio la unión A+R+C. Como ese `go-unit` se
+  detuvo en `go test` (`set -e` del arnés), los pasos de `GOOS=windows` se corrieron aparte (`go-rest.sh`) y otra vez
+  dentro del `go-unit` final: aprobados.
+- **`TestStage9HLegacyMigrationRoutes`** (`administration`) y **`workflow-stage9g-two-terminals`** (las dos pruebas de
+  la especificación, la de «Dos terminales a la vez…» con la corrección de la Fase X) **aprobaron a la primera** en
+  esta regresión: `go-int ./internal/administration` aprobado; en Playwright, 4,7 s y 28,0 s en Chromium, y 4,7 s y
+  28,7 s en WebKit.
+- Nada más falló: no hubo que corregir nada ni repetir ninguna otra suite.
+
+### No verificado
+
+- **El lector del sistema anterior con Docker real** (`ADEL_TEST_DOCKER=1 … TestLegacyPrepareWithDocker`): no se corrió
+  porque Docker Desktop no estaba en marcha y el encargo pide correrlo solo si está disponible sin pedir nada. La etapa
+  no toca el lector; las demás pruebas del lector (con `docker` simulado) sí corrieron en `go-unit` (`legacyread`,
+  `legacypkg`, `legacysynth`) y en `go-int ./internal/legacyimport`.
+- **Android** no es de esta regresión (lo corre el otro agente, `ISO_TAG=AN`).
+- **El `.pkg` 0.19.0** no se compiló aquí: solo se probaron sus scripts con destino falso (`test-scripts.sh`).
+
+### Commits
+
+Ninguno: la regresión no encontró defectos del producto ni de las pruebas de la etapa.
+
+## Fase G · Android contra el servidor 0.19.0 (03/12/2026)
+
+Árbol `$SP/wt/l2-an`, rama `etapa-l2-an` en `6dc522ad` (la punta de la etapa: servidor **0.19.0**, esquema **32**),
+`ISO_TAG=AN`, puertos 8421 (HTTP local) y 8422 (HTTPS de red). **Sin cambios de código ni commits**: meseros **0.5.0**
+(versionCode 6) y cocina **0.1.0** (versionCode 1), como dice L2-D17. `android/`, `android-core/`, `cocina/` y
+`scripts/android-e2e.sh` no cambian desde `main` (`d4a6310`), comprobado con `git diff --stat`.
+
+### Qué se hizo
+
+1. **Pruebas JVM** de los tres proyectos Gradle con el arnés (`iso.sh <árbol> gradle`, `ISO_GRADLE_DIR`). La primera
+   corrida salió de la caché de compilación de Gradle (`FROM-CACHE`: las pruebas no se ejecutaron), así que no cuenta;
+   se repitió con `--rerun` en cada tarea de prueba y se copiaron y contaron los XML de cada proyecto.
+2. **APK debug y de pruebas** de meseros y cocina compilados en el árbol (no son de entrega; `aapt`: `com.adelpos.meseros`
+   0.5.0/6 y `com.adelpos.cocina` 0.1.0/1), antes de encender los emuladores (nada de Gradle mientras corren).
+3. **De extremo a extremo** con `scripts/android-e2e.sh` contra un **Go temporal nuevo por suite** (`iso.sh server-up`
+   en modo de pruebas, con `ISO_LICENSE_TRUST` = `vectors.json` y `ISO_CLOCK_FILE`; sin `ISO_LICENSE_URL`), uno a la vez
+   en cada emulador (`iso.sh - emu-up`, sin ventana y de solo lectura; `ANDROID_SERIAL` siempre puesto):
+   - `Pixel_Tablet` (del propietario, solo lectura) en 5580: Android 17, API 37;
+   - `ADEL_A1_Tablet_API26` en 5582: Android 8.0, API 26.
+
+   Suites: `license` (l1–l8, con `ADELPOS_E2E_CLOCK_FILE`), `kitchen` (k1–k13 sin k12, con
+   `ADELPOS_E2E_DATABASE_URL` para los avisos de k4 y k5) y `access` 1–5 y, con **otro** Go temporal (otra identidad,
+   sin reinstalar), 6–7, como la suite `all`. Cada suite desinstala la aplicación y sus pruebas (también
+   `local.adel.pos.android` y su `.test`) e instala con `adb install --no-streaming -r -t`; el guion corre con
+   `--no-install` (ver la decisión propuesta).
+
+4. Cada orden larga corrió dentro de `caffeinate -di`. `pmset -g log`: la última suspensión de la Mac fue a las 08:24,
+   antes de empezar; ninguna durante las corridas (de las 08:33 a las 09:02, más o menos).
+
+### Pruebas (lo que realmente se ejecutó)
+
+#### JVM (Mac, con `--rerun`)
+
+| Proyecto (tareas)                                    | XML | Pruebas | Resultado                       | Tiempo |
+| ---------------------------------------------------- | --- | ------- | ------------------------------- | ------ |
+| `android-core` (`:model:test`, `testDebugUnitTest`)  | 15  | **93**  | 0 fallas, 0 errores, 0 omitidas | 16 s   |
+| `android` (`:core:domain:test`, `testDebugUnitTest`) | 50  | **350** | 0 fallas, 0 errores, 0 omitidas | 54 s   |
+| `cocina` (`testDebugUnitTest`)                       | 6   | **56**  | 0 fallas, 0 errores, 0 omitidas | 7 s    |
+
+Las mismas cifras que la regresión de la M1 (93, 350 y 56). Lint no se corrió (no lo pide el encargo).
+
+#### De extremo a extremo contra el Go temporal 0.19.0
+
+| Suite (pasos)                                                  | `Pixel_Tablet` · Android 17 (5580) | `ADEL_A1_Tablet_API26` · Android 8 (5582) |
+| -------------------------------------------------------------- | ---------------------------------- | ----------------------------------------- |
+| `license` (l1–l8)                                              | **8/8** (197 s)                    | **8/8** (136 s)                           |
+| `kitchen` (k1–k11 y k13, más los avisos de k4 y k5 en la base) | **14/14** (322 s)                  | **14/14** (282 s)                         |
+| `access` 1–5                                                   | **5/5** (44 s)                     | **5/5** (59 s)                            |
+| `access` 6–7 (otro Go temporal, sin reinstalar)                | **2/2** (18 s)                     | **2/2** (13 s)                            |
+
+- Cada paso con su salida de `am instrument` y «OK (1 test)»: 27 por emulador (8 + 12 + 5 + 2), más las 2 comprobaciones
+  de `ready_notices` (k4: mesa 6 y para llevar 2; k5: 2 antes de recuperar y 0 después) en los dos.
+- Capturas de la propia prueba: 12 de `license` y 14 de `kitchen` por emulador (no son pantallas nuevas: la etapa no
+  cambia ninguna pantalla de Android, así que no hay capturas de la etapa que entregar).
+- `k10` (lo que tarda Android en volver a tener red tras cortes de 1, 3, 5 y 35 s): Android 17 [2930, 4112, 6159,
+  36165] ms; Android 8 [1279, 3311, 5283, 35321] ms; en los dos el aviso salió solo con el corte largo.
+- Tiempos parecidos a los de la M1 (`license` 144/123 s, `kitchen` 317/285 s, `access` 46+18 / 69+18 s).
+- Registros del Go temporal (`go-server.log` de cada suite en Android 8 y de `access-6y7` en Android 17): **0 ERROR**;
+  los únicos WARN son `license_test_trust_enabled`, `license_test_clock_enabled` y `license_server_disabled` con
+  `reason: remote_not_allowed` (en modo de pruebas el cliente de licencias solo habla con loopback: **no se llamó a
+  `licensing.sicrat.com`**).
+
+#### Lo que la etapa cambió y llegó a las aplicaciones (comprobado)
+
+- **Licencias 1.1**: `license-test issue` firma 1.1 por omisión (L2-D7); todas las suites corrieron con licencias 1.1
+  aceptadas por el verificador nuevo (premium, 0 comanderos, en tolerancia y vencida).
+- **`license.cloud`** (Fase E): en el Go temporal de la última corrida, `GET license/status` trae `license.cloud`
+  (`active: false`, `reason: not_in_features`) y `GET auth/me` trae el resumen de siempre, sin `cloud` (L2-D12). Meseros
+  y cocina leen ese resumen; los campos nuevos no les llegan y, si llegaran, `ApiJson` los ignora.
+- **La hora** (Fase C): `l5` (reloj del Go 2 h atrás) muestra el aviso fijo con `LicenseMessages.CLOCK_INVALID`, el
+  detalle «La computadora principal tiene la hora…» y el rechazo del pedido; `l6` (reloj corregido) lo quita y el pedido
+  sale. Mismo `clock.blocked` y mismos textos: sin cambios para Android.
+- **Cupos** (Fase D): el cupo de comanderos (`l1`, `l3`, `l4`) y el de cocina (`k2`, `k13`) funcionan igual; el cupo de
+  caja al cobrar no toca a Android, que no cobra.
+- **Rutas `license/*` desconocidas → 404** (Fase R): `GET license/no-existe` responde 404. Ninguna aplicación llama a
+  rutas `license/*` (búsqueda en el código principal de `android/`, `android-core/` y `cocina/`: ninguna), así que no les
+  afecta.
+
+Detalle en `$SP/l2/g-android/resultados/comprobacion-api.txt`.
+
+### Lo que falló y por qué
+
+- **Nada del producto.**
+- Una primera corrida en `Pixel_Tablet` se detuvo antes de empezar `license`: **error de mi guion**, que contaba también
+  el «Success» de la desinstalación y creyó que la instalación había fallado (las dos instalaciones decían «Success»).
+  Se corrigió el guion, se apartó esa carpeta (`resultados/descartadas-guion/`) y se repitió todo desde el principio.
+- La primera corrida JVM salió de la caché de Gradle (ver arriba); se repitió con `--rerun`.
+
+### No verificado
+
+- **Instrumentadas** (`connectedDebugAndroidTest`) de los tres proyectos: no se corrieron (no las pide el encargo; el
+  código de las aplicaciones no cambió).
+- Las demás suites de extremo a extremo (`catalog`, `waiter`, `field`, `takeaway`, `precheck`, `alerts`, `adjustments`,
+  `unions`, `legacy`, `connection` y `endtoend`): fuera del encargo.
+- La instalación con Gradle (`installDebug`) que hace el guion por omisión: no se usó en ningún emulador (ver la decisión
+  propuesta).
+- Teléfono (`Pixel_8` o `ADEL_M1_Phone_API37`), dispositivos físicos y wifi real: fuera del encargo.
+- Los registros del Go de `license`, `kitchen` y `access` 1–5 en `Pixel_Tablet` no se guardaron (el guion los copia desde
+  la corrida de Android 8); los pasos sí quedaron.
+- La aplicación normal con la búsqueda automática nunca se abrió (los emuladores ven el anuncio mDNS del servicio real):
+  solo los ejecutores de prueba, con el tipo `_adelpostest._tcp`.
+
+### Decisión propuesta
+
+- **Instalar con adb y correr el guion con `--no-install` en los dos emuladores** (no solo en Android 8). _Porqué_: en
+  Android 8 la instalación por Gradle se colgaba (A3-D33; así se hizo en la K1 y la M1) y, con los APK compilados antes,
+  ninguna corrida usa Gradle mientras el emulador trabaja. Se desinstalan los mismos paquetes que `install_app` del guion
+  (la aplicación, sus pruebas y los de la 0.1.0), así que cada suite empieza igual que con la instalación del guion.
+
+### Observación sobre el arnés (no se cambió)
+
+- `iso.sh - emu-up`, si el emulador no responde la primera vez, hace `adb kill-server`: con otro agente usando emuladores
+  a la vez, cortaría su adb. Aquí no pasó (los dos arrancaron a la primera y no había otros emuladores).
+
+### Archivos
+
+- Guiones: `$SP/l2/g-android/scripts/jvm.sh` (JVM con `--rerun` y conteo de XML), `e2e.sh` (Go temporal nuevo, instalación
+  con adb, `android-e2e.sh` con tiempo límite de 100 minutos y copia del registro del Go), `emulador.sh` (las cuatro
+  corridas de un emulador) y `vigilar.sh`.
+- Resultados: `$SP/l2/g-android/resultados/jvm/` (registros, `resumen.txt` y `xml/`, 71 XML),
+  `resultados/Pixel_Tablet/` y `resultados/ADEL_A1_Tablet_API26/` (`resumen.txt`; por corrida `summary.txt`,
+  `corrida.txt`, `instalacion.txt`, `servidor.txt`, la salida de cada paso, su logcat y `screens/`) y
+  `resultados/comprobacion-api.txt`.
+- Al terminar: emuladores 5580 y 5582 apagados, Go temporal `AN` detenido y su base borrada, puertos 8421 y 8422 libres,
+  árbol sin cambios. md5 de la especificación: `0ab8633ab14a76c149337b83c97fe880`.
+
+## Fase G · Entrega (03/12/2026)
+
+- **`etapa-l2`** avanzó a `6dc522ad` (todas las fases, la revisión, la Fase X y la documentación) después de la
+  regresión completa y de las pruebas de Android, las dos aprobadas sobre ese mismo commit.
+- **`.pkg` 0.19.0**: `./scripts/dev.sh build-macos-pkg` sobre una copia exacta (`git archive`) de `6dc522ad` (2 217
+  archivos, los mismos del commit), en `$SP/build-l2/` con `$SP/l2/build-final.sh`, dentro de `caffeinate -di`; tardó
+  127 s y verificó la firma ad hoc. Copiado a
+  `desktop/src-tauri/target/release/bundle/macos-pkg/AD-EL POS_0.19.0.pkg`: **24 161 560 bytes**, SHA-256
+  `69f450d15f69fdc889af0892686d24800244aa0c566f684e8494551e9aacf83f`. Servidor y aplicación 0.19.0.
+- **Sin la herramienta de soporte** (especificación §2.2): `$SP/l2/comprobar-pkg-soporte.sh` sobre ese `.pkg` dio «OK:
+  el .pkg no lleva la llave pública de soporte ni la herramienta» (expande el `.pkg`, pasa `strings` al servidor de
+  `Contents/MacOS` y busca archivos `*soporte*` o `*desbloqueo*`; contra el `.pkg` 0.18.0 da FALLA, como debe).
+- **Sin APK nuevo**: meseros 0.5.0 y cocina 0.1.0 no cambian (Fase G de Android).
+- **Para el propietario**:
+  - instalar el `.pkg` con «Servidor del restaurante» marcada (contraseña de administrador): el `host` respalda
+    (`…-antes-de-migrar.dump`) y aplica la `0032` al arrancar; desde entonces la `0032` es inmutable;
+  - la llave privada de desarrollo de soporte de `~/.adel-pos-dev/soporte/` ya no se usa: puede borrarla;
+  - la carpeta `~/.adel-pos-dev/unlock/` (el `.unlock` ya usado de la Fase F) y la instancia conservada
+    `~/.adel-pos-dev/instancias-l2/` (la Mensual ya liberada) se pueden borrar cuando quiera.
+- **Licencias de prueba al terminar**: la Prueba y la Mensual quedaron liberadas (Fase F); la Perpetua no se usó.
