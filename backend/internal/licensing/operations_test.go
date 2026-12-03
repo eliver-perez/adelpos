@@ -129,7 +129,6 @@ func TestClassifyOperation(t *testing.T) {
 		{"POST", "license/import", RowLicense, false},
 		{"POST", "license/deactivate", RowLicense, false},
 		{"POST", "license/time-check", RowLicense, false},
-		{"POST", "license/support-unlock", RowLicense, false},
 		// Lo que la tabla no lista y siempre se permite (L1-D6).
 		{"POST", "auth/login", RowAlways, false},
 		{"POST", "auth/pin-login", RowAlways, false},

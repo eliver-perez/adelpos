@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useState } from 'react';
 import { IconLabel } from '../../components/Icon';
 import { APIError } from '../../services/api';
 import {
@@ -11,17 +11,10 @@ import {
   clockWhyText,
   licenseStateExplanation,
   licenseStateLabels,
-  supportCodeGroups,
 } from '../../services/license';
 import type { LicenseSummary } from '../../services/license';
-import {
-  checkTimeWithInternet,
-  importSupportResponse,
-  requestSupportCode,
-  unlockWithSupportText,
-} from '../../services/licenseOperations';
-import type { SupportRequest } from '../../services/licenseOperations';
-import { errorMessage, notifyError, notifySuccess } from '../../services/notify';
+import { checkTimeWithInternet } from '../../services/licenseOperations';
+import { notifyError, notifySuccess } from '../../services/notify';
 
 // «Sistema detenido por la fecha y hora de la computadora» (etapa L1, Fase E; §6.2 de la especificación), en la
 // computadora principal. Debe quedar claro por qué se bloqueó: nunca se confunde con la licencia, la conexión ni los
@@ -31,7 +24,8 @@ import { errorMessage, notifyError, notifySuccess } from '../../services/notify'
 //  2. por qué se detiene;
 //  3. qué sí se puede hacer;
 //  4. cómo resolverlo: corregir el reloj (Mac y Windows), «Comprobar la hora con internet» (§6.3) y el desbloqueo de
-//     soporte (§6.4) con su código de solicitud, pegando la respuesta o importándola como archivo;
+//     soporte (§6.4; etapa L2: el archivo de desbloqueo del panel de licencias, que agrega la Fase B; el código de
+//     solicitud y la respuesta pegada de la L1 se retiraron en la Fase R);
 //  5. «Tu licencia está bien…», solo si la licencia está vigente o en tolerancia. Si también hay un problema de
 //     licencia, los dos se muestran por separado. En Tolerancia o Vencida se aclara que corregir la fecha y hora puede
 //     resolver también el aviso de la licencia (L1-D58: un salto al futuro sube la hora con la que Go calcula el
@@ -141,7 +135,6 @@ export function ClockBlockPage({
 function ClockSolutions({ onChanged }: { onChanged: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [mismatch, setMismatch] = useState('');
-  const [support, setSupport] = useState(false);
 
   async function check() {
     if (busy) return;
@@ -211,155 +204,8 @@ function ClockSolutions({ onChanged }: { onChanged: () => Promise<void> }) {
           <p>
             Si la hora de la computadora es correcta y el problema sigue, comunícate con soporte.
           </p>
-          {support ? (
-            <SupportUnlockPanel onChanged={onChanged} />
-          ) : (
-            <button type="button" className="secondary-button" onClick={() => setSupport(true)}>
-              <IconLabel icon="unlock">Desbloqueo de soporte</IconLabel>
-            </button>
-          )}
         </li>
       </ol>
-    </div>
-  );
-}
-
-// Desbloqueo de soporte sin internet (§6.4): el código de solicitud, corto y legible por teléfono; la respuesta se pega
-// como texto (por ejemplo, de WhatsApp) o se importa como archivo. Vale una sola vez, en esta computadora y dentro de
-// las 24 horas de la solicitud.
-export function SupportUnlockPanel({ onChanged }: { onChanged: () => Promise<void> }) {
-  const responseID = useId();
-  const [request, setRequest] = useState<SupportRequest | null>(null);
-  const [requestError, setRequestError] = useState('');
-  const [response, setResponse] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  async function load(renew: boolean) {
-    setBusy(true);
-    setRequestError('');
-    try {
-      setRequest(await requestSupportCode(renew));
-    } catch (error) {
-      setRequestError(errorMessage(error, 'No se pudo preparar el código de solicitud.'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  // Al abrir el desbloqueo se pide el código: el pendiente si sigue vigente o uno nuevo (lo decide Go).
-  useEffect(() => {
-    let active = true;
-    requestSupportCode(false)
-      .then((value) => {
-        if (active) setRequest(value);
-      })
-      .catch((error: unknown) => {
-        if (active)
-          setRequestError(errorMessage(error, 'No se pudo preparar el código de solicitud.'));
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  async function finish(unlocked: { clock: { blocked: boolean } }) {
-    setResponse('');
-    notifySuccess(
-      unlocked.clock.blocked
-        ? 'Se aplicó la respuesta de soporte, pero la hora de la computadora sigue siendo anterior. Corrígela.'
-        : 'Se aplicó la respuesta de soporte: el sistema se desbloqueó.',
-    );
-    await onChanged();
-  }
-
-  async function unlockText() {
-    if (busy || response.trim() === '') return;
-    setBusy(true);
-    try {
-      await finish(await unlockWithSupportText(response));
-    } catch (error) {
-      notifyError(error, 'No se pudo aplicar la respuesta de soporte.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function unlockFile() {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const imported = await importSupportResponse();
-      if (imported.result === 'unlocked') {
-        await finish(imported.unlock);
-      }
-    } catch (error) {
-      notifyError(error, 'No se pudo aplicar la respuesta de soporte.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="support-unlock form-stack" role="region" aria-label="Desbloqueo de soporte">
-      <p>
-        Dicta o envía este código a soporte. Te responderán con un texto o un archivo para
-        desbloquear esta computadora.
-      </p>
-      {requestError && (
-        <p className="clock-mismatch" role="alert">
-          {requestError}
-        </p>
-      )}
-      {request && (
-        <>
-          <p className="support-code" aria-label="Código de solicitud">
-            {supportCodeGroups(request.request_code).map((group, index) => (
-              <span key={index}>{group}</span>
-            ))}
-          </p>
-          <p className="muted text-sm">
-            Vale hasta el {request.expires_at_text} y solo para esta computadora.
-          </p>
-        </>
-      )}
-      <div className="button-row">
-        <button
-          type="button"
-          className="secondary-button"
-          disabled={busy}
-          onClick={() => void load(true)}
-        >
-          Pedir otro código
-        </button>
-      </div>
-      <label className="field" htmlFor={responseID}>
-        <span>Respuesta de soporte</span>
-        <textarea
-          id={responseID}
-          rows={4}
-          value={response}
-          spellCheck={false}
-          onChange={(event) => setResponse(event.target.value)}
-        />
-      </label>
-      <div className="button-row">
-        <button
-          type="button"
-          className="primary-button"
-          disabled={busy || response.trim() === ''}
-          onClick={() => void unlockText()}
-        >
-          <IconLabel icon="unlock">Desbloquear</IconLabel>
-        </button>
-        <button
-          type="button"
-          className="secondary-button"
-          disabled={busy}
-          onClick={() => void unlockFile()}
-        >
-          <IconLabel icon="arrow">Importar la respuesta</IconLabel>
-        </button>
-      </div>
     </div>
   );
 }

@@ -109,8 +109,6 @@ var localRoutes = []gateRoute{
 	{"POST", "license/import", "Fase B"},
 	{"POST", "license/identity/regenerate", "Fase B"},
 	{"POST", "license/time-check", "Fase C"},
-	{"POST", "license/support-request", "Fase C"},
-	{"POST", "license/support-unlock", "Fase C"},
 }
 
 // Prueba de completitud de la puerta (L1-D12): toda operación del puente del escritorio, del contrato y de las rutas

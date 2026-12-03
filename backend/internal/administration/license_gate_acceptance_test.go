@@ -140,7 +140,7 @@ func TestStageL1LicenseGateWithoutSession(t *testing.T) {
 		return denied
 	}
 	deniedBefore := countDenied()
-	for _, route := range []string{"license/time-check", "license/support-request", "license/support-unlock"} {
+	for _, route := range []string{"license/time-check"} {
 		_, err = service.Execute(ctx, administration.Request{Method: "POST", Path: "/api/v1/" + route, Body: []byte(`{}`),
 			DeviceID: admin.device, DeviceToken: admin.secret, SessionToken: admin.session, Local: false})
 		var fault *administration.Fault
@@ -152,9 +152,23 @@ func TestStageL1LicenseGateWithoutSession(t *testing.T) {
 	if denied := countDenied(); denied != deniedBefore {
 		t.Fatalf("las rutas de la hora desde la red quedaron como acceso denegado: %d antes, %d después", deniedBefore, denied)
 	}
-	reply := env.call(admin, "POST", "license/support-request", map[string]any{}, 200)
-	if code := fmt.Sprint(reply["request_code"]); len(code) != 29 || reply["expires_at_text"] == "" {
-		t.Fatalf("solicitud de soporte: %v", reply)
+	// Etapa L2, Fase R: las rutas del desbloqueo de soporte retirado ya no existen. Responden 404 como cualquier ruta
+	// desconocida, en la computadora principal y desde la red, con la hora bloqueada, y no quedan en la auditoría.
+	auditedBefore := env.scalar("SELECT count(*)::int FROM app.audit_events")
+	for _, route := range []string{"license/support-request", "license/support-unlock"} {
+		for _, local := range []bool{true, false} {
+			_, err = service.Execute(ctx, administration.Request{Method: "POST", Path: "/api/v1/" + route,
+				Body: []byte(`{"response":"eyJ.e30.firma","source":"text"}`), DeviceID: admin.device, DeviceToken: admin.secret,
+				SessionToken: admin.session, Local: local})
+			var fault *administration.Fault
+			if !errors.As(err, &fault) || fault.Status != 404 || fault.Code != "NOT_FOUND" {
+				t.Fatalf("%s (local %v): debía responder 404 y respondió %v", route, local, err)
+			}
+		}
+		env.fails(admin, "POST", route, map[string]any{}, 404, "NOT_FOUND")
+	}
+	if audited := env.scalar("SELECT count(*)::int FROM app.audit_events"); audited != auditedBefore {
+		t.Fatalf("las rutas retiradas dejaron %d registros en la auditoría", audited-auditedBefore)
 	}
 	clock.Set(last)
 	env.call(admin, "POST", "roles", map[string]any{"name": "Hora corregida", "permissions": []string{"accounts.read"}}, 200)

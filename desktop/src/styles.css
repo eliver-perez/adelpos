@@ -10130,22 +10130,6 @@ th[aria-sort='descending'] {
   color: var(--danger);
   font-weight: 600;
 }
-.support-unlock {
-  margin-top: 8px;
-  padding: 14px 16px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-}
-.support-code {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 26px;
-  font-weight: 650;
-  letter-spacing: 0.06em;
-  user-select: all;
-}
 .preparation-seat p {
   font-size: 14px;
   line-height: 1.5;

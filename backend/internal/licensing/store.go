@@ -70,9 +70,10 @@ type storedState struct {
 	// TrustedTime es la última hora confiable (§5.6) y TrustedSource su fuente.
 	TrustedTime   *time.Time `json:"last_trusted_time,omitempty"`
 	TrustedSource string     `json:"last_trusted_source,omitempty"`
-	// Support es la solicitud de desbloqueo de soporte pendiente y los números ya usados (Fase C, unlock.go).
-	Support   *supportState `json:"support_unlock,omitempty"`
-	UpdatedAt time.Time     `json:"updated_at"`
+	// Etapa L2, Fase R: la clave support_unlock (la solicitud del desbloqueo de soporte retirado) de un estado.json
+	// anterior se lee sin error, porque json.Unmarshal ignora las claves desconocidas, y desaparece en la siguiente
+	// escritura: ya no se escribe.
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func newStoredState() storedState {
@@ -90,7 +91,6 @@ func (state storedState) clone() storedState {
 		instant := *state.TrustedTime
 		copied.TrustedTime = &instant
 	}
-	copied.Support = state.Support.clone()
 	return copied
 }
 

@@ -45,7 +45,8 @@ export type Operation =
   | 'kitchen_coverage'
   | 'kitchen_save_unrouted'
   // Etapa L1 (Fase E): licencia del servidor principal (services/licenseOperations.ts). La solicitud sin internet y
-  // los archivos (.lic y la respuesta de soporte) son operaciones propias de Rust (license_files.rs), no rutas.
+  // los archivos de la licencia (.lic) son operaciones propias de Rust (license_files.rs), no rutas. (Etapa L2, Fase R:
+  // el desbloqueo de soporte de la L1 se retiró.)
   | 'license_status'
   | 'license_activate'
   | 'license_transfer'
@@ -53,8 +54,6 @@ export type Operation =
   | 'license_deactivate'
   | 'license_identity_regenerate'
   | 'license_time_check'
-  | 'license_support_request'
-  | 'license_support_unlock'
   | 'restaurant_draft_preview'
   | 'setup_status'
   // Etapa 9G (§5.1): versión del servidor, para avisar si es más viejo de lo que necesita la aplicación.

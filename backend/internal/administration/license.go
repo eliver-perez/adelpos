@@ -17,7 +17,7 @@ import (
 )
 
 // Rutas de la licencia de la etapa L1, Fase B (§3 de la especificación; contrato §8 a §10). Las de la hora (Fase C:
-// license/time-check, license/support-request y license/support-unlock) van en su propio archivo.
+// license/time-check) van en su propio archivo.
 //
 //   - GET license/status: el estado, con cualquier sesión (ver el estado no pide permiso, L1-D21). Con solo la
 //     credencial del dispositivo (Android en «¿Quién eres?»), el resumen: estado, entorno y si es una copia.

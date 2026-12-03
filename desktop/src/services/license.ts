@@ -517,15 +517,6 @@ function fileProblem(reason: unknown) {
   return 'El archivo de licencia no es válido para esta computadora y no se instaló. Tu licencia actual no cambió.';
 }
 
-const supportUnlockProblems: Record<string, string> = {
-  used: 'Esta respuesta de soporte ya se usó. Pide un código nuevo y envíalo a soporte.',
-  other_installation: 'Esta respuesta de soporte es de otra computadora.',
-  expired: 'La solicitud venció: vale 24 horas. Pide un código nuevo y envíalo a soporte.',
-  altered: 'La respuesta de soporte no es válida. Revisa que se haya copiado completa.',
-  not_requested:
-    'Esta respuesta no corresponde al código de esta computadora. Pide un código nuevo y envíalo a soporte.',
-};
-
 // licenseErrorText es el texto de un rechazo de la licencia, de los cupos o de la hora; null si el código no es de
 // la licencia (entonces se muestra el mensaje de Go de siempre).
 export function licenseErrorText(code: string, rawDetails: unknown): string | null {
@@ -607,13 +598,6 @@ export function licenseErrorText(code: string, rawDetails: unknown): string | nu
       return typeof details.server_time_text === 'string' && details.server_time_text !== ''
         ? `La fecha y hora de esta computadora no coinciden con la de internet. Corrígela a ${details.server_time_text} y vuelve a comprobar.`
         : 'La fecha y hora de esta computadora no coinciden con la de internet. Corrígela y vuelve a comprobar.';
-    case 'SUPPORT_UNLOCK_INVALID':
-      return (
-        supportUnlockProblems[String(details.reason)] ??
-        'La respuesta de soporte no es válida. Revisa que se haya copiado completa.'
-      );
-    case 'SUPPORT_UNLOCK_UNAVAILABLE':
-      return 'El desbloqueo de soporte no está disponible en esta versión. Comunícate con soporte.';
   }
   return null;
 }
@@ -664,8 +648,3 @@ export const clockLicenseMayClearText =
 
 export const clockLicenseSeparateText =
   'Es otro problema, aparte de la fecha y hora: corregir el reloj no lo resuelve.';
-
-// supportCodeGroups separa el código de solicitud en sus grupos para dictarlo por teléfono.
-export function supportCodeGroups(code: string) {
-  return code.split('-').filter((group) => group !== '');
-}

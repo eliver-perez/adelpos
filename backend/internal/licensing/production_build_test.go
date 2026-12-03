@@ -41,17 +41,17 @@ func TestProductionBuildFailsWithoutProductionKeys(t *testing.T) {
 	if err == nil {
 		t.Fatal("la compilación de producción compiló sin llaves de producción")
 	}
-	if !strings.Contains(output, "llaves-production.json") && !strings.Contains(output, "soporte-production.pub.json") {
+	if !strings.Contains(output, "llaves-production.json") {
 		t.Fatalf("la compilación de producción falló por otra causa:\n%s", output)
 	}
 
-	// Con llaves de producción (simuladas, fuera de la carpeta) compila: el único faltante son las llaves. Desde la
-	// Fase C también la pública de soporte (§6.4): sin ella tampoco compila.
+	// Con llaves de producción (simuladas, fuera de la carpeta) compila: el único faltante son las llaves. (Etapa L2,
+	// Fase R: ya no hay llave pública de soporte de producción; el desbloqueo de la hora es el .unlock del panel,
+	// firmado con las mismas llaves de licencias.)
 	directory := t.TempDir()
 	public := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
 	simulated := map[string]string{
-		"llaves-production.json":      `{"environment":"production","keys":[{"kid":"prueba-de-compilacion","environment":"production","public_key":"` + public + `"}]}`,
-		"soporte-production.pub.json": `{"environment":"production","keys":[{"kid":"prueba-de-compilacion","public_key":"` + public + `"}]}`,
+		"llaves-production.json": `{"environment":"production","keys":[{"kid":"prueba-de-compilacion","environment":"production","public_key":"` + public + `"}]}`,
 	}
 	overlayWith := func(names ...string) string {
 		replace := map[string]string{}
@@ -73,12 +73,8 @@ func TestProductionBuildFailsWithoutProductionKeys(t *testing.T) {
 		}
 		return overlayFile
 	}
-	output, err = build("-overlay", overlayWith("llaves-production.json"), "./internal/licensing", "./cmd/ad-el-pos-server")
-	if err == nil || !strings.Contains(output, "soporte-production.pub.json") {
-		t.Fatalf("sin la llave pública de soporte de producción no debe compilar:\n%s", output)
-	}
-	if output, err := build("-overlay", overlayWith("llaves-production.json", "soporte-production.pub.json"),
-		"./internal/licensing", "./cmd/ad-el-pos-server"); err != nil {
+	if output, err := build("-overlay", overlayWith("llaves-production.json"), "./internal/licensing",
+		"./cmd/ad-el-pos-server"); err != nil {
 		t.Fatalf("con llaves de producción, la compilación de producción debe compilar:\n%s", output)
 	}
 }

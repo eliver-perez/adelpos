@@ -4,7 +4,6 @@ package operations_test
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -100,44 +99,6 @@ func TestReviewR2DefectClockLoweringIsNotAtomicWithItsAudit(t *testing.T) {
 			!fixture.licenses.Start().TrustedTime().Equal(server.instant.UTC()) {
 			t.Fatalf("al reintentar, la baja se aplica con su auditoría: %d %s; license.clock_corrected: %d", retry.status,
 				retry.body, corrected)
-		}
-	})
-
-	t.Run("§6.4: la respuesta queda gastada y la hora baja aunque la petición falle, sin auditoría", func(t *testing.T) {
-		key := licensingtest.NewSupportKey(t)
-		fixture.service.SupportTrust = &key.Trust
-		defer func() { fixture.service.SupportTrust = nil }()
-		// Otra vez actividad con fecha futura y el reloj corregido.
-		real := fixture.clock.Now()
-		fixture.clock.Set(real.Add(30 * time.Hour))
-		fixture.allowed(t, "POST", "catalog/categories", map[string]any{"name": "R2 futuro soporte", "active": true}, 200)
-		future := fixture.manager.TrustedTime()
-		fixture.clock.Set(real)
-		if !fixture.manager.Clock().Blocked {
-			t.Fatal("preparación: el reloj corregido debía quedar bloqueado")
-		}
-		var request struct {
-			Code string `json:"request_code"`
-		}
-		_ = json.Unmarshal(fixture.allowed(t, "POST", "license/support-request", map[string]any{"renew": true}, 200).body, &request)
-		response := key.Respond(t, request.Code, fixture.clock.Now(), fixture.clock.Now())
-
-		failed := sendWhileAuditIsLocked(t, "license/support-unlock", map[string]any{"response": response, "source": "text"})
-		if failed.status == 200 {
-			t.Fatalf("preparación: con la auditoría bloqueada la petición debía fallar: %s", failed.body)
-		}
-		audited := fixture.count(t, "SELECT count(*)::int FROM app.audit_events WHERE action='license.support_unlocked'")
-		lowered := !fixture.manager.TrustedTime().Equal(future)
-		// La persona vio un error y vuelve a pegar la misma respuesta.
-		retry := fixture.send("POST", "license/support-unlock", map[string]any{"response": response, "source": "text"})
-		t.Logf("petición: %d %s; hora confiable antes %s, ahora %s; license.support_unlocked: %d; reintento: %d %s",
-			failed.status, failed.code, future.Format(time.RFC3339), fixture.manager.TrustedTime().Format(time.RFC3339), audited, retry.status, retry.body)
-		if audited == 0 && lowered {
-			t.Errorf("R2-1: la petición falló, la última hora confiable bajó sin license.support_unlocked y la respuesta " +
-				"quedó usada")
-		}
-		if retry.status == 400 && retry.details["reason"] == licensing.SupportReasonUsed {
-			t.Errorf("R2-1: al reintentar después del error, la respuesta ya se había gastado: %s", retry.body)
 		}
 	})
 }

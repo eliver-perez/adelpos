@@ -1354,14 +1354,14 @@ export async function installDriver(page: Page, options: DriverOptions = {}) {
   // Etapa L1 (Fase E): archivos de la licencia. Simula las operaciones cerradas de src-tauri/src/license_files.rs:
   // license_save_request pide a Go la solicitud .licreq (POST license/offline-request, fuera de la lista cerrada de
   // api.rs) y la «guarda» según la cola nextLicenseSave ('save' | 'cancel'; sin respuesta, guarda); license_import_file
-  // y license_import_unlock_file «eligen» el archivo de la cola nextLicenseFile / nextUnlockFile (una ruta o 'cancel'; sin
-  // respuesta, se cancela), lo leen con las mismas comprobaciones que Rust y lo envían a Go. El navegador nunca recibe una
-  // ruta ni el contenido, como con Rust.
+  // «elige» el archivo de la cola nextLicenseFile (una ruta o 'cancel'; sin respuesta, se cancela), lo lee con las mismas
+  // comprobaciones que Rust y lo envía a Go. El navegador nunca recibe una ruta ni el contenido, como con Rust. (Etapa
+  // L2, Fase R: la respuesta del desbloqueo de soporte de la L1 se retiró.)
   const licenseFolder = mkdtempSync(join(tmpdir(), 'adel-license-e2e-'));
   page.on('close', () => {
     rmSync(licenseFolder, { recursive: true, force: true });
   });
-  const licenseChoices = { save: [] as string[], license: [] as string[], unlock: [] as string[] };
+  const licenseChoices = { save: [] as string[], license: [] as string[] };
   const savedLicenseRequests: SavedLicenseRequest[] = [];
   function readChosenFile(path: string, extension: string, limit: number, wrongFile: string) {
     if (!isAbsolute(path) || extname(path).toLowerCase() !== extension || !existsSync(path)) {
@@ -1398,34 +1398,19 @@ export async function installDriver(page: Page, options: DriverOptions = {}) {
       savedLicenseRequests.push({ action, fileName, content: String(response.body.content) });
       return { status: 200, body: { result: 'saved', file_name: fileName } };
     }
-    if (command === 'license_import_file' || command === 'license_import_unlock_file') {
-      const unlock = command === 'license_import_unlock_file';
-      const path = (unlock ? licenseChoices.unlock : licenseChoices.license).shift() ?? 'cancel';
+    if (command === 'license_import_file') {
+      const path = licenseChoices.license.shift() ?? 'cancel';
       if (path === 'cancel') return { status: 200, body: { result: 'cancelled' } };
-      const chosen = unlock
-        ? readChosenFile(
-            path,
-            '.desbloqueo',
-            16 * 1024,
-            'Elige la respuesta de soporte (un archivo terminado en .desbloqueo).',
-          )
-        : readChosenFile(
-            path,
-            '.lic',
-            64 * 1024,
-            'Elige el archivo de licencia (un archivo terminado en .lic) que te enviaron.',
-          );
+      const chosen = readChosenFile(
+        path,
+        '.lic',
+        64 * 1024,
+        'Elige el archivo de licencia (un archivo terminado en .lic) que te enviaron.',
+      );
       if ('problem' in chosen) return reject(chosen.problem!);
-      const response = unlock
-        ? await request('POST', 'license/support-unlock', { response: chosen.text, source: 'file' })
-        : await request('POST', 'license/import', { license: chosen.text });
+      const response = await request('POST', 'license/import', { license: chosen.text });
       if (response.status !== 200) return response;
-      return {
-        status: 200,
-        body: unlock
-          ? { result: 'unlocked', unlock: response.body }
-          : { result: 'imported', license: response.body },
-      };
+      return { status: 200, body: { result: 'imported', license: response.body } };
     }
     throw new Error('Comando de prueba no autorizado');
   }
@@ -1753,7 +1738,6 @@ export async function installDriver(page: Page, options: DriverOptions = {}) {
       writeFile: writeLicenseFile,
       nextSave: (choice: 'save' | 'cancel') => licenseChoices.save.push(choice),
       nextLicenseFile: (path: string) => licenseChoices.license.push(path),
-      nextUnlockFile: (path: string) => licenseChoices.unlock.push(path),
       requests: savedLicenseRequests,
     },
     // Etapa 9H (fase D): diálogos, preparación simulada, paquetes sintéticos y lo anotado en Go.
