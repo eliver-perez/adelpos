@@ -12,8 +12,10 @@ import {
   licenseStateExplanation,
   licenseStateLabels,
   licenseTypeLabel,
+  licenseUnlockCapability,
   notActivated,
   seatLabels,
+  unlockFileHelpText,
 } from '../../services/license';
 import type { LicenseStatus, LicenseSummary } from '../../services/license';
 import {
@@ -26,7 +28,9 @@ import type { OfflineAction } from '../../services/licenseOperations';
 import type { SessionsSummary } from '../../services/models';
 import { notifyError, notifySuccess } from '../../services/notify';
 import { countLabel } from '../../services/plural';
+import { serverHas } from '../../services/serverCapabilities';
 import { ActivationPanel } from './ActivationPanel';
+import { UnlockFileImport } from './UnlockFileImport';
 
 // Configuración › Licencia (etapa L1, Fase E; §7 de la especificación). Ver el estado no pide permiso (L1-D21); los
 // botones, solo con «Administrar la licencia» (Go lo vuelve a exigir). Los cupos en uso salen de sessions-summary, que
@@ -99,9 +103,25 @@ export function LicensePage({
               Cambiar la licencia requiere el permiso «Administrar la licencia».
             </p>
           )}
+          {/* Etapa L2, Fase B: con cualquier sesión, como en la pantalla de la fecha y hora (Go exige la computadora
+              principal); solo con una licencia a la cual aplicarlo y con un servidor que anuncia license-unlock-v1. */}
+          {mainComputer && status.license && serverHas(licenseUnlockCapability) && (
+            <TimeUnlockPanel onChanged={changed} />
+          )}
         </>
       )}
     </>
+  );
+}
+
+// TimeUnlockPanel es «Desbloqueo de la fecha y hora» de Configuración › Licencia (etapa L2, Fase B): el mismo archivo
+// de desbloqueo que se importa en la pantalla «Sistema detenido por la fecha y hora de la computadora».
+function TimeUnlockPanel({ onChanged }: { onChanged: () => Promise<void> }) {
+  return (
+    <section className="surface panel form-stack" aria-labelledby="license-unlock-title">
+      <h2 id="license-unlock-title">Desbloqueo de la fecha y hora</h2>
+      <UnlockFileImport description={unlockFileHelpText} onChanged={onChanged} />
+    </section>
   );
 }
 

@@ -3,8 +3,8 @@ import { api, APIError, rejectionOf } from './api';
 import type { LicenseClock, LicenseStatus, SeatUsage } from './license';
 
 // Operaciones de la licencia del escritorio (etapa L1, Fase E). Las rutas están en la lista cerrada de api.rs; la
-// solicitud sin internet y los archivos (.lic y la respuesta de soporte) los manejan las operaciones propias de Rust de
-// license_files.rs: React nunca recibe una ruta ni el contenido de un archivo. Los textos de cada rechazo los pone
+// solicitud sin internet y los archivos (.lic y, desde la etapa L2, el .unlock) los manejan las operaciones propias de
+// Rust de license_files.rs: React nunca recibe una ruta ni el contenido de un archivo. Los textos de cada rechazo los pone
 // services/api.ts con services/license.ts.
 
 export function readLicenseStatus() {
@@ -128,4 +128,21 @@ export type LicenseImport =
 // importLicenseFile es «Importar archivo de licencia»: Rust abre el diálogo, lee el .lic y lo envía a Go.
 export async function importLicenseFile() {
   return (await bridge('license_import_file')) as LicenseImport;
+}
+
+// Etapa L2, Fase B: «Importar archivo de desbloqueo» (POST license/time-unlock, capacidad license-unlock-v1). Rust abre el
+// diálogo, lee el .unlock y lo envía a Go, que lo verifica y lo aplica (contrato de licencias §9.3).
+export interface TimeUnlock {
+  accepted: boolean;
+  unlock_id: string;
+  issued_at: string;
+  previous_last_activity_time: string | null;
+  last_activity_time: string;
+  clock: LicenseClock;
+}
+
+export type TimeUnlockImport = { result: 'cancelled' } | { result: 'unlocked'; unlock: TimeUnlock };
+
+export async function importUnlockFile() {
+  return (await bridge('license_import_unlock_file')) as TimeUnlockImport;
 }

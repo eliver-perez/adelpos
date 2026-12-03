@@ -27,6 +27,9 @@ export const auditActionLabels: Record<string, string> = {
   'license.support_requested': 'Código de desbloqueo de soporte pedido',
   'license.support_unlocked': 'Desbloqueo de soporte aplicado',
   'license.support_unlock_rejected': 'Desbloqueo de soporte rechazado',
+  // Etapa L2 (Fase B): el archivo de desbloqueo de la hora (.unlock).
+  'license.time_unlocked': 'Archivo de desbloqueo aplicado',
+  'license.time_unlock_rejected': 'Archivo de desbloqueo rechazado',
   'license.state_changed': 'Estado de la licencia cambiado',
   // Etapa 9G (fase B): emparejamiento y administración de terminales.
   'device.pairing_requested': 'Terminal nueva pidió su código',
