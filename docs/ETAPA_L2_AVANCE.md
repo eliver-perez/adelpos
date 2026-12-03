@@ -126,6 +126,38 @@ grace_days, grace_ends_at}` dentro de `license`, solo en `license/status` (no en
   binario y sus ayudantes, para que un reinicio de la Mac no la pierda. `Load` no rellena `app.license_used_unlocks`
   desde `estado.json` en una base nueva: vale la unión de las dos copias (L2-D13), así que el `.unlock` sigue gastado.
 
+- **L2-D15 · Revisión independiente** (sin hallazgos de severidad alta ni media): se aplican sus dos parches de
+  severidad baja. **REV-1**: si `estado.json` se pierde después de un desbloqueo, la semilla de la auditoría (L1-D15) ya
+  no vuelve a poner la hora en el futuro con la actividad que un `.unlock` aceptado ya corrigió (no pasa del mayor
+  `previous_trusted_time` de `app.license_used_unlocks`); no abre ninguna puerta porque exige un desbloqueo firmado y
+  aceptado. **REV-2**: `Manager.ReplaceTrustedTime` pasa a un archivo de pruebas y una guardia comprueba que en el código
+  que se compila solo `AcceptUnlock` puede bajar la hora. Las observaciones O-1 a O-6 quedan como límites documentados:
+  O-1 (una respuesta que repite la licencia instalada también sube la hora con su `server_time`; solo lo protege el
+  TLS; es parte del riesgo de L2-D1), O-2 (las escrituras de la base con el candado del gestor tomado; ver la Fase X),
+  O-3 (restaurar un respaldo hecho con la fecha adelantada vuelve a detener el sistema después de un desbloqueo: diseño
+  de la R2 de la L1), O-4 (la ventana de 24 h permite atrasar la hora hasta el `issued_at` una vez, como el contrato),
+  O-5 (`expires_at > issued_at` no se comprueba al verificar, como la referencia; la `0032` lo exige) y O-6 (la
+  auditoría se confirma antes de aplicar, patrón R2-1).
+- **L2-D16 · Lista del propietario (Fase F) completa** el 03/12/2026: el propietario agregó `cloud` (agregado) a la
+  Mensual («Antojos Doña Chole») y la instancia mostró «Agregado activo hasta el 23 de diciembre de 2026 a las
+  3:26 p.m.»; generó el `.unlock` y la instancia lo aceptó, se desbloqueó y lo rechazó la segunda vez; quitó `cloud` y
+  la instancia volvió a «No incluido» (revisión 5); al final se liberó la Mensual (revisión 6, `revoked`/`deactivated`).
+- **L2-D17 · Documentación y versión (Fase G)**: versión 0.19.0 (esquema 32, `min_client_versions` sin cambio,
+  Android sin versión nueva); la lista de capacidades de `docs/API_V1.md` incluye también `kitchen-coverage-v1` y
+  `table-unions-v1`, que faltaban desde la K1.1 y la M1; `CLAUDE.md` remite las cifras al avance. Quedan sin tocar, para
+  no cambiar el código de las aplicaciones: la KDoc de `LicenseSummary.kt` («Hora del equipo incorrecta») y el texto del
+  cupo de caja de `LicenseMessages.kt` (L2-D11).
+- **L2-D18 · Fase X** (dos fallas de las uniones, cada una demostrada antes de corregirla): (1) el 503
+  `LICENSE_STATE_NOT_SAVED` al importar una licencia era una espera circular que ya existía desde la L1: el gestor
+  escribía en la base con su candado tomado por el pool de las peticiones, y las peticiones esperaban ese candado con
+  una conexión tomada; con todas las conexiones ocupadas, todo el servidor se detenía 5 s. El gestor usa ahora su propio
+  pool de 3 conexiones (`licensing.OpenPoolProbe`, en `serveHTTP`: `serve` y el `host` de macOS y Windows), con la misma
+  configuración y sin cambiar el orden ni la atomicidad de sus escrituras; `TestManagerWritesDoNotWaitForRequestConnections`
+  lo prueba. Atiende también la observación O-2 de la revisión. (2) `workflow-stage9g-two-terminals` tenía una carrera
+  de la propia prueba (también en la 0.18.0): «Conservar mis productos nuevos» podía llegar antes de que la terminal A
+  recibiera por su canal de eventos (cada 750 ms) la cuenta que guardó B; la prueba ahora espera esa revisión. Las
+  corridas largas de la Fase X durante la noche no valen (la Mac se durmió); la regresión final corre con `caffeinate`.
+
 ## Fase 0 · Verificación y diferencias con la L1
 
 Árbol `$SP/wt/l2-0` (rama `etapa-l2-0`, desde `d4a6310`), `ISO_TAG=Z`. Fase de solo lectura: **sin cambios de código ni
@@ -2083,3 +2115,543 @@ la orden lo regresa sola a la hora real.
   con la misma regla; no se abrió el escritorio.
 - **El panel** (la computadora en «Computadoras y transferencias», la auditoría del agregado): lo ve el propietario.
 - La consulta automática diaria no se esperó.
+
+## Revisión independiente · El `.unlock` y la última hora confiable (02–03/12/2026)
+
+Revisor independiente de la §0 de la especificación («la verificación del `.unlock` y los cambios a la última hora
+confiable»). Árbol `$SP/wt/l2-rev`, rama `etapa-l2-rev` desde `etapa-l2-merge` `ad360980` (A, B, C, D, E y R unidas);
+`ISO_TAG=V`. No corregí código del producto: cada hallazgo tiene su prueba que falla y su parche en `$SP/l2/revisor/`.
+En la rama solo quedan pruebas que pasan.
+
+Leí la especificación, el contrato v1.1.1 (§3, §5.6, §6, §8.1, §9.3 y §10), el verificador de referencia
+`contracts/licencias/v1/verify/unlock.go` y solo la sección «Decisiones» del avance (L2-D1 a L2-D13 y D-1 a D-14 de la
+Fase 0). No leí los resúmenes de las fases antes de revisar el código.
+
+### Hallazgos
+
+| Id    | Severidad | Resumen                                                                                                                                             | Prueba (falla sin el parche)                                            | Parche                                |
+| ----- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------- |
+| REV-1 | Baja      | Perder `estado.json` después de un desbloqueo lo deshace: la semilla de la auditoría vuelve a poner la hora adelantada y el archivo ya está gastado | `review_l2_rev1_test.go` · `TestReviewL2LostStateDoesNotUndoTheUnlock`  | `REV-1-semilla-tras-desbloqueo.patch` |
+| REV-2 | Baja      | `Manager.ReplaceTrustedTime` sigue exportado sin ningún uso: baja la hora a cualquier instante sin `.unlock` y sin las comprobaciones de D-14       | `review_l2_rev2_test.go` · `TestReviewL2OnlyTheUnlockLowersTrustedTime` | `REV-2-replace-trusted-time.patch`    |
+
+No encontré ningún caso de severidad alta ni media: ningún `.unlock` se acepta cuando no debe, nada sin firma sube o
+baja la hora fuera de lo que decidió L2-D1 y no encontré fallas de atomicidad ni de concurrencia en la importación.
+
+#### REV-1 (baja) · Perder `estado.json` después de un desbloqueo lo deshace
+
+- **Qué pasa**:
+  - Mientras la computadora tuvo la fecha adelantada, todo lo que registró quedó en `app.audit_events` con
+    `occurred_at` en el futuro.
+  - El desbloqueo corrige las dos copias de la hora, pero esa actividad sigue en la auditoría.
+  - Al arrancar, si `estado.json` falta, se apartó como dañado o no se pudo leer, `Load` usa la semilla
+    `max(audit_events.occurred_at)` (L1-D15, `manager.go:394` `readDatabaseTime` con `stateMissing` y `:416` `applyDatabaseTimeLocked`).
+  - Esa semilla vuelve a subir la última hora confiable a la fecha adelantada, y el sistema queda otra vez en «Hora no
+    confiable».
+  - El `unlock_id` ya está gastado en la base, así que el mismo archivo ya no sirve. En la práctica, el archivo quedó
+    gastado sin cambiar la hora: hace falta pedir otro al propietario.
+- **Cómo se reproduce**: `unlockHarness`, actividad de la auditoría en la fecha adelantada, desbloqueo aceptado y un
+  minuto del trabajador. Después hay dos casos:
+  - se borra `estado.json` y se reinicia;
+  - `estado.json` es ilegible al arrancar (`chmod 0`) y vuelve a ser legible en el siguiente minuto (camino R1-1). En
+    este caso la hora adelantada de la semilla se une además al `estado.json` recuperado (`ensureStateLocked`).
+
+  En los dos casos falla con «la hora confiable volvió a 2026-12-05 12:00:00».
+
+- **Parche** (`manager.go`, solo `readDatabaseTime` y `applyDatabaseTimeLocked`):
+  - cuando se lee la semilla, se leen también los desbloqueos usados de la base;
+  - la semilla no sube la hora si no pasa del mayor `previous_trusted_time` de los desbloqueos aceptados (la unión de
+    las dos copias). Ese valor es la actividad que un desbloqueo ya corrigió.
+- **Por qué este parche y no otro**:
+  - Una actividad posterior a esa hora sigue contando. La actividad legítima de después del desbloqueo ya está en la
+    copia de la base, que sube cada minuto.
+  - No cambia nada en una instalación que nunca aceptó un desbloqueo.
+  - No abre una forma nueva de bajar la hora: para que la semilla importe, hay que perder `estado.json` y además tener
+    la copia de la base atrasada. Eso ya es el límite conocido de L2-D13 y R2-3 (borrar `estado.json` y restaurar la
+    base).
+  - Descarté ignorar también la copia de la base con la misma regla: dejaría bajar la hora a quien pone un
+    `estado.json` viejo.
+- **Verificado con el parche**:
+  - `go-int ./internal/licensing` completo pasa;
+  - `go-int ./internal/administration` y `./internal/operations` pasan con
+    `ISO_RUN='TestStageL2|TestStageL1License|TestReviewR2'` (desbloqueo, «Comprobar la hora», R2 de la hora).
+- **Decisión para el coordinador**: el parche cambia la regla de la semilla de la R2 de la L1 («se usa solo si falta
+  alguna de las dos copias») solo para la actividad que ya corrigió un desbloqueo. Si se prefiere no tocarla, hay que
+  documentarlo como límite conocido en `DESBLOQUEO_SOPORTE.md`: no se debe borrar `estado.json` después de un
+  desbloqueo.
+
+#### REV-2 (baja) · Un camino exportado para bajar la hora sin `.unlock`
+
+- **Qué pasa**:
+  - `Manager.ReplaceTrustedTime(instant, ReplaceBySupportUnlock)` (`manager.go:838-872`) era la mitad «aplicar» de la
+    §6.3 y del desbloqueo de soporte de la L1. Desde la L2 nadie la llama fuera de las pruebas (`manager_test.go`,
+    `review_r2_fixes*_test.go`, `store_unix_test.go`).
+  - Sigue exportada en el código que se compila. Baja las dos copias a **cualquier** instante, sin archivo firmado y
+    sin las comprobaciones de D-14: no mira `copied` ni `machineUnverified`.
+  - Es justo el tipo de puerta que la §2.2 de la especificación pide quitar: «que no quede ningún camino del
+    desbloqueo viejo».
+  - Además, el comentario de `DatabaseProbe.ReplaceTrustedTimeCopy` (`manager.go:39-40`) todavía nombra
+    `AcceptSupportUnlock`.
+- **Prueba**: una guardia que analiza el código que se compila con `go/parser` (sin los `_test.go`). Solo
+  `AcceptUnlock` puede llamar a `replaceTrustedTimeLocked`, y solo esta a `ReplaceTrustedTimeCopy`. Hoy falla con
+  `[AcceptUnlock ReplaceTrustedTime]`.
+- **Parche**: mueve `ReplaceTrustedTime` sin cambios a `replace_trusted_time_test.go`, porque las pruebas de la R2 la
+  siguen usando para preparar una hora baja. También corrige los dos comentarios de `manager.go`.
+- **Verificado**:
+  - compila para macOS y Windows (`go vet` con y sin `integration`);
+  - `go-int ./internal/licensing` completo pasa, con los dos parches juntos;
+  - los dos parches se aplican en cualquier orden.
+
+### Observaciones sin parche (para decidir o documentar)
+
+- **O-1 · L2-D1: «con su licencia aceptada» no protege el `server_time`**.
+  - `Manager.Accept` devuelve sin error cuando llega otra vez la licencia ya instalada («un reintento: no cambia nada»).
+  - Por eso una respuesta que **repite** la licencia vigente, copiada de `vigente.lic` o de una respuesta anterior,
+    cuenta como aceptada, y su `server_time` sube la hora.
+  - Lo demostré con un servidor intermedio que repite la licencia de la activación con `server_time` +30 días: la hora
+    confiable sube 30 días y el sistema queda detenido. La prueba es `$SP/l2/revisor/demo/review_l2_o1_replay_test.go`
+    y no va en la rama.
+  - La firma no cubre el `server_time`: solo lo protege el TLS. Lo mismo vale para quien cambie `license_server_url` en
+    `server.json` a un servidor con un certificado público válido. Pero quien puede editar `server.json` ya puede
+    adelantar el reloj y detener el sistema igual.
+  - El contrato lo permite (§5.6 y la guía, §6 paso 4) y L2-D1 aceptó el riesgo. Propongo que el aviso al propietario
+    lo diga así: «cualquiera que pueda responder en lugar del servidor de licencias puede adelantar la hora; se
+    resuelve con un `.unlock`; la protección completa es la propuesta de firmar el `server_time` en la V1.2».
+- **O-2 · `AcceptUnlock` escribe en la base con `manager.mutex` tomado**.
+  - Lo hace en los pasos 1 y 3, cada uno con hasta 5 s de plazo, como `Accept` desde la L1. Mientras tanto,
+    `Status`/`Clock`, y con ellas la puerta de todas las terminales, esperan.
+  - Es raro, y casi siempre ocurre con el sistema detenido (nada pasa la puerta), así que no lo corregí.
+- **O-3 · Restaurar un respaldo de la base hecho mientras la fecha estaba adelantada vuelve a detener el sistema**
+  después de un desbloqueo.
+  - Pasa porque vale la mayor de las dos copias (R2-3: un respaldo nunca baja la hora), y el archivo ya está gastado.
+  - Es el diseño, y no se puede distinguir de forma segura de un `estado.json` viejo puesto a propósito (ver REV-1).
+  - Conviene una línea en `DESBLOQUEO_SOPORTE.md`: «después de restaurar un respaldo puede hacer falta otro archivo».
+- **O-4 · Ventana de 24 horas**.
+  - Un archivo emitido a la hora R e importado más tarde, dentro de sus 24 h, deja la hora confiable en R. Así permite
+    atrasar el reloj hasta R una vez, y registrar con fecha hasta 24 h atrás o alargar 24 h una licencia que vence en
+    ese lapso.
+  - Lo permiten el contrato (§9.3, «nunca a un momento anterior al de su emisión») y D-6: se importa aunque el reloj no
+    esté detenido y con cualquier sesión.
+  - Lo anoto para el aviso al propietario: el archivo se entrega solo a quien lo va a usar en el momento.
+- **O-5**:
+  - `VerifyUnlock`, igual que la referencia, no comprueba `expires_at = issued_at + 24 h` ni `expires_at > issued_at`.
+  - La `0032` sí exige `expires_at > issued_at` (CHECK). Con un archivo firmado así, que el servidor nunca emite, la
+    importación se aplicaría en `estado.json`, pero la fila de la base fallaría en cada `Flush`, para siempre y solo en
+    la bitácora.
+  - Sin parche: el contrato manda y la referencia acepta lo mismo.
+- **O-6 · Patrón R2-1 de la L1**. La auditoría `license.time_unlocked` (`success=true`) se confirma antes de aplicar. Un
+  corte justo en medio deja una auditoría de un desbloqueo que no se aplicó, aunque el archivo sigue sin usar. Es un
+  riesgo ya aceptado en la L1.
+
+### Lo que revisé y está bien
+
+- **`VerifyUnlock` / `parseUnlock` contra la §9.3 y la referencia** (`unlockverify.go`). Son iguales a la referencia
+  línea por línea:
+  - el orden de las comprobaciones y los códigos;
+  - el encabezado exacto con `typ` `adelpos-unlock+jws`: una licencia como desbloqueo y un desbloqueo como licencia dan
+    `invalid_header`;
+  - el `kid` de confianza **para el entorno de la versión**, y `environment` igual al de la llave;
+  - el contenido exacto de 10 campos: uno de más o de menos es `invalid_content`;
+  - `schema_version` exactamente `1.1` (`1.0` inválido y `2` incompatible);
+  - los UUID en minúsculas y el `server_id` v4;
+  - los instantes UTC con `Z` y de 0 a 9 decimales, sin desfase;
+  - la ventana `[issued_at − 10 min, expires_at)` con la **hora local**, no el ahora efectivo;
+  - `latest` nil da `other_activation`.
+
+  Los 23 `unlock_cases` de `vectors.json` pasan (`vectors_test.go`). `openJWS` es la misma, base64url canónico
+  incluido.
+
+- **La aceptación en el gestor** (`unlockaccept.go`):
+  - D-14 se comprueba primero: identidad, instalación copiada, huella sin comprobar y estado del disco. La licencia
+    aceptada más reciente es `manager.license`.
+  - Los usados son la unión de `estado.json` y la base, y la base se vuelve a leer en **cada** importación. Sin base no
+    se acepta nada (503).
+  - El orden de escritura es: copia de la base → `estado.json` atómico, con la hora y el `unlock_id` juntos → fila de
+    la base. Revisé cada falla y cada corte. `writeAtomic` no tiene ningún error después del `rename`, así que no puede
+    quedar escrito y «fallado».
+  - La vuelta atrás de la copia de la base, y el caso en que también falla (prueba nueva).
+  - `Flush`/`Load` completan la fila pendiente.
+- **Concurrencia**:
+  - `timeMutex` → `mutex` es el mismo orden en `Load`, `Flush`, `retryDatabaseTime`, `CheckUnlock`, `AcceptUnlock` y
+    `ReplaceTrustedTime`. `Accept` y `Status` solo toman `mutex`, y ningún camino toma `mutex` → `timeMutex`.
+  - Dos importaciones a la vez dan una aceptada y otra «ya usado», en el gestor y en la ruta (`timeUnlockMutex`).
+  - Prueba nueva con `-race`: una subida de la copia de la base que quedó pendiente con la fecha adelantada corre a la
+    vez que el desbloqueo, el trabajador, la puerta, `Accept` y otras importaciones. Esa subida nunca llega después del
+    desbloqueo. Comprobé que la prueba detecta el defecto: con `AcceptUnlock` sin `timeMutex`, falla.
+- **Quién sube y quién baja la hora**:
+  - Suben `ObserveTime` y la carga de la base.
+  - `ObserveTime` tiene tres fuentes:
+    - el `server_time` de `acceptResponse` (solo después de `Accept` sin error, L2-D1);
+    - la puerta, con la hora local de una operación con fecha;
+    - el trabajador, con el reloj local.
+  - `Accept` sube con el `issued_at` firmado. `Load` sube con la copia de la base y la semilla.
+  - El `server_time` del desafío solo lo lee `Client.ServerTime`, y `completeTimeCheck` solo escribe la auditoría: ni
+    sube, ni baja, ni quita el bloqueo.
+  - Las respuestas de error y las cabeceras (`Retry-After`, `Date`) nunca llegan a la hora.
+  - Bajar la hora solo lo hace `replaceTrustedTimeLocked`, desde `AcceptUnlock`, más el resto de REV-2.
+- **Un `.unlock` no alarga nada** (prueba nueva):
+  - con una suscripción vencida y un archivo emitido después, sigue «Vencida» y `cloud` sigue inactiva, también con el
+    reloj 10 minutos atrás (el ahora efectivo nunca baja de `issued_at`);
+  - un desbloqueo aceptado nunca deja el sistema detenido por sí mismo, en los extremos de la ventana (prueba nueva).
+- **La instalación que bajó su hora con la 0.18.0 conserva lo que tiene**:
+  - `validate()` no revisa la fuente, y `internet_check` sigue en `knownTrustedSources`;
+  - la clave `support_unlock` vieja se ignora sin error y desaparece en la siguiente escritura;
+  - con las dos copias, la semilla no se lee (prueba de la Fase C, `TestL2LegacyInternetCheckTimeIsKept`).
+- **El desbloqueo de soporte viejo**:
+  - no quedan rutas: `license/support-*` responde 404 por R-7;
+  - no quedan ni la llave pública, ni la herramienta, ni la verificación;
+  - `licensetest` y `licensingtest` solo los importan las pruebas y `cmd/license-test`, nunca el servidor;
+  - la respuesta vieja se rechaza (`unknown_kid` o `invalid_content`).
+
+  Solo quedan `ReplaceTrustedTime` y un comentario (REV-2).
+
+- **La ruta `license/time-unlock`**:
+  - Solo atiende la escucha local: `Request.Local` es loopback y no `FromNetwork`. Desde la red responde 409
+    `LICENSE_LOCAL_ONLY` sin `access.denied`.
+  - El cuerpo se lee con `DisallowUnknownFields`, y el archivo se limita a 16 KiB.
+  - Corre después de confirmar la transacción de la petición, así que no tiene ningún lock consultivo tomado. La
+    auditoría va en su propia transacción corta, y con 7820148311 nunca se publica nada, porque la ruta no lo toma.
+  - Los rechazos solo publican `details.reason` agrupado y un mensaje fijo, aunque el gestor entregue el contenido
+    firmado para la auditoría (prueba nueva).
+- **`0032`**:
+  - solo agrega `app.license_used_unlocks`;
+  - `ON CONFLICT DO NOTHING`, sin actualizar ni borrar filas;
+  - Mantenimiento («Quitar datos de prueba») no la toca.
+- **Los locks de la Fase D** (vistazo): `CashOperation` toma 7820148311 después del manejador, como `Capture`, y con él
+  tomado solo borra el comandero de la terminal, sin eventos ni otro lock.
+
+### Lo que no pude verificar
+
+- **Las pantallas**, Playwright y el comando de Rust. Estaban fuera del alcance: el comando solo lo leí por encima.
+- **El `.pkg`** (Fase G): que no lleve la llave ni la herramienta.
+- **Una restauración real de un respaldo de PostgreSQL** (O-3 y REV-1): lo simulé con la base simulada del gestor. El
+  parche REV-1 sí corrió contra PostgreSQL en `go-int`.
+- **Windows en ejecución**: solo `go vet` con `GOOS=windows`.
+
+### Pruebas que se ejecutaron
+
+| Prueba                                                                                                                         | Resultado                                                                                                    |
+| ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `go test -race -count=5 -run TestReviewL2Unlock ./internal/licensing` (las 4 nuevas de `review_l2_test.go`)                    | Pasan                                                                                                        |
+| Mutación: `AcceptUnlock` sin `timeMutex`, `TestReviewL2UnlockAgainstConcurrentTimeWriters` `-count=3`                          | Falla (rondas 0 y 5: «una subida vieja dejó la copia de la base en el futuro»), como debe; código restaurado |
+| `TestReviewL2UnlockRejectionsLeakNothing` (`./internal/administration`)                                                        | Pasa                                                                                                         |
+| `TestReviewL2LostStateDoesNotUndoTheUnlock` sin parche / con REV-1                                                             | Falla (los 2 casos) / pasa                                                                                   |
+| `TestReviewL2OnlyTheUnlockLowersTrustedTime` sin parche / con REV-2                                                            | Falla / pasa                                                                                                 |
+| `go-int ./internal/licensing` con REV-1                                                                                        | Pasa (24 s)                                                                                                  |
+| `go-int ./internal/administration ./internal/operations`, `ISO_RUN='TestStageL2\|TestStageL1License\|TestReviewR2'`, con REV-1 | Pasan (46 s y 118 s)                                                                                         |
+| `go-int ./internal/licensing` con REV-1 y REV-2 juntos                                                                         | Pasa (25 s)                                                                                                  |
+| `go vet` con `GOOS=windows` y `-tags=integration` con REV-2                                                                    | Pasa                                                                                                         |
+| Demostración O-1 (`demo/review_l2_o1_replay_test.go`, fuera de la rama)                                                        | Se reproduce: hora +30 días, sistema detenido                                                                |
+| `iso.sh go-unit` en `etapa-l2-rev` con las pruebas nuevas                                                                      | Aprobado                                                                                                     |
+| `go-int ./internal/licensing`, `ISO_RUN=TestReviewL2` (con la etiqueta `integration`)                                          | Pasa                                                                                                         |
+| `format` / `fmt-check`                                                                                                         | Sin cambios / pasa; md5 de la especificación igual antes y después                                           |
+
+No usé Go temporal, emuladores ni el servidor de licencias real. No leí los códigos de prueba.
+
+### Commits (rama `etapa-l2-rev`)
+
+- `95ff7099` etapa L2 revisión: pruebas del desbloqueo de hora (ventana sin bloqueo, no alarga la licencia ni cloud,
+  doble falla al guardar y concurrencia con las subidas de la hora). Archivo:
+  `backend/internal/licensing/review_l2_test.go`.
+- `876d6335` etapa L2 revisión: el rechazo de un archivo de desbloqueo solo publica el motivo agrupado. Archivo:
+  `backend/internal/administration/review_l2_unlock_test.go`.
+
+### Decisiones propuestas
+
+- **Decisión propuesta (REV-1)**: aplicar el parche. La semilla de la auditoría no vuelve a subir la hora con la
+  actividad que ya corrigió un desbloqueo aceptado, es decir, hasta el mayor `previous_trusted_time`. Así perder
+  `estado.json` no deshace un desbloqueo ya gastado. Si no se aplica, documentarlo como límite conocido.
+- **Decisión propuesta (REV-2)**: aplicar el parche. Solo `AcceptUnlock` baja la última hora confiable en el código que
+  se compila, y lo vigila una guardia.
+- **Decisión propuesta (O-1, O-3 y O-4)**: agregar al aviso de L2-D1 para el propietario que la licencia repetida cuenta
+  como aceptada, y que la protección del `server_time` es solo el TLS. Agregar a `DESBLOQUEO_SOPORTE.md` dos cosas:
+  - el archivo se entrega para usarse en el momento, por la ventana de 24 h;
+  - después de restaurar un respaldo de cuando la fecha estaba adelantada puede hacer falta otro archivo.
+
+## Fase X · Dos fallas de la unión (03/12/2026)
+
+Árbol `$SP/wt/l2-x`, rama `etapa-l2-x` (desde `etapa-l2-merge` `ad360980`: A, B, C, D, E y R unidas). `ISO_TAG=X`,
+puertos 8391–8396. Registros de esta fase en `$SP/l2/x-logs/`; scripts en `$SP/l2/x-scripts/`.
+
+### Falla 1 · `POST license/import` respondió 503 `LICENSE_STATE_NOT_SAVED` (WebKit, `workflow-stagez-l2-cash-seat`)
+
+**Causa (demostrada).** Es un interbloqueo entre el mutex del gestor de la licencia y el pool de conexiones de las
+peticiones, que dura hasta el plazo de 5 s de la escritura del gestor:
+
+1. Toda petición abre su transacción en `Service.Execute` (toma una conexión del pool, `max_connections` 8 en
+   desarrollo y en el `host` instalado, `standalone/bootstrap.go:61`) y después, dentro de ella, pide el estado al
+   gestor: la puerta (`administration/license_gate.go`, `manager.Clock()` y `manager.Status()`) y los cupos
+   (`LicenseSeats`, `Status()` con 7820148311 tomado). Las dos toman `Manager.mutex`.
+2. El gestor escribe en la base **con ese mutex tomado**: `Accept` (`licensing/manager.go`, `RecordAcceptedRevision`, la
+   copia del historial de R1-3), `AcceptUnlock` (`ReplaceTrustedTimeCopy` y `RecordUsedUnlock`, L2-D13) y, en el
+   arranque, `Load`. Hasta hoy lo hacía por el **mismo pool** (`licensing.PoolProbe{Pool: pool}` en `main.go`).
+3. `license/import` llega con su propia conexión tomada; el gestor toma el mutex y pide **otra** conexión. Si en ese
+   instante las demás conexiones las tienen peticiones que ya esperan el mutex (el escritorio recarga varias cosas a la
+   vez), nadie avanza: la escritura del gestor espera conexión hasta su plazo (`databaseTimeout`, 5 s), falla con
+   `context deadline exceeded`, la licencia no se acepta (503) y todas esas peticiones salen juntas a los ~5 s.
+
+Evidencia del registro de la unión (`$SP/run-browser-M-adel_pos_test_m_1a4dc9b978/server.log`, 00:11:05–00:11:10): el
+`POST` tardó 5010 ms con `license_revision_not_saved` `context deadline exceeded` y **nueve** `GET` que empezaron en el
+mismo instante terminaron entre 5039 y 5112 ms (más que las 8 conexiones: la novena esperaba conexión). La prueba de
+regresión lo reproduce de forma determinista (abajo): con el pool compartido, `Accept` y `AcceptUnlock` fallan con
+`ErrStateNotSaved` en **5,00 s** exactos (`x-logs/f1-antes.log`).
+
+El patrón ya existía en la 0.18.0 (L1: `Accept` con la copia del historial); la etapa agregó más escrituras con el
+mutex tomado (el `.unlock` de la Fase B) y más pruebas que importan licencias con el escritorio abierto, por eso se vio
+ahora.
+
+**Corrección.** El gestor tiene **su propio pool pequeño** (3 conexiones) y nunca usa el de las peticiones:
+
+- `licensing.OpenPoolProbe(shared)` (`backend/internal/licensing/datapresence.go`, bloque «El pool propio del gestor»):
+  copia la configuración del pool de las peticiones (`shared.Config()`: base, usuario, TLS, zona horaria UTC, vida y
+  ocio de las conexiones) con `MaxConns` 3 y `MinConns` 0; `PoolProbe.Close` lo cierra.
+- `serveHTTP` (`backend/cmd/ad-el-pos-server/main.go`, junto a `loadLicense`) lo abre y se lo da al gestor; se cierra al
+  final con un `defer` registrado antes que la espera de los trabajadores, así que el último `Flush` de `Run` todavía lo
+  tiene. `serveHTTP` es el camino común de `serve`, del `host` de macOS (`host_unix.go`) y del de Windows
+  (`host_windows.go`), así que cubre los tres.
+- **No cambia nada del orden ni de la atomicidad** (R1-3, R2-3 y L2-D13): las mismas consultas, en el mismo orden y con
+  los mismos mutex; solo cambia de dónde sale la conexión. No hay migración ni cambio de API.
+
+Por qué 3: lo más que el gestor habla con la base a la vez es quien tiene `timeMutex` (`Flush`, la semilla de la hora o
+la lectura de los `unlock_id` de un desbloqueo, sin el mutex), quien tiene solo `mutex` (`Accept`) y la consulta de
+operaciones del trabajador (`tick`, sin ningún mutex). Además, una consulta de `PoolProbe` nunca espera un mutex del
+gestor con la conexión tomada (no llama al gestor), así que aunque ese pool se llenara solo habría una espera corta,
+nunca circular. Con `MinConns` 0 no abre conexiones hasta usarlas; en uso normal la del trabajador de cada minuto
+mantiene una viva.
+
+Caminos revisados (todos pasan ahora por el pool propio, porque toda la base del gestor va por `Options.Database`):
+aceptar una licencia (`license/import` y la activación, transferencia, renovación y liberación en línea, que llaman a
+`Accept`), el desbloqueo (`CheckUnlock` y `AcceptUnlock`), `ReplaceTrustedTime`, `Load`, `Flush` (la copia de la hora y
+la de los `unlock_id`), la semilla pendiente (`retryDatabaseTime`) y la consulta de operaciones del trabajador. El
+**vigilante** (`administration/license_monitor.go`) no tiene el problema: lee `Status` y `Clock` y suelta el mutex
+antes de abrir su transacción corta en el pool de las peticiones, y `notifyLicense` siempre corre después de confirmar la
+transacción de la petición (`completeDeferred`), sin conexión tomada.
+
+**Límite que queda (no es un interbloqueo).** Mientras el gestor escribe con el mutex tomado, las peticiones que piden
+`Status` esperan esa escritura (milisegundos; como mucho el `lock_timeout` de 2 s o el plazo de 5 s si PostgreSQL no
+responde). Era así desde la L1 y solo pasa al aceptar una licencia o un desbloqueo.
+
+**Prueba de regresión.** `TestManagerWritesDoNotWaitForRequestConnections`
+(`backend/internal/licensing/manager_pool_integration_test.go`): un pool de las peticiones de 3 conexiones, las 3
+tomadas por transacciones que, en cuanto el gestor empieza a escribir, piden `Status` y `Clock` (como la puerta), y el
+gestor armado como en `main.go` (`OpenPoolProbe` sobre ese pool):
+
+- «aceptar una licencia»: `Accept` en menos de 2 s y la copia del historial escrita;
+- «importar un desbloqueo de hora»: `AcceptUnlock` en menos de 2 s, la hora baja y las dos copias de la base (hora y
+  `unlock_id`) quedan escritas;
+- «el pool del gestor es otro y se cierra aparte».
+
+Sin la corrección (con `OpenPoolProbe` devolviendo el pool de las peticiones, que es lo que hacía `main.go`) las tres
+fallan: las dos primeras con «no se pudo guardar el estado de la licencia en 5.00 s» (`x-logs/f1-antes.log`); con ella
+pasan (`x-logs/f1-despues.log`).
+
+**Decisión propuesta X-1.** El gestor de la licencia habla con la base solo por su pool propio
+(`licensing.OpenPoolProbe`), nunca por el de las peticiones, porque las peticiones esperan su mutex con una conexión
+tomada. Regla permanente sugerida para `CLAUDE.md` («Reglas permanentes desde la etapa L1»): «**El gestor de la licencia
+nunca usa el pool de las peticiones**: escribe en la base con su mutex tomado y las peticiones piden ese mutex con su
+transacción abierta; usa su pool propio (`licensing.OpenPoolProbe`, 3 conexiones). Nada que tenga ese mutex pide una
+conexión del pool de las peticiones.»
+
+### Falla 2 · `workflow-stage9g-two-terminals` («Dos terminales a la vez…», línea 344) en las corridas combinadas
+
+**Causa (demostrada): una carrera de la prueba, que ya existía en la 0.18.0; no es un cambio de la etapa.**
+
+El paso 4 retiene el guardado del borrador de la terminal A, deja que B guarde primero, suelta el de A (Go responde
+`409` y A muestra el aviso de conflicto), toma las dos capturas del aviso y toca «Conservar mis productos nuevos». Ese
+botón (`draftSync.keepMine`) vuelve a guardar los productos de A **sobre la última cuenta que A recibió del servidor**
+(`entry.latest`). A se entera del guardado de B por su canal de eventos: Go revisa cada **750 ms** (`serveEvents`,
+`administration/events.go`), el escritorio espera 75 ms (`useLiveResource`) y vuelve a leer la cuenta. Entre el guardado
+de B y el toque pasan solo **~0,7 s** (el sondeo de la prueba lo ve en ~0,15 s, el `409` de A llega en ~0,17 s y las
+dos capturas toman ~0,55 s). Si el tic del canal de A cae justo **antes** del guardado de B, A se entera ~0,7 s después:
+«Conservar» se guarda sobre la revisión que A conocía, Go responde otro `409`, el aviso vuelve, la cuenta de A se queda
+con su vista vieja (`1 × Caldo` + `1 × Agua`, «Total: Calculando…», la captura de la falla) y la línea 344 no encuentra
+`2 × Caldo 9G-C`. Nada se sobrescribe: la protección funciona; lo que falla es el momento del toque de la prueba.
+
+Evidencia (instrumentación **temporal**, que no se confirmó: la ruta y la terminal en el registro de cada petición y una
+línea cada vez que el canal entrega eventos; `$SP/l2/x-scripts/diag.patch` y `timeline.py`). Tiempos desde que se
+confirma el guardado de B:
+
+| Corrida                                         | `409` de A | El canal de A entrega el cambio | A termina de leer la cuenta | «Conservar» | Resultado        |
+| ----------------------------------------------- | ---------- | ------------------------------- | --------------------------- | ----------- | ---------------- |
+| L2, combinación, WebKit 1                       | 166 ms     | 669 ms                          | 790 ms                      | 710 ms      | otro 409 · falla |
+| L2, combinación, WebKit 2                       | 170 ms     | 706 ms                          | 810 ms                      | 733 ms      | otro 409 · falla |
+| L2, combinación, Chromium 1                     | 142 ms     | 705 ms                          | 814 ms                      | 692 ms      | otro 409 · falla |
+| L2, combinación, Chromium 2                     | 190 ms     | 49 ms                           | 146 ms                      | 721 ms      | 200 · aprueba    |
+| L2, sola, WebKit 1–3                            | 162–175 ms | 656–676 ms                      | 777–798 ms                  | 710–726 ms  | 3 de 3 fallan    |
+| **0.18.0 (`main` `d4a6310`)**, sola, WebKit 1–2 | 152–183 ms | 719–731 ms                      | 834–844 ms                  | 684–740 ms  | 2 de 2 fallan    |
+| 0.18.0, sola, WebKit 3                          | 188 ms     | 8 ms                            | 115 ms                      | 729 ms      | 200 · aprueba    |
+
+En todas las fallas hay **dos** `PUT …/draft` con `409` seguidos (~0,5 s); en todas las que aprueban, uno. También en
+los registros de la unión (`run-browser-M-…983e164e29` y `…1a4dc9b978`). El resultado es casi binario porque los dos
+canales se abren al entrar, uno tras otro, y la prueba sincroniza los pasos de B con la pantalla de B: el guardado de B
+cae siempre cerca del tic de A, unos milisegundos antes o después. Por eso un cambio pequeño de tiempos en cualquier
+parte (la carga de la Mac con varios agentes, el motor, otra especificación antes) cambia de «siempre aprueba» a «casi
+siempre falla». La 0.18.0 de `main`, exportada aparte (`$SP/l2/x-main`, sin tocar el repositorio) y con la misma
+instrumentación, falla igual (2 de 3 en WebKit): no lo causa la etapa. La etapa no cambió la captura, el borrador, el
+canal de eventos (Go, Rust y los hooks del escritorio) ni esta especificación (`git diff d4a6310 ad360980` de esos
+archivos: vacío); en el puente de Playwright (`native-driver.ts`) solo cambió lo de los archivos de la licencia.
+Tampoco hubo un `license.changed` durante esta prueba.
+
+**Corrección (solo la prueba, sin quitarle lo que comprueba).** `desktop/e2e/workflow-stage9g-two-terminals.spec.ts`:
+
+- el puente de la prueba (`controllableBridge`) anota, dos cuadros después de cada respuesta de `restaurant_account`, la
+  revisión más alta de cada cuenta que la pantalla ya recibió (`__adelAccountRevisions`; dos cuadros: para entonces la
+  pantalla ya concilió esa cuenta con su borrador);
+- antes de «Conservar», la prueba espera (`expect.poll`, 15 s) a que la terminal A haya recibido una revisión mayor que
+  la de antes del guardado de B: como quien lee el aviso antes de decidir.
+
+Sigue comprobando todo: el aviso claro, que A conserva sus productos, que no se sobrescribe nada, que la vista de A queda
+con el producto de B más el suyo y que B también lo ve.
+
+**Decisión propuesta X-2.** La intermitencia de `workflow-stage9g-two-terminals` se corrige en la prueba (esperar a que
+la terminal haya recibido la cuenta nueva antes de decidir), no en la aplicación. **Para el propietario (no se hizo):**
+en la aplicación real, tocar «Conservar mis productos nuevos» en el primer segundo después de que aparece el aviso puede
+mostrar el aviso otra vez (el segundo toque funciona y nada se pierde ni se sobrescribe). Si se quiere evitar, una
+mejora futura sería que el escritorio vuelva a leer la cuenta en cuanto Go responde el conflicto y que «Conservar» espere
+esa lectura; queda fuera del alcance de la etapa L2.
+
+## Fase G · Documentación y versión (03/12/2026)
+
+Árbol `$SP/wt/l2-g`, rama `etapa-l2-g` (desde `etapa-l2-merge` `ad360980`: A, B, C, D, E y R unidas), `ISO_TAG=G`.
+Sin Go temporal, sin Playwright, sin emuladores. **No cambió código del producto**: solo la versión, documentación y
+comentarios que describían comportamiento ya cambiado. No se tocaron `android/`, `android-core/`, `cocina/`,
+`docs/ETAPA_L2_AVANCE.md`, `docs/etapas/` ni los archivos copiados del contrato.
+
+### Qué se hizo
+
+1. **Versión 0.19.0** (`b9232bca`): `config/product.json` (`version` 0.19.0; `schema_version` ya era 32 por la Fase B;
+   `min_client_versions` sin cambio) y `node scripts/sync-metadata.mjs` con el Node de `.tools` (el arnés no tiene
+   `sync`): `backend/internal/product/metadata.json`, `desktop/src/generated/product.json`, `desktop/package.json`,
+   `tauri.conf.json` y `Cargo.toml`. Los dos lockfile (`desktop/package-lock.json` y la entrada `ad-el-pos-desktop` de
+   `desktop/src-tauri/Cargo.lock`) a mano, como en la M1 (`d4963a7b`). Meseros 0.5.0 y cocina 0.1.0 sin cambio. Ninguna
+   prueba fija el número de versión (las de Go y los `.test.ts*` leen la metadata o no la miran).
+2. **Comentarios de Go** (`3139d5dd`, solo comentarios):
+   - `administration/license_clock.go:13-38`: el encabezado ya describe `time-check` que solo avisa, `time-unlock`
+     como lo único que baja la hora y las rutas de soporte retiradas con 404;
+   - `operations/review_r2_clock_integration_test.go:16-30`: R2-1 como historia de la L1 y qué comprueba hoy la
+     subprueba; dónde están las equivalentes del `.unlock`;
+   - `licensing/manager.go:39-40` (`ReplaceTrustedTimeCopy`, nombraba `AcceptSupportUnlock`): **con el texto exacto del
+     parche REV-2 del revisor** (`$SP/l2/revisor/REV-2-replace-trusted-time.patch`, primer bloque), para que no choquen.
+     La Fase X todavía no había tocado `manager.go` (su árbol `l2-x` seguía en `ad360980` sin cambios);
+   - `licensing/status.go:150-152` (`ReplaceBySupportUnlock` como fuente del `.unlock`, D-3),
+     `licensing/operations.go:52-54` (`RowLicense` con el `.unlock`), `administration/routes.go:44-46` y
+     `administration/license.go:18-19` (la ruta `license/time-unlock`);
+   - «Hora no confiable» en lugar de «Hora del equipo incorrecta» en los comentarios de los cupos que listó la Fase C:
+     `licenseseats/seats.go:133-137`, `licenseseats/store.go:68-77` y `:267`,
+     `licenseseats/clock_jump_integration_test.go:18` y `:134`, `administration/license_seats_clock_test.go:12` y `:24`;
+     `store.go:68` ya no dice «el caso de la §6.3».
+3. **`docs/licencias/INTEGRACION.md`** (`e5010a87`), de la L1/V1.0 a la 0.19.0 y el contrato v1.1.1: «Qué cambió con la
+   v1.1.1»; las piezas (sin `unlock.go`, `support_*.go`, `cmd/soporte-desbloqueo` ni la llave de soporte; con
+   `features.go`, `unlockverify.go`, `unlockaccept.go`, `license_unlock.go` y la 0032); el contenido 1.1 y las licencias
+   1.0; `request_id` (§8.7), el `server_time` del desafío y el código comercial (D-13); la hora (L2-D1, D-9, D-5, las
+   instalaciones que bajaron su hora con la L1); el `.unlock` (verificación, D-14, orden de escritura de L2-D13,
+   auditoría, el límite conocido) y lo que se retiró; la función `cloud`; la columna «Hora no confiable» de la §6 y la
+   fila del `.unlock`; la tabla de cupos con `cash_registers` (L2-D2, L2-D11, D-8; la fila de la línea 237); los códigos
+   (`LICENSE_UNLOCK_INVALID` en lugar de `SUPPORT_UNLOCK_*`); las herramientas de prueba nuevas; **G-1 corregido en el
+   servidor v1.1.1 según la Fase F**; y qué propuestas de la L1 entraron en la v1.1 (Anexo B) y cuáles no (L1-D33,
+   L1-D50), más dos para la V1.2 (L2-D1 y la llave comprometida).
+4. **Revisión de `DESBLOQUEO_SOPORTE.md`, `PASO_A_PRODUCCION.md` y `ROTAR_LLAVES.md`** (mismo commit). Lo que no
+   cuadraba, corregido:
+   - `ROTAR_LLAVES.md` y `PASO_A_PRODUCCION.md` citaban la «§3 de la guía»: en la guía v1.1.1 las llaves son la **§5**;
+   - `PASO_A_PRODUCCION.md` no nombraba la 0.19.0 como versión de desarrollo;
+   - `ROTAR_LLAVES.md` decía que retirar una llave comprometida «es una propuesta para la V1.1»: no entró, sigue
+     propuesta;
+   - `DESBLOQUEO_SOPORTE.md`: faltaban el límite conocido de L2-D13 y el texto de la pantalla cuando se acepta el
+     archivo con el reloj todavía atrasado («Se aplicó el archivo de desbloqueo, pero…»). Lo demás coincide con la
+     pantalla (`ClockBlockPage.tsx`, `LicensePage.tsx`, `UnlockFileImport.tsx`, `services/license.ts`) y con los otros
+     dos documentos.
+5. **`docs/API_V1.md` y `API_CONTRACTS.md`** (`4d2970a1`):
+   - `API_V1.md`: la etapa L2 en el encabezado; la lista de capacidades de `GET version` (línea 62) con
+     `license-unlock-v1` y `license-cloud-v1` y, porque también faltaban, `kitchen-coverage-v1` (K1.1) y
+     `table-unions-v1` (M1); «Hora no confiable» en las líneas que dejó la Fase C (cupos, ~906, y pantalla de cocina,
+     ~989); el formato del código comercial; el punto de las rutas de la hora del escritorio (~1311-1319), que ya no dice
+     que la comprobación que coincide baja la hora y nombra `time-unlock`;
+   - `API_CONTRACTS.md`: sección nueva «Etapa L2 · contrato de licencias v1.1.1» (cupo de caja al operar como caja,
+     `time-unlock`, `time-check`, rutas de soporte retiradas, `license.cloud`, código comercial, sin locks nuevos) y las
+     notas de la L1 que cambiaron (cobrar sin cupo, la caja de una terminal revocada, el formato del código).
+6. **`CLAUDE.md`** (`c0bec451`), por secciones, sin reformatear lo demás:
+   - encabezado: «Última revisión» del 03/12/2026 en la L2 con su resumen y las versiones al terminar (servidor 0.19.0,
+     API v1, esquema 32 con `0032_licencias_v1_1.sql`, `license-unlock-v1` y `license-cloud-v1`, Android sin cambio) y
+     **la M1 como «la etapa anterior»** (sale la K1.1);
+   - §3: el punto de la licencia (desde la L2 solo el `.unlock` baja la hora) y un punto nuevo «Licencia desde la etapa
+     L2» (contrato v1.1.1, `.unlock`, `server_time` del desafío solo como aviso y el de las respuestas según L2-D1,
+     «Comprobar la hora» que solo compara, «hora no confiable», `cloud`, cupo de caja por terminal); en «Composición del
+     backend», la nota de las rutas retiradas en el punto L1 y el punto «Etapa L2» (rutas, archivos, ninguna
+     `license/*` desconocida pasa de 404, capacidades y **ningún lock nuevo**: el siguiente libre sigue siendo
+     7820148312; se comprobó con `git diff d4a6310` de `backend/`);
+   - §4: sin `tools/soporte-desbloqueo` ni `cmd/soporte-desbloqueo`, `licensing/` sin `unlock.go`/`support_*.go`,
+     `contracts/licencias/` en `v1.1.1`, `config/licencias/` sin la llave de soporte, migraciones hasta la 0032 («la
+     siguiente es 0033»), `docs/` con el avance y la especificación de la L2;
+   - §6: punto «Etapa L2» (pruebas de Go por tema, herramientas, `workflow-stagez-l2-clock`, `-unlock`, `-cloud` y
+     `-cash-seat`, el reloj solo hacia atrás, Android sin correr, la comprobación del `.pkg`);
+   - §7: la llave de soporte ya no se usa; las reglas del `.unlock`;
+   - §11–12: la línea de la hora de «Licencia en la interfaz (etapa L1)» y la regla de `ForOperation`; subsecciones
+     nuevas **«Licencia en la interfaz (etapa L2)»** y **«Reglas permanentes desde la etapa L2»**;
+   - §13–14: la fila L2; §15: la etapa L2 (L2-D1 a L2-D14 y D-1 a D-14) y notas en las decisiones de la L1 que
+     cambiaron (V1.0, «Hora del equipo incorrecta», cobrar sin cupo, la baja de la hora, L1-D19, G-1, L1-D53);
+   - §16–17: el contrato v1.1.1; **la línea de producción que pedía `soporte-production.pub.json`** (§17, antes línea 948) ya dice que no hay llave de soporte;
+   - §19: «Etapa L2 sin verificar y limitaciones» (L2-D1, L2-D13, L2-D2, lo no verificado, la lista del propietario, la
+     llave de soporte que puede borrar, la instalación real); la 0.19.0 como versión de desarrollo; §20: la 0032.
+7. **Guía del propietario** (`804627ad`). No hay una guía general de la licencia para el propietario en `docs/`: la
+   única sección de licencia para él es la 11 de `docs/ANDROID_INSTALAR.md` (y `licencias/DESBLOQUEO_SOPORTE.md`, para
+   el propietario y soporte, que ya describe el `.unlock`). Ahí se agregó, en lenguaje sencillo, qué hacer si el aviso de
+   la hora sigue con la hora ya correcta (el archivo de desbloqueo en la computadora principal) y que cada computadora
+   que cobra ocupa su cupo de caja (los teléfonos no cobran). «Reportes en línea» no se agregó ahí porque Android no lo
+   muestra.
+
+### Decisiones propuestas
+
+- **El comentario de `manager.go:39-40` usa el texto exacto del parche REV-2.** Porqué: el mismo renglón lo cambia el
+  revisor; con el mismo texto, una unión de ramas no choca. Si se aplica el parche REV-2 con `git apply` después de unir
+  esta rama, su primer bloque ya estará aplicado: usar `git apply --3way` (o saltar ese bloque). Si REV-2 no se acepta,
+  el texto sigue siendo cierto («solo la usa el desbloqueo»).
+- **La lista de capacidades de `API_V1.md` incluye también `kitchen-coverage-v1` y `table-unions-v1`**, que faltaban
+  desde la K1.1 y la M1. Porqué: la lista es la que leen los clientes para saber qué existe; documentar solo las de la
+  L2 la dejaría incompleta.
+- **El encabezado y la fila L2 de `CLAUDE.md` no traen cifras de la regresión ni el SHA del `.pkg`**: dicen «en el
+  avance». Porqué: la regresión completa y el `.pkg` 0.19.0 no son de este encargo; el coordinador los completa.
+
+### Para el coordinador
+
+- **Completar en `CLAUDE.md`** (encabezado y fila L2 de §13–14) los resultados de la regresión completa y el `.pkg`
+  0.19.0 (SHA-256 y la comprobación con `comprobar-pkg-soporte.sh`) cuando existan; no se creó un
+  `docs/VERIFICATION_STAGEL2.md` (no lo pide la especificación).
+- **REV-1 y REV-2** del revisor siguen pendientes de decisión; ver la nota de `manager.go` arriba.
+- **`docs/ETAPA_L2_AVANCE.md`** no se tocó: este resumen es para unirlo.
+
+### Pendiente (no se toca en esta etapa)
+
+- **KDoc de Android**: `android-core/model/src/main/kotlin/com/adelpos/core/model/license/LicenseSummary.kt:23` dice
+  todavía «Hora del equipo incorrecta». Cambiarlo obligaría a subir la versión de las aplicaciones; queda para la
+  próxima etapa que toque `android-core/`.
+- **El texto del cupo de caja en Android** (`LicenseMessages.kt`) sigue con el de la L1 (L2-D11: Android no cobra y no
+  cambia de versión).
+- **Nombres de subpruebas de Go** que dicen «Hora del equipo incorrecta» (`operations/stagel1_license_gate_test.go:407`,
+  `operations/stagek1_kitchen_display_test.go:324` y el comentario `:1293`): son nombres de pruebas, no se cambiaron.
+- **`README.md:303`** («La distribución comercial sigue bloqueada hasta integrar licenciamiento») es anterior a la L1;
+  no lo cambia la L2 (sigue sin servidor de licencias de producción), se dejó igual.
+
+### Pruebas (lo que realmente se ejecutó)
+
+| Prueba                                                                                                                    | Resultado                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `iso.sh format`, `fmt-check` y `sync-check` antes de cada commit                                                          | Sin cambios pendientes; «All matched files use Prettier code style!»; «Metadatos coherentes»                                                                                                                                    |
+| `ISO_TAG=G iso.sh go-unit` después de la versión y los comentarios (`3139d5dd`)                                           | Aprobado (40 paquetes `ok`; vet normal e `integration`, `test -race`, Windows)                                                                                                                                                  |
+| `ISO_TAG=G iso.sh go-unit` al final, con `API_V1.md` cambiado (lo leen `TestDocumentStructure` y `TestDocumentedInAPIV1`) | Aprobado (40 paquetes `ok`)                                                                                                                                                                                                     |
+| `gofmt -l` de los paquetes con comentarios cambiados                                                                      | Sin salida                                                                                                                                                                                                                      |
+| Búsqueda de pruebas que fijen la versión (`0.18.0`, `generated/product` en pruebas del escritorio)                        | Ninguna fija el número: Playwright (`license-flow.ts`, `native-driver.ts`…) y Rust (`include_str!` en `vault.rs`, `installation.rs`…) leen `desktop/src/generated/product.json` al compilar o al correr; Go lee `metadata.json` |
+| `md5 -q docs/etapas/ETAPA_L2_LICENCIAS_V1_1.md` antes, durante y después                                                  | `0ab8633ab14a76c149337b83c97fe880` siempre                                                                                                                                                                                      |
+
+No se corrieron: Vitest (ninguna prueba del escritorio fija la versión; solo cambiaron archivos generados y
+documentación), `go-int` (solo comentarios en Go), `cargo` (solo el número de versión de `Cargo.toml`/`Cargo.lock`),
+Playwright ni Android. No se llamó a `licensing.sicrat.com` ni se leyó el archivo de códigos.
+
+### Commits (rama `etapa-l2-g`, sin líneas de atribución)
+
+| Commit     | Título                                                                                                 |
+| ---------- | ------------------------------------------------------------------------------------------------------ |
+| `b9232bca` | versión 0.19.0 del servidor y el escritorio                                                            |
+| `3139d5dd` | comentarios de Go que describían la baja de la hora y el desbloqueo de soporte de la L1                |
+| `e5010a87` | INTEGRACION.md al contrato v1.1.1 y coherencia de DESBLOQUEO_SOPORTE, PASO_A_PRODUCCION y ROTAR_LLAVES |
+| `4d2970a1` | API_V1.md y API_CONTRACTS.md con la etapa L2                                                           |
+| `c0bec451` | CLAUDE.md con la etapa L2                                                                              |
+| `804627ad` | la guía de Android explica el archivo de desbloqueo y el cupo de caja por terminal                     |
