@@ -62,6 +62,11 @@ type fakeDatabase struct {
 	trusted        *TrustedCopy
 	copyFail       error
 	copyWrites     int
+	// Etapa L2, Fase B (unlockaccept_test.go): la copia de los desbloqueos usados; unlockReadFail y unlockWriteFail
+	// hacen fallar su lectura y su escritura.
+	unlocks         map[string]UsedUnlock
+	unlockReadFail  error
+	unlockWriteFail error
 }
 
 func (database *fakeDatabase) TrustedTimeCopy(context.Context) (TrustedCopy, bool, error) {
