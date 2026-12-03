@@ -36,8 +36,8 @@ type DatabaseProbe interface {
 	TrustedTimeCopy(ctx context.Context) (TrustedCopy, bool, error)
 	// RaiseTrustedTimeCopy sube esa copia (nunca la baja).
 	RaiseTrustedTimeCopy(ctx context.Context, value TrustedCopy) error
-	// ReplaceTrustedTimeCopy la reemplaza, también hacia atrás. Solo la usa el desbloqueo (ReplaceTrustedTime y
-	// AcceptSupportUnlock); desde la etapa L2, «Comprobar la hora con internet» ya no (D-9).
+	// ReplaceTrustedTimeCopy la reemplaza, también hacia atrás. Solo la usa el desbloqueo (AcceptUnlock); desde la etapa
+	// L2, «Comprobar la hora con internet» ya no (D-9).
 	ReplaceTrustedTimeCopy(ctx context.Context, value TrustedCopy) error
 	// UsedUnlocks son los desbloqueos de hora ya aceptados según la segunda copia, app.license_used_unlocks (etapa L2,
 	// Fase B; D-4): la primera está en estado.json y vale la unión de las dos (unlockaccept.go).
@@ -144,8 +144,8 @@ const tickInterval = time.Minute
 //   - Status(): el estado vigente, con los cupos.
 //   - TrustedTime(): la última hora confiable.
 //   - ObserveTime(t, fuente): sube la última hora confiable; nunca la baja.
-//   - ReplaceTrustedTime(t, motivo): la reemplaza, también hacia atrás. Solo el desbloqueo (desde la etapa L2, la
-//     §6.3 ya no: D-9).
+//   - AcceptUnlock(archivo): la reemplaza, también hacia atrás, con el issued_at de un desbloqueo verificado (.unlock,
+//     unlockaccept.go). Es lo único que la baja (desde la etapa L2, la §6.3 ya no: D-9).
 //   - Accept(jws): verifica y guarda una licencia (respuesta en línea o archivo .lic).
 //   - LocalClock(): el reloj local inyectado, para que la puerta y los cupos usen el mismo.
 type Manager struct {
@@ -387,6 +387,9 @@ type databaseTimeReading struct {
 	copyFound   bool
 	latest      time.Time
 	latestFound bool
+	// corrected es la última hora confiable más alta que reemplazó un desbloqueo aceptado, según la copia de la base de
+	// los usados (su previous_trusted_time). Solo se lee junto con la semilla de la auditoría.
+	corrected time.Time
 }
 
 // readDatabaseTime lee la copia de la base y, si falta alguna de las dos copias, la última actividad de la auditoría.
@@ -408,6 +411,18 @@ func (manager *Manager) readDatabaseTime(ctx context.Context, stateMissing bool)
 		return reading, err
 	}
 	reading.latest, reading.latestFound = latest, present
+	// Etapa L2 (revisión independiente, REV-1): lo que ya corrigió un desbloqueo aceptado (applyDatabaseTimeLocked).
+	if present {
+		used, err := manager.options.Database.UsedUnlocks(queryCtx)
+		if err != nil {
+			return reading, err
+		}
+		for _, item := range used {
+			if item.PreviousTrustedTime.After(reading.corrected) {
+				reading.corrected = item.PreviousTrustedTime
+			}
+		}
+	}
 	return reading, nil
 }
 
@@ -422,7 +437,19 @@ func (manager *Manager) applyDatabaseTimeLocked(reading databaseTimeReading) boo
 			changed = true
 		}
 	}
-	if reading.latestFound && manager.state.raiseTrustedTime(reading.latest, string(TimeFromAudit)) {
+	// Etapa L2 (revisión independiente, REV-1): la semilla de la auditoría no vuelve a subir la hora con la actividad que
+	// ya corrigió un desbloqueo aceptado. Esa actividad (la que la computadora registró con la fecha adelantada) sigue en
+	// la auditoría, y un desbloqueo la reemplazó con su issued_at; sin esto, perder estado.json después del desbloqueo
+	// deshace la corrección con el archivo ya gastado. Una actividad posterior a la hora que reemplazó sí cuenta. La
+	// actividad legítima después del desbloqueo ya está en la copia de la base, que sube cada minuto.
+	corrected := reading.corrected
+	for _, record := range manager.state.UsedUnlocks {
+		if record.PreviousTrustedTime != nil && record.PreviousTrustedTime.After(corrected) {
+			corrected = *record.PreviousTrustedTime
+		}
+	}
+	if reading.latestFound && reading.latest.After(corrected) &&
+		manager.state.raiseTrustedTime(reading.latest, string(TimeFromAudit)) {
 		changed = true
 	}
 	manager.databaseTimeLoaded = true
@@ -833,42 +860,6 @@ func (manager *Manager) ObserveTime(instant time.Time, source TimeSource) {
 	if source == TimeFromServer || source == TimeFromLicense {
 		_ = manager.persist()
 	}
-}
-
-// ReplaceTrustedTime reemplaza la última hora confiable, también hacia atrás, y la guarda de inmediato en las dos
-// copias, la de la base y estado.json (revisión R2, hallazgo R2-3). Devuelve el valor anterior para la auditoría. Solo
-// la usa el desbloqueo (ReplaceBySupportUnlock); es lo único que la baja. Desde la etapa L2, «Comprobar la hora con
-// internet» ya no la baja (D-9) y su antiguo motivo, internet_check, se rechaza. Si no se puede guardar, no cambia
-// nada (ErrStateNotSaved). La ruta audita la baja antes de llamarla (R2-1).
-func (manager *Manager) ReplaceTrustedTime(instant time.Time, reason ReplaceReason) (time.Time, error) {
-	if reason != ReplaceBySupportUnlock {
-		return time.Time{}, errors.New("motivo desconocido para reemplazar la última hora confiable")
-	}
-	if instant.IsZero() {
-		return time.Time{}, errors.New("la nueva hora confiable no es válida")
-	}
-	manager.timeMutex.Lock()
-	defer manager.timeMutex.Unlock()
-	manager.mutex.Lock()
-	defer manager.mutex.Unlock()
-	previous := time.Time{}
-	if manager.state.TrustedTime != nil {
-		previous = *manager.state.TrustedTime
-	}
-	if manager.options.Installation != nil {
-		if err := manager.ensureStateLocked(); err != nil {
-			return previous, ErrStateNotSaved
-		}
-	}
-	next := manager.state.clone()
-	replaced := instant.UTC()
-	next.TrustedTime = &replaced
-	next.TrustedSource = string(reason)
-	if err := manager.replaceTrustedTimeLocked(next); err != nil {
-		return previous, err
-	}
-	manager.logger.Info("license_trusted_time_replaced", "reason", string(reason), "previous", previous, "replaced", replaced)
-	return previous, nil
 }
 
 // Accept verifica una licencia con la §10 del contrato y, si es válida, la guarda y pasa a ser la vigente.
