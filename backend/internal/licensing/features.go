@@ -132,3 +132,30 @@ func EvaluateFeature(license *License, name string, now time.Time) FeatureResult
 	}
 	return FeatureResult{Active: true, Reason: FeatureGrace}
 }
+
+// --- Etapa L2, Fase E: la función tal como la muestra AD-EL POS ----------------------------------------------------
+
+// FeatureStatus es una función de la licencia vigente en un instante: si está activa, qué condición lo decidió (los
+// motivos de EvaluateFeature) y su condición firmada, para mostrarla. Solo Active decide si la función está activa;
+// Term es informativo.
+type FeatureStatus struct {
+	Active bool
+	Reason string
+	// Term es la condición firmada, solo si la clave está en «features» y su condición está bien formada. Con una
+	// condición mal formada o sin ella es nil: nadie muestra datos de una condición que no vale (L2-D7). Con la licencia
+	// revocada o vencida se conserva (la función está inactiva, pero la condición es la que se firmó).
+	Term *FeatureTerm
+}
+
+// EvaluateFeatureStatus evalúa una función de una licencia ya verificada (nunca nil) con EvaluateFeature, en el
+// instante now (en AD-EL POS, el ahora efectivo de la §5.6), y agrega su condición firmada.
+func EvaluateFeatureStatus(license *License, name string, now time.Time) FeatureStatus {
+	result := EvaluateFeature(license, name, now)
+	status := FeatureStatus{Active: result.Active, Reason: result.Reason}
+	if license.Features[name] {
+		if term, found := license.FeatureTerms[name]; found && term.WellFormed {
+			status.Term = &term
+		}
+	}
+	return status
+}

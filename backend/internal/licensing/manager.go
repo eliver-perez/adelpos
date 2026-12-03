@@ -790,6 +790,9 @@ func (manager *Manager) statusLocked() Status {
 	for key, enabled := range license.Features {
 		status.Features[key] = enabled
 	}
+	// Etapa L2, Fase E: la función «cloud» con el mismo ahora efectivo que el estado, así que atrasar el reloj no la
+	// prolonga (§4.1). La «hora no confiable» no la apaga: la condición 2 es el estado temporal de la §5.6.
+	status.Cloud = EvaluateFeatureStatus(license, FeatureCloud, status.EffectiveNow)
 	status.GraceDays = int(license.GraceDays)
 	status.Perpetual = license.ExpiresAt == nil
 	if license.ExpiresAt != nil {

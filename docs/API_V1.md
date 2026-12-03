@@ -1210,7 +1210,7 @@ licencias (contrato de licencias §1). El escritorio y Android **solo muestran**
       `grace_ends_at`; `null` sin licencia válida. También `license_id`, `activation_id`, `licensee_name`,
       `license_type` (`perpetual`, `subscription` o `trial`), `billing_period`, `license_revision`, `plan`
       (`plan_id`, `name` y `custom`), `features`, `issued_at`, `period_starts_at` y `updates_until`, tal como los firmó
-      el servidor de licencias.
+      el servidor de licencias. Desde la etapa L2, `cloud`: «Reportes en línea» (ver la sección siguiente).
     - `copied`: la instalación se copió de otra computadora. `machine_unverified` e `identity_unavailable`: no se pudo
       comprobar la computadora o falta su identidad.
     - `environment`: `test` en las versiones de desarrollo (servidor de licencias de pruebas).
@@ -1242,6 +1242,33 @@ licencias (contrato de licencias §1). El escritorio y Android **solo muestran**
   | `LICENSE_FILE_INVALID`        | 400    | El archivo `.lic` no es válido para esta computadora; `details.reason`.                      |
   | `LICENSE_STATE_NOT_SAVED`     | 503    | No se pudo guardar la licencia; no cambió nada.                                              |
   | `IDENTITY_UNAVAILABLE`        | 503    | Falta la identidad o no se pudo comprobar la computadora (`details.reason`).                 |
+
+## «Reportes en línea»: la función `cloud` de la licencia (etapa L2, Fase E)
+
+Capacidad `license-cloud-v1` (servidor 0.19.0). El contrato de licencias v1.1.1 agrega funciones a la licencia (§4.1 y
+§11.5); la única es `cloud` (ADEL POS Cloud), que en AD-EL POS se llama «Reportes en línea». Go la evalúa y los clientes
+solo la muestran. No cambia nada de la operación: ningún estado, cupo ni operación depende de ella (el envío de datos a
+la nube será de otra etapa).
+
+- **`license.cloud`** (`LicenseCloud`) en `getLicenseStatus` con sesión (y en las respuestas de las rutas de la licencia
+  del escritorio que devuelven el estado). No va en el resumen sin sesión (`LicenseDeviceSummary`) ni en `license` de
+  `getIdentity` y `getRecoveryState` (`LicenseSummary`), que siguen igual.
+  - `active`: la función está activa en `effective_now`, el ahora efectivo de la §5.6 (atrasar el reloj no la
+    prolonga). **Es lo único que decide**: `features` es solo lo que se firmó.
+  - `reason`: qué condición lo decidió: `active`, `grace` (activa, dentro de su propia tolerancia), `license_revoked`
+    (licencia revocada, liberada o transferida), `license_expired`, `not_in_features`, `without_terms` (por ejemplo,
+    una licencia 1.0), `malformed_terms` o `expired` (pasó `until` más su tolerancia).
+  - `source` (`plan`, `addon` u otro texto, solo informativo), `until`, `grace_days` y `grace_ends_at` (`until` más
+    `grace_days` días, exclusivo): la condición firmada, en UTC; `null` sin la función o con una condición mal formada.
+- **Activa** solo si la licencia está `active` y vigente o en tolerancia, la trae en `features` y en `feature_terms`
+  con una condición bien formada, y `effective_now` es anterior a `grace_ends_at`. La «hora no confiable» no la apaga.
+- **Cambios**: un cambio en el panel de licencias llega con una revisión nueva, por «Buscar actualización» o por la
+  consulta diaria, como cualquier cambio de la licencia. Ese cambio, y que la función entre en su tolerancia o la
+  termine, publica `license.changed`.
+- **Textos del escritorio** (Configuración › Licencia, línea «Reportes en línea»): «Incluido en el plan» (activa con
+  `source: plan`); «Agregado activo hasta el <fecha>» (activa con otro `source`: la fecha es `until` o, en su
+  tolerancia, `grace_ends_at`); «Agregado activo» (sin fecha); «No incluido» (inactiva por cualquier motivo). Sin la
+  capacidad, la línea no se muestra. Android no la muestra.
 
 ## Licencia: estado, hora del equipo y rechazos (etapa L1, Fase C)
 

@@ -85,6 +85,8 @@ export interface LicenseDetails {
   expires_at: string | null;
   grace_days: number;
   grace_ends_at: string | null;
+  // Etapa L2 (Fase E): «Reportes en línea». Solo con la capacidad license-cloud-v1.
+  cloud?: LicenseCloud;
 }
 
 // GET license/status con sesión (Fase B).
@@ -228,6 +230,44 @@ export function expiryText(
 // servidor de licencias de pruebas).
 export function environmentLabel(environment: string) {
   return environment === 'test' ? 'Servidor de licencias de pruebas' : '';
+}
+
+// --- «Reportes en línea» (etapa L2, Fase E) --------------------------------------------------------------------------
+//
+// La función cloud del contrato de licencias v1.1.1 (§4.1; ADEL POS Cloud), con el nombre de AD-EL POS (L2-D5). Go la
+// evalúa (license.cloud de license/status): el escritorio solo elige el texto (L2-D3) y formatea la fecha.
+
+// Capacidad del servidor 0.19.0. Sin ella no se muestra la línea.
+export const licenseCloudCapability = 'license-cloud-v1';
+
+export const cloudLineLabel = 'Reportes en línea';
+
+// license.cloud (LicenseCloud de Go). active es lo único que decide; reason dice qué condición lo decidió («grace»:
+// activa dentro de su propia tolerancia). source, until, grace_days y grace_ends_at son la condición firmada, o null.
+export interface LicenseCloud {
+  active: boolean;
+  reason: string;
+  source: string | null;
+  until: string | null;
+  grace_days: number | null;
+  grace_ends_at: string | null;
+}
+
+// cloudText es el texto de la línea «Reportes en línea» (L2-D3):
+//   - inactiva por cualquier motivo (sin la función, licencia vencida, revocada o cerrada, función vencida o condición
+//     mal formada): «No incluido»;
+//   - activa por el plan: «Incluido en el plan»;
+//   - activa como agregado, o con un origen que el escritorio no conoce (se trata como agregado): «Agregado activo hasta
+//     el <until>» o, en su tolerancia, hasta el fin de la tolerancia; sin fecha, «Agregado activo».
+export function cloudText(cloud: LicenseCloud | null | undefined, timezone: string) {
+  if (!cloud?.active) {
+    return 'No incluido';
+  }
+  if (cloud.source === 'plan') {
+    return 'Incluido en el plan';
+  }
+  const end = cloud.reason === 'grace' ? cloud.grace_ends_at : cloud.until;
+  return end ? `Agregado activo hasta el ${licenseDate(end, timezone)}` : 'Agregado activo';
 }
 
 // --- Avisos (§7) -----------------------------------------------------------------------------------------------------

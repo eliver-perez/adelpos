@@ -2716,7 +2716,7 @@
       "get": {
         "operationId": "getLicenseStatus",
         "summary": "Estado de la licencia",
-        "description": "Etapa L1 (fase B, capacidad license-v1): el estado de la licencia del servidor principal, calculado por Go (contrato de licencias §5.6 y §6). Con sesión, el estado completo (LicenseStatus): ver el estado no pide permiso (L1-D21). Con solo la credencial del dispositivo (sin Authorization), el resumen (LicenseDeviceSummary), para el teléfono o la tableta en «¿Quién eres?». state: active (vigente), grace (tolerancia), expired (vencida), revoked (revocada, con revocation_reason), not_activated (sin activar) o not_activated_with_data (sin activar con datos). copied: la instalación se copió de otra computadora. Las fechas van en UTC. Android no habla con el servidor de licencias: muestra el estado y los códigos de error de las operaciones. Etapa K1: también la pantalla de cocina, con solo su credencial (el resumen).",
+        "description": "Etapa L1 (fase B, capacidad license-v1): el estado de la licencia del servidor principal, calculado por Go (contrato de licencias §5.6 y §6). Con sesión, el estado completo (LicenseStatus): ver el estado no pide permiso (L1-D21). Con solo la credencial del dispositivo (sin Authorization), el resumen (LicenseDeviceSummary), para el teléfono o la tableta en «¿Quién eres?». state: active (vigente), grace (tolerancia), expired (vencida), revoked (revocada, con revocation_reason), not_activated (sin activar) o not_activated_with_data (sin activar con datos). copied: la instalación se copió de otra computadora. Las fechas van en UTC. Android no habla con el servidor de licencias: muestra el estado y los códigos de error de las operaciones. Etapa K1: también la pantalla de cocina, con solo su credencial (el resumen). Etapa L2 (capacidad license-cloud-v1): license.cloud (LicenseCloud) dice si «Reportes en línea» (la función cloud del contrato de licencias) está activa; no va en el resumen.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClientVersion"
@@ -7972,7 +7972,8 @@
                 "type": "object",
                 "additionalProperties": {
                   "type": "boolean"
-                }
+                },
+                "description": "Las funciones tal como las firmó el servidor de licencias (clave → true). No deciden nada por sí solas: desde la etapa L2, si «Reportes en línea» está activa lo dice cloud.active."
               },
               "issued_at": {
                 "type": "string",
@@ -8001,6 +8002,9 @@
                 "type": ["string", "null"],
                 "format": "date-time",
                 "description": "Fin de la tolerancia (exclusivo): desde ahí, vencida."
+              },
+              "cloud": {
+                "$ref": "#/components/schemas/LicenseCloud"
               }
             },
             "required": [
@@ -8019,7 +8023,8 @@
               "perpetual",
               "expires_at",
               "grace_days",
-              "grace_ends_at"
+              "grace_ends_at",
+              "cloud"
             ]
           },
           "server_id": {
@@ -8052,6 +8057,52 @@
           "can_manage",
           "identity_regeneration_available"
         ]
+      },
+      "LicenseCloud": {
+        "type": "object",
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "La función está activa en effective_now. Es lo único que decide."
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "active",
+              "grace",
+              "license_revoked",
+              "license_expired",
+              "not_in_features",
+              "without_terms",
+              "malformed_terms",
+              "expired"
+            ],
+            "description": "Qué condición lo decidió: active (antes de until), grace (activa en su propia tolerancia), license_revoked (la licencia no está activa: revocada, liberada o transferida), license_expired (la licencia venció), not_in_features (la licencia no la trae), without_terms (sin condición, por ejemplo una licencia 1.0), malformed_terms (condición mal formada) o expired (pasó until más su tolerancia)."
+          },
+          "source": {
+            "type": ["string", "null"],
+            "description": "Origen firmado: plan (incluida en el plan) o addon (agregado mensual). Es informativo y puede ser otro texto: no cambia cómo se evalúa. null sin la función o con una condición mal formada."
+          },
+          "until": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "description": "Fin de la función (exclusivo), antes de su tolerancia. null sin la función o con una condición mal formada."
+          },
+          "grace_days": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "maximum": 30,
+            "description": "Tolerancia propia de la función, en días."
+          },
+          "grace_ends_at": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "description": "until más grace_days (exclusivo): desde ahí la función queda inactiva."
+          }
+        },
+        "required": ["active", "reason", "source", "until", "grace_days", "grace_ends_at"],
+        "additionalProperties": false,
+        "description": "Etapa L2 (Fase E, capacidad license-cloud-v1): «Reportes en línea», la función cloud (ADEL POS Cloud) del contrato de licencias v1.1.1 (§4.1 y §11.5), evaluada por Go con el ahora efectivo de la §5.6, así que atrasar el reloj no la prolonga. Activa solo si la licencia está activa y vigente o en tolerancia, la trae en features con una condición bien formada y effective_now es anterior a grace_ends_at. Todavía no cambia nada de la operación: el envío a la nube es de una etapa futura. Un cambio en el panel llega con una revisión nueva (Buscar actualización o la consulta diaria); ese cambio, o que la función entre en su tolerancia o la termine, publica license.changed."
       },
       "LicenseClock": {
         "type": "object",
