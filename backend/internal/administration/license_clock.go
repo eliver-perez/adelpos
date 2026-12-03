@@ -13,8 +13,10 @@ import (
 // Rutas de la protección de la hora (etapa L1, Fase C; §6.3 y §6.4 de la especificación, decisiones L1-D5 y L1-D19):
 //
 //   - POST license/time-check: «Comprobar la hora con internet».
-//   - POST license/support-request: el código de solicitud del desbloqueo de soporte.
-//   - POST license/support-unlock: pegar o importar la respuesta de soporte.
+//
+// Etapa L2, Fase R (especificación §2.2): el desbloqueo de soporte de la L1 (POST license/support-request y POST
+// license/support-unlock, con su código de solicitud y la respuesta firmada con la llave de soporte) se retiró. Esas
+// rutas ya no existen y responden 404 como cualquier ruta desconocida.
 //
 // Son de la pantalla «Sistema detenido por la fecha y hora de la computadora», que se muestra en la computadora
 // principal: solo se aceptan por la escucha local (request.Local) y con una sesión de cualquier usuario, sin permiso
@@ -47,18 +49,16 @@ const clockAuditTimeout = 10 * time.Second
 // futureOperationsLimit es cuántos identificadores de cada tipo se listan en la auditoría de la §6.3.
 const futureOperationsLimit = 20
 
-// Acciones de la auditoría de estas rutas.
+// Acciones de la auditoría de estas rutas. (Las del desbloqueo de soporte retirado, license.support_*, se quedan en el
+// historial y en sus nombres del escritorio, auditActions.ts, pero ya no se escriben.)
 const (
-	timeCheckAction             = "license.clock_internet_check"
-	timeCorrectedAction         = "license.clock_corrected"
-	supportRequestedAction      = "license.support_requested"
-	supportUnlockedAction       = "license.support_unlocked"
-	supportUnlockRejectedAction = "license.support_unlock_rejected"
+	timeCheckAction     = "license.clock_internet_check"
+	timeCorrectedAction = "license.clock_corrected"
 )
 
 // licenseClockRoute indica si la ruta es de este archivo.
 func licenseClockRoute(route string) bool {
-	return route == "license/time-check" || route == "license/support-request" || route == "license/support-unlock"
+	return route == "license/time-check"
 }
 
 func (service *Service) licenseClockRoutes(ctx context.Context, tx pgx.Tx, request Request, principal Principal, route string) (any, error) {
@@ -74,13 +74,7 @@ func (service *Service) licenseClockRoutes(ctx context.Context, tx pgx.Tx, reque
 	if service.License == nil {
 		return nil, identityUnavailable()
 	}
-	switch route {
-	case "license/time-check":
-		return service.checkTimeWithInternet(ctx, tx, request, principal)
-	case "license/support-request":
-		return service.supportRequest(ctx, tx, request, principal)
-	}
-	return service.supportUnlock(ctx, tx, request, principal)
+	return service.checkTimeWithInternet(ctx, tx, request, principal)
 }
 
 func identityUnavailable() error {
@@ -93,9 +87,10 @@ func stateNotSaved() error {
 		Message: "No se pudo guardar el cambio en esta computadora. Inténtalo de nuevo; si sigue igual, comunícate con soporte."}
 }
 
-// supportInstallationFault es el error de una instalación que no puede pedir ni aceptar un desbloqueo de soporte
-// (revisión R2, hallazgo R2-5), o nil si el error es otro. Una carpeta de datos copiada de otra computadora tiene la
-// misma identidad y la misma solicitud pendiente que la original: primero se crea una identidad nueva, como para activar.
+// supportInstallationFault es el error de una instalación que no puede aceptar un desbloqueo de la hora (revisión R2,
+// hallazgo R2-5), o nil si el error es otro. Una carpeta de datos copiada de otra computadora tiene la misma identidad
+// que la original: primero se crea una identidad nueva, como para activar. Etapa L2: era del desbloqueo de soporte
+// retirado (Fase R) y se conserva para el archivo .unlock (Fase B, decisión D-14).
 func supportInstallationFault(err error) *Fault {
 	switch {
 	case errors.Is(err, licensing.ErrIdentityUnavailable):
@@ -103,7 +98,7 @@ func supportInstallationFault(err error) *Fault {
 	case errors.Is(err, licensing.ErrCopiedInstallation):
 		return &Fault{Status: 409, Code: "LICENSE_INSTALLATION_COPIED",
 			Message: "Esta instalación se copió de otra computadora. Crea una identidad nueva para esta computadora en la " +
-				"pantalla de la licencia y después pide el código de desbloqueo."}
+				"pantalla de la licencia."}
 	case errors.Is(err, licensing.ErrMachineUnverified):
 		return &Fault{Status: 503, Code: "IDENTITY_UNAVAILABLE",
 			Message: "No se pudo comprobar esta computadora. Reinicia el servidor; si sigue igual, comunícate con soporte.",
@@ -385,174 +380,4 @@ func futureOperations(ctx context.Context, tx pgx.Tx, after time.Time) ([]future
 		listed = append(listed, item)
 	}
 	return listed, rows.Err()
-}
-
-// supportRequest entrega el código de solicitud del desbloqueo de soporte (§6.4): el pendiente, si sigue vigente, o
-// uno nuevo (también con {"renew": true}), que reemplaza al anterior.
-func (service *Service) supportRequest(ctx context.Context, tx pgx.Tx, request Request, principal Principal) (any, error) {
-	var input struct {
-		Renew bool `json:"renew"`
-	}
-	if err := decodeOptional(request.Body, &input); err != nil {
-		return nil, err
-	}
-	info, err := service.License.SupportRequest(input.Renew)
-	if fault := supportInstallationFault(err); fault != nil {
-		return nil, fault
-	}
-	if err != nil {
-		return nil, err
-	}
-	location, timezone, err := restaurantLocation(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Reused {
-		if err := audit(ctx, tx, principal, supportRequestedAction, "license", nil, nil, map[string]any{
-			"request_code": info.Code, "created_at": info.CreatedAt, "last_activity_time": nullableTime(info.TrustedTime),
-		}, true); err != nil {
-			return nil, err
-		}
-	}
-	return map[string]any{
-		"request_code":            info.Code,
-		"created_at":              info.CreatedAt,
-		"expires_at":              info.ExpiresAt,
-		"expires_at_text":         licensing.ScreenTime(info.ExpiresAt, location),
-		"last_activity_time":      nullableTime(info.TrustedTime),
-		"last_activity_time_text": licensing.ScreenTime(info.TrustedTime, location),
-		"timezone":                timezone,
-		"reused":                  info.Reused,
-	}, nil
-}
-
-// supportUnlockMessages son los mensajes de un desbloqueo rechazado, por motivo (SUPPORT_UNLOCK_INVALID).
-var supportUnlockMessages = map[string]string{
-	licensing.SupportReasonUsed:              "Esta respuesta de soporte ya se usó. Pide un código nuevo y envíalo a soporte.",
-	licensing.SupportReasonOtherInstallation: "Esta respuesta de soporte es de otra computadora.",
-	licensing.SupportReasonExpired:           "La solicitud venció: vale 24 horas. Pide un código nuevo y envíalo a soporte.",
-	licensing.SupportReasonAltered:           "La respuesta de soporte no es válida. Revisa que se haya copiado completa.",
-	licensing.SupportReasonNotRequested:      "Esta respuesta no corresponde al código de esta computadora. Pide un código nuevo y envíalo a soporte.",
-}
-
-// supportTrust son las llaves de soporte en que confía el servidor: las compiladas, o las que inyecta una prueba.
-func (service *Service) supportTrust() (licensing.SupportTrust, error) {
-	if service.SupportTrust != nil {
-		return *service.SupportTrust, nil
-	}
-	return licensing.CompiledSupportTrust()
-}
-
-// supportUnlockAttempt es un desbloqueo de soporte ya autorizado: se comprueba, se audita y se aplica después de
-// confirmar la petición (completeSupportUnlock), con su auditoría antes de bajar la hora (R2-1).
-type supportUnlockAttempt struct {
-	principal Principal
-	response  string
-	source    string
-	trust     licensing.SupportTrust
-}
-
-// supportUnlock autoriza la respuesta de soporte pegada como texto o importada de un archivo .desbloqueo (el escritorio
-// lee el archivo y envía su texto). La comprobación y el desbloqueo los hace completeSupportUnlock.
-func (service *Service) supportUnlock(ctx context.Context, tx pgx.Tx, request Request, principal Principal) (any, error) {
-	var input struct {
-		Response string `json:"response"`
-		Source   string `json:"source"`
-	}
-	if err := decode(request.Body, &input); err != nil {
-		return nil, err
-	}
-	if input.Source == "" {
-		input.Source = "text"
-	}
-	if input.Source != "text" && input.Source != "file" {
-		return nil, invalid("Indica si la respuesta se pegó como texto o se importó de un archivo.")
-	}
-	if strings.TrimSpace(input.Response) == "" {
-		return nil, invalid("Pega la respuesta de soporte.")
-	}
-	trust, err := service.supportTrust()
-	if err != nil {
-		return nil, &Fault{Status: 503, Code: "SUPPORT_UNLOCK_UNAVAILABLE",
-			Message: "El desbloqueo de soporte no está disponible en esta versión. Comunícate con soporte."}
-	}
-	return &supportUnlockAttempt{principal: principal, response: input.Response, source: input.Source, trust: trust}, nil
-}
-
-// completeSupportUnlock acepta la respuesta: una sola vez, solo en esta instalación y dentro de las 24 horas de la
-// solicitud. Cada intento queda en la auditoría, también los rechazados. Primero se comprueba sin cambiar nada; un
-// rechazo se audita y no gasta nada. Una respuesta válida se audita (license.support_unlocked, con los dos valores) y
-// solo después se aplica: si la auditoría no se confirma, la respuesta sigue sin usar y se puede volver a pegar (R2-1).
-func (service *Service) completeSupportUnlock(ctx context.Context, attempt *supportUnlockAttempt) (any, error) {
-	manager := service.License
-	auditContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), clockAuditTimeout)
-	defer cancel()
-	result, err := manager.CheckSupportUnlock(attempt.response, attempt.trust)
-	if err != nil {
-		return nil, service.supportUnlockFailed(auditContext, attempt, err)
-	}
-	clock := manager.Clock()
-	previous := map[string]any{"last_activity_time": nullableTime(result.PreviousTrustedTime)}
-	details := map[string]any{
-		"request_code": result.RequestCode, "last_activity_time": result.NewTrustedTime, "local_time": clock.LocalTime,
-		"source": attempt.source,
-	}
-	location, timezone, err := service.clockAudit(auditContext, attempt.principal, supportUnlockedAction, previous, details, true)
-	if err != nil {
-		return nil, err
-	}
-	applied, err := manager.AcceptSupportUnlock(attempt.response, attempt.trust)
-	if err != nil {
-		// Ya auditado y no aplicado: por ejemplo, no se pudo guardar, o la solicitud cambió en medio. El número de un solo
-		// uso no se gastó (salvo que otro intento lo haya usado justo antes).
-		reason := "not_saved"
-		var rejected *licensing.SupportUnlockError
-		if errors.As(err, &rejected) {
-			reason = rejected.Reason
-		}
-		service.auditNotApplied(ctx, attempt.principal, supportUnlockedAction, previous, details, reason)
-		return nil, supportUnlockFault(err)
-	}
-	service.wakeLicenseMonitor()
-	return map[string]any{
-		"accepted":                    true,
-		"previous_last_activity_time": nullableTime(applied.PreviousTrustedTime),
-		"last_activity_time":          applied.NewTrustedTime,
-		"clock":                       clockDetails(manager.Clock(), manager.Status(), location, timezone),
-	}, nil
-}
-
-// supportUnlockFailed audita un desbloqueo rechazado antes de aplicarse (license.support_unlock_rejected, con el
-// motivo) y devuelve su error. Si la auditoría no se puede escribir, el error es ese: no se cambió nada.
-func (service *Service) supportUnlockFailed(ctx context.Context, attempt *supportUnlockAttempt, err error) error {
-	reason := ""
-	var rejected *licensing.SupportUnlockError
-	switch {
-	case errors.As(err, &rejected):
-		reason = rejected.Reason
-	case errors.Is(err, licensing.ErrCopiedInstallation):
-		reason = "installation_copied"
-	case errors.Is(err, licensing.ErrMachineUnverified):
-		reason = "machine_unverified"
-	}
-	if reason != "" {
-		if _, _, auditErr := service.clockAudit(ctx, attempt.principal, supportUnlockRejectedAction, nil,
-			map[string]any{"reason": reason, "source": attempt.source}, false); auditErr != nil {
-			return auditErr
-		}
-	}
-	return supportUnlockFault(err)
-}
-
-// supportUnlockFault es el error público de un desbloqueo que no se aplicó.
-func supportUnlockFault(err error) error {
-	var rejected *licensing.SupportUnlockError
-	if errors.As(err, &rejected) {
-		return &Fault{Status: 400, Code: "SUPPORT_UNLOCK_INVALID", Message: supportUnlockMessages[rejected.Reason],
-			Details: map[string]any{"reason": rejected.Reason}}
-	}
-	if fault := supportInstallationFault(err); fault != nil {
-		return fault
-	}
-	return err
 }

@@ -2,12 +2,7 @@ package licensing
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -66,48 +61,6 @@ func TestReviewR2DefectTrustedTimeSeedIsNotRetried(t *testing.T) {
 	}
 }
 
-// R2-5: una carpeta de datos copiada a otra computadora (Copied: la licencia se ignora y Accept responde
-// ErrCopiedInstallation) acepta la misma respuesta de soporte de un solo uso que la computadora original, porque las dos
-// tienen la misma identidad y la misma solicitud pendiente en estado.json. La §6.4 dice «solo en esa instalación»; lo
-// coherente con Accept es que SupportRequest y AcceptSupportUnlock respondan ErrCopiedInstallation (y
-// ErrMachineUnverified sin huella).
-func TestReviewR2DefectCopiedFolderAcceptsTheSameSupportResponse(t *testing.T) {
-	h, manager := blockedHarness(t)
-	request, err := manager.SupportRequest(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// La carpeta identity/licencia se copia a otra computadora antes de usar la respuesta.
-	copied := newHarness(t)
-	copied.clock = h.clock
-	copied.machine = machineOther
-	if err := os.MkdirAll(copied.directory, 0700); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{stateFileName, licenseFileName} {
-		raw, err := os.ReadFile(filepath.Join(h.directory, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(copied.directory, name), raw, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	other := copied.start()
-	if !other.Status().Copied {
-		t.Fatal("preparación: la copia debía detectarse")
-	}
-	private, trust := supportTestKey(t)
-	response := signSupport(t, private, request.Code, h.clock.now(), h.clock.now())
-	if _, err := manager.AcceptSupportUnlock(response, trust); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := other.AcceptSupportUnlock(response, trust); err == nil {
-		t.Errorf("R2-5: la copia en otra computadora aceptó la misma respuesta de un solo uso (hora confiable %s)",
-			other.TrustedTime().Format(time.RFC3339))
-	}
-}
-
 // Límite conocido (§12 del contrato), comprobado por la revisión R2 (hallazgo R2-3) y ajustado con su corrección: el
 // piso de la §6.3 es el issued_at de la licencia vigente, y no hace falta un servidor falso para llegar a él.
 // estado.json no está firmado y es de la cuenta que corre el servicio (en macOS, la del usuario que instaló, sin sudo).
@@ -143,86 +96,5 @@ func TestReviewR2LimitEditingBothCopiesLowersTrustedTimeToTheLicenseIssuedAt(t *
 	h.clock.set("2026-11-16T06:19:00Z")
 	if !restarted.Clock().Blocked {
 		t.Fatal("por debajo del issued_at menos el margen debía bloquearse")
-	}
-}
-
-// §6.4, intentos de engaño que se rechazan como «altered» sin cambiar nada ni gastar la solicitud (complementa
-// TestSupportUnlock): el entorno de otra versión en una respuesta firmada con una llave de confianza, una licencia
-// pegada en lugar de la respuesta, otro typ, un encabezado con espacios, relleno de base64, un campo desconocido y una
-// hora anterior al origen del código. Después, la respuesta válida todavía se acepta una sola vez.
-func TestReviewR2SupportUnlockRejectsForgeries(t *testing.T) {
-	h, manager := blockedHarness(t)
-	request, err := manager.SupportRequest(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	private, trust := supportTestKey(t)
-	code, err := ParseSupportCode(request.Code)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := h.clock.now()
-	content := func(changes map[string]any) []byte {
-		t.Helper()
-		fields := map[string]any{
-			"schema_version": SupportSchemaVersion, "product_id": ProductID, "environment": BuildEnvironment,
-			"installation_tag": code.InstallationTag, "request_nonce": code.Nonce, "request_code": code.Text,
-			"new_trusted_time": now.Format(time.RFC3339), "issued_at": now.Format(time.RFC3339),
-		}
-		for key, value := range changes {
-			fields[key] = value
-		}
-		raw, err := json.Marshal(fields)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return raw
-	}
-	sign := func(header string, body []byte) string {
-		encodedHeader, encodedBody := encodeBase64URL([]byte(header)), encodeBase64URL(body)
-		return encodedHeader + "." + encodedBody + "." +
-			encodeBase64URL(ed25519.Sign(private, []byte(encodedHeader+"."+encodedBody)))
-	}
-	exactHeader := `{"alg":"EdDSA","kid":"prueba","typ":"adelpos-unlock+jws"}`
-	valid := sign(exactHeader, content(nil))
-	segments := strings.Split(valid, ".")
-	otherEnvironment := "production"
-	if BuildEnvironment == "production" {
-		otherEnvironment = "development"
-	}
-	forgeries := map[string]string{
-		"entorno de otra versión":     sign(exactHeader, content(map[string]any{"environment": otherEnvironment})),
-		"una licencia de prueba":      h.jws("perpetual-0-months"),
-		"typ de licencia":             sign(`{"alg":"EdDSA","kid":"prueba","typ":"adelpos-lic+jws"}`, content(nil)),
-		"encabezado con espacios":     sign(`{"alg":"EdDSA", "kid":"prueba","typ":"adelpos-unlock+jws"}`, content(nil)),
-		"firma con relleno":           segments[0] + "." + segments[1] + "." + segments[2] + "=",
-		"campo desconocido":           sign(exactHeader, content(map[string]any{"valid_until": "2030-01-01T00:00:00Z"})),
-		"hora anterior al origen":     sign(exactHeader, content(map[string]any{"new_trusted_time": "2025-12-31T00:00:00Z"})),
-		"hora sin zona":               sign(exactHeader, content(map[string]any{"new_trusted_time": "2026-11-21T12:00:00"})),
-		"otro número de la solicitud": sign(exactHeader, content(map[string]any{"request_nonce": "0102030405"})),
-	}
-	for name, forged := range forgeries {
-		_, err := manager.AcceptSupportUnlock(forged, trust)
-		var rejected *SupportUnlockError
-		if !errors.As(err, &rejected) {
-			t.Errorf("%s: debía rechazarse y resultó %v", name, err)
-			continue
-		}
-		expected := SupportReasonAltered
-		if name == "otro número de la solicitud" {
-			expected = SupportReasonNotRequested
-		}
-		if rejected.Reason != expected {
-			t.Errorf("%s: motivo %s, se esperaba %s", name, rejected.Reason, expected)
-		}
-	}
-	if !manager.Clock().Blocked {
-		t.Fatal("un rechazo no cambia nada")
-	}
-	if _, err := manager.AcceptSupportUnlock(valid, trust); err != nil {
-		t.Fatalf("la respuesta válida se acepta después de los rechazos: %v", err)
-	}
-	if _, err := manager.AcceptSupportUnlock(valid, trust); err == nil {
-		t.Fatal("una sola vez")
 	}
 }
