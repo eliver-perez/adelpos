@@ -30,12 +30,13 @@ func (service *Service) seats() *licenseseats.Manager {
 // withSeats ejecuta la operación (run, que la autoriza y la aplica en su savepoint) y aplica su efecto en los cupos, en
 // la misma transacción:
 //
-//   - Capture y OpenShift: después de que el manejador hizo su trabajo (con 7820148305 tomado y sus eventos ya
-//     publicados con 7820148306), se cuenta y se ocupa el cupo con 7820148311, el último lock de la operación: con él
-//     tomado no se publica nada ni se pide otro lock (R3-3). Sin cupo, la respuesta es 409 LICENSE_SEAT_UNAVAILABLE y
-//     toda la transacción se revierte: no se guarda el pedido, ni la clave de operación, ni el turno. Así los
-//     errores propios de la operación (datos inválidos, mesa ocupada, turno ya abierto…) se informan primero y un
-//     rechazo de la operación nunca ocupa un cupo.
+//   - Capture, OpenShift y CashOperation (etapa L2, L2-D2: cobrar y el efectivo del turno): después de que el
+//     manejador hizo su trabajo (con 7820148305 tomado y sus eventos ya publicados con 7820148306), se cuenta y se
+//     ocupa el cupo con 7820148311, el último lock de la operación: con él tomado no se publica nada ni se pide otro
+//     lock (R3-3). Sin cupo, la respuesta es 409 LICENSE_SEAT_UNAVAILABLE y toda la transacción se revierte: no se
+//     guarda el pedido, ni el cobro, ni el movimiento de efectivo, ni la clave de operación, ni el turno. Así los
+//     errores propios de la operación (datos inválidos, mesa ocupada, turno ya abierto, sin turno en la caja…) se
+//     informan primero y un rechazo de la operación nunca ocupa un cupo.
 //   - Una operación cuya clave (operation_id) ya está registrada no vuelve a pedir cupo: el manejador responde con su
 //     resultado guardado o con su conflicto y nunca registra nada nuevo. Así un reintento de algo que ya entró (por
 //     ejemplo, la cola de Android después de una respuesta perdida) no se rechaza por un cupo que ya venció.
@@ -48,7 +49,7 @@ func (service *Service) withSeats(ctx context.Context, tx pgx.Tx, request Reques
 	run func() (any, error)) (any, error) {
 	effect := licenseseats.ForOperation(request.Method, route)
 	switch effect {
-	case licenseseats.Capture, licenseseats.OpenShift:
+	case licenseseats.Capture, licenseseats.OpenShift, licenseseats.CashOperation:
 		recorded, err := operationRecorded(ctx, tx, request.Body)
 		if err != nil {
 			return nil, err
@@ -57,10 +58,13 @@ func (service *Service) withSeats(ctx context.Context, tx pgx.Tx, request Reques
 		if err != nil || recorded {
 			return result, err
 		}
-		if effect == licenseseats.Capture {
+		switch effect {
+		case licenseseats.Capture:
 			err = service.seats().Capture(ctx, tx, principal.DeviceID)
-		} else {
+		case licenseseats.OpenShift:
 			err = service.seats().OpenShift(ctx, tx, principal.DeviceID)
+		default:
+			err = service.seats().CashOperation(ctx, tx, principal.DeviceID)
 		}
 		if err != nil {
 			return nil, seatFault(err)
@@ -179,7 +183,8 @@ func (service *Service) kitchenDisplayMode(ctx context.Context, tx pgx.Tx, reque
 }
 
 // releaseDeviceSeat atiende POST devices/{id}/seat/release (devices.manage): libera el cupo de comandero o de cocina de
-// esa terminal y cierra sus sesiones, con la auditoría license.seat_released. Las cajas se liberan cerrando el turno.
+// esa terminal y cierra sus sesiones, con la auditoría license.seat_released. La caja se libera cerrando el turno (o
+// revocando la terminal, etapa L2, D-8), no aquí.
 //
 // Las sesiones se cierran antes de tomar el lock de los cupos: una captura en curso de esa terminal ya tiene bloqueada
 // la fila de su sesión (authenticateSession) y después pide el lock; al revés se esperarían una a la otra.

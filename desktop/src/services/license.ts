@@ -399,7 +399,9 @@ export function seatUnavailableText(details: {
   const count = `(${inUse} de ${limit} en uso)`;
   switch (seat) {
     case 'cash_registers':
-      return `No hay cupo de caja libre ${count}. Se libera al cerrar un turno de caja.`;
+      // Etapa L2 (L2-D2): cada terminal que trabaja como caja (abre el turno, cobra, registra efectivo o captura con el
+      // turno abierto) ocupa su propio cupo, aunque comparta el turno o el cajón con otra. El texto lo explica al cobrar.
+      return `No hay cupo de caja libre ${count}: cada terminal que trabaja como caja ocupa uno. Usa una terminal que ya sea caja o cierra un turno de caja.`;
     case 'kitchen_displays':
       // Etapa K1: las tabletas de cocina ocupan el cupo mientras están emparejadas (no solo Preparación).
       return serverHas(kitchenDisplayCapability)
@@ -432,16 +434,30 @@ export function releasableSeats(seats: unknown) {
 
 // --- Código de la licencia (L1-D4) -----------------------------------------------------------------------------------
 
-// El formato del servidor de licencias: 15 símbolos de este alfabeto en grupos de 3, 4, 4 y 4, con guiones opcionales y
-// sin distinguir mayúsculas. Go lo vuelve a validar y lo normaliza antes de enviarlo.
+// El formato del código comercial (contrato §8.3 y C8; decisión D-13 de la etapa L2): 15 símbolos de este alfabeto (sin
+// 0, 1, I, L ni O) en grupos de 3, 4, 4 y 4, con o sin guiones (exactamente en esa agrupación o los 15 seguidos), en
+// mayúsculas o minúsculas y con espacios al inicio o al final. Go lo vuelve a validar y lo normaliza antes de enviarlo.
 export const licenseKeyAlphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 const licenseKeyGroups = [3, 4, 4, 4];
 const licenseKeyLength = 15;
 
-// formatLicenseKey ordena lo que se escribe: mayúsculas, sin espacios y con los guiones en su lugar.
+// licenseKeyPatternSource es, sin cambios, el `pattern` de `license_key` en contracts/licencias/v1/openapi.yaml
+// (contrato v1.1.1): solo espacios ASCII (U+0020) en los extremos y solo letras ASCII. licenseKeyPattern.test.ts lo
+// compara con el del archivo del contrato. El esquema limita además el texto a 256 caracteres (maxLength).
+export const licenseKeyPatternSource =
+  '^ *(?:[2-9A-HJKMNP-Za-hjkmnp-z]{3}-[2-9A-HJKMNP-Za-hjkmnp-z]{4}-[2-9A-HJKMNP-Za-hjkmnp-z]{4}-[2-9A-HJKMNP-Za-hjkmnp-z]{4}|[2-9A-HJKMNP-Za-hjkmnp-z]{15}) *$';
+const licenseKeyPattern = new RegExp(licenseKeyPatternSource);
+const licenseKeyMaxLength = 256;
+
+// asciiUpper pasa a mayúsculas solo las letras ASCII: «ſ» o «ı» no se vuelven «S» o «I», como en el contrato.
+function asciiUpper(text: string) {
+  return text.replace(/[a-z]/g, (letter) => letter.toUpperCase());
+}
+
+// formatLicenseKey ordena lo que se escribe: mayúsculas, sin espacios y con los guiones en su lugar. Lo que se envía
+// es siempre esta forma normalizada.
 export function formatLicenseKey(text: string) {
-  const compact = text
-    .toUpperCase()
+  const compact = asciiUpper(text)
     .replace(/[\s-]/g, '')
     .slice(0, licenseKeyLength + 4);
   const parts: string[] = [];
@@ -457,16 +473,27 @@ export function formatLicenseKey(text: string) {
   return parts.join('-');
 }
 
-// licenseKeyProblem dice qué le falta al código mientras se escribe; null si ya tiene el formato.
+// licenseKeyProblem dice qué le falta al código mientras se escribe; null exactamente cuando cumple el formato del
+// contrato (licenseKeyPatternSource y hasta 256 caracteres).
 export function licenseKeyProblem(text: string): string | null {
-  const compact = text.toUpperCase().replace(/[\s-]/g, '');
+  if (text.length > licenseKeyMaxLength) {
+    return 'El código tiene caracteres de más: son 15 letras y números.';
+  }
+  if (licenseKeyPattern.test(text)) {
+    return null;
+  }
+  const compact = text.replace(/^ +| +$/g, '').replace(/-/g, '');
   if (compact === '') {
     return 'Escribe el código de la licencia: 15 letras y números en grupos de 3, 4, 4 y 4.';
   }
-  const invalid = [...compact].filter((symbol) => !licenseKeyAlphabet.includes(symbol));
+  const invalid = [...compact].filter((symbol) => !licenseKeyAlphabet.includes(asciiUpper(symbol)));
+  const others = invalid.filter((symbol) => !/\s/.test(symbol));
+  if (others.length > 0) {
+    const unique = [...new Set(others)].join(', ');
+    return `El código no usa ${unique}: revisa ese carácter (los códigos no llevan 0, 1, I, L ni O).`;
+  }
   if (invalid.length > 0) {
-    const unique = [...new Set(invalid)].join(', ');
-    return `El código no usa ${unique}: revisa ese carácter (los códigos no llevan 0, 1, I, L, O ni U).`;
+    return 'El código tiene un espacio que no va: son 15 letras y números en grupos de 3, 4, 4 y 4.';
   }
   if (compact.length < licenseKeyLength) {
     const missing = licenseKeyLength - compact.length;
@@ -475,7 +502,8 @@ export function licenseKeyProblem(text: string): string | null {
   if (compact.length > licenseKeyLength) {
     return 'El código tiene caracteres de más: son 15 letras y números.';
   }
-  return null;
+  // Los 15 símbolos están bien, pero los guiones no van entre los grupos.
+  return 'Los guiones van entre los grupos de 3, 4, 4 y 4, o se escribe sin guiones.';
 }
 
 // --- Mensajes por código de error (L1-D17) ---------------------------------------------------------------------------

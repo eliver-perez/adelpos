@@ -24,7 +24,8 @@ import (
 // Etapa L1, Fase D (§5 de la especificación, §7 del contrato): los cupos de la licencia por la API real y PostgreSQL,
 // con los límites y el reloj simulados (L1-D16):
 //   - el plan básico (1, 0 y 0): solo se captura en la terminal con turno; ni tabletas, ni otra terminal de la misma
-//     caja, ni Preparación; cobrar nunca pide cupo; el pedido sin conexión rechazado por cupo no guarda nada;
+//     caja, ni Preparación; desde la etapa L2 (L2-D2) la otra terminal de la misma caja tampoco cobra ni registra
+//     efectivo sin su propio cupo de caja; el pedido sin conexión rechazado por cupo no guarda nada;
 //   - comandero por terminal: los 15 minutos con las previas, la tableta compartida con tres PIN (volver a «Selecciona
 //     tu usuario» no lo libera), cerrar sesión el último usuario, abrir turno y «Liberar cupo» desde Terminales;
 //   - un reintento de una captura que ya entró no vuelve a pedir cupo;
@@ -288,7 +289,7 @@ func TestStageL1LicenseSeats(t *testing.T) {
 	var accountOne operations.Bill
 	var captainFirst map[string]any
 
-	t.Run("plan básico: solo captura la terminal con turno, cobrar nunca pide cupo", func(t *testing.T) {
+	t.Run("plan básico: solo captura y cobra la terminal con su caja (L2-D2)", func(t *testing.T) {
 		fixture.inUse(t, 0, 0, 0)
 		usage := fixture.usage(t)
 		if usage["cash_registers"].Limit != 1 || usage["order_takers"].Limit != 0 || usage["kitchen_displays"].Limit != 0 {
@@ -311,14 +312,28 @@ func TestStageL1LicenseSeats(t *testing.T) {
 		if message != "No hay cupo de caja libre (1 de 1 en uso). Se libera al cerrar un turno de caja." {
 			t.Fatalf("mensaje sin caja: %q", message)
 		}
-		// Pero cobra y registra efectivo en el turno de su caja sin cupo.
+		// Etapa L2 (L2-D2, §7 del contrato v1.1.1 y prueba n.º 23 de la guía): tampoco cobra ni registra efectivo en el
+		// turno compartido sin su propio cupo de caja, y no se guarda nada. La terminal que tiene la caja sí.
 		finance := fixture.finance(t, accountOne.Account.ID)
-		fixture.pay(t, partner, accountOne.Account.ID, map[string]any{"method_id": fixture.cash, "mode": "total",
+		payment := map[string]any{"operation_id": randomID(), "method_id": fixture.cash, "mode": "total",
+			"received": finance.Balance, "expected_balance": finance.Balance}
+		code, body := fixture.send(partner, "", "POST", "payments/accounts/"+accountOne.Account.ID+"/payments", payment)
+		noSeat(t, code, body, licenseseats.CashRegisters, 1, 1)
+		income := map[string]any{"operation_id": randomID(), "type": "other", "amount": "10", "concept": "Cambio de la prueba de cupos"}
+		code, body = fixture.send(partner, "", "POST", "payments/shifts/"+shiftOne+"/income", income)
+		noSeat(t, code, body, licenseseats.CashRegisters, 1, 1)
+		if fixture.countRows(t, "SELECT count(*)::int FROM app.payments WHERE account_id=$1", accountOne.Account.ID) != 0 ||
+			fixture.countRows(t, "SELECT count(*)::int FROM app.cash_operations WHERE shift_id=$1", shiftOne) != 0 ||
+			fixture.countRows(t, "SELECT count(*)::int FROM app.restaurant_operations WHERE id IN ($1,$2)",
+				payment["operation_id"], income["operation_id"]) != 0 {
+			t.Fatal("el cobro o el ingreso rechazados por cupo se guardaron")
+		}
+		fixture.pay(t, cashier, accountOne.Account.ID, map[string]any{"method_id": fixture.cash, "mode": "total",
 			"received": finance.Balance}, 200)
-		fixture.call(t, partner, "POST", "payments/shifts/"+shiftOne+"/income", map[string]any{"operation_id": randomID(),
-			"type": "other", "amount": "10", "concept": "Cambio de la prueba de cupos"}, 200)
+		income["operation_id"] = randomID()
+		fixture.call(t, cashier, "POST", "payments/shifts/"+shiftOne+"/income", income, 200)
 		// Ni Preparación.
-		code, body := fixture.displayMode(cashier, true)
+		code, body = fixture.displayMode(cashier, true)
 		if message := noSeat(t, code, body, licenseseats.KitchenDisplays, 0, 0); !strings.Contains(message, "Preparación") {
 			t.Fatalf("mensaje sin pantallas de cocina: %q", message)
 		}

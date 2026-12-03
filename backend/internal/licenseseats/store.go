@@ -13,8 +13,13 @@ import (
 // usan el conteo, Terminales y sessions-summary). cutoff es el marcador del corte de inactividad del comandero y
 // sessionNow el de la hora de las sesiones (Manager.Window); nunca now() de PostgreSQL (L1-D16):
 //
-//   - caja: el turno de la fila sigue abierto o en arqueo de cierre. Si la terminal se cae o se revoca, el turno sigue
-//     abierto y el cupo sigue ocupado hasta cerrarlo (§7 del contrato);
+//   - caja: la terminal sigue operando como caja de ese turno (etapa L2, D-8 y §7 del contrato v1.1.1: se libera «al
+//     cerrar ese turno, o cuando la terminal deja de operar como caja»): el turno de la fila sigue abierto o en arqueo de
+//     cierre, la terminal no está revocada y sigue asignada a la caja física del turno. Si la terminal solo se cae, el
+//     turno sigue abierto y el cupo sigue ocupado hasta cerrarlo; al revocarla deja de contar en ese momento, sin
+//     escribir nada (la fila la borra el barrido de la siguiente asignación). Terminales no deja cambiar de caja a una
+//     terminal mientras su caja tiene un turno activo (SHIFT_OPEN), y una terminal revocada no vuelve: una fila que dejó
+//     de contar nunca vuelve a contar sin pasar por el límite;
 //   - comandero: hubo actividad de captura después del corte. Cuenta por actividad y no por sesión (revisión R3, R3-1):
 //     el pedido que entrega la cola de una tableta sin sesión, con la credencial de envío, también ocupa su cupo. Al
 //     cerrarse la última sesión de la terminal la fila se borra (ReleaseClosedSessions, ReleaseDevice). Una actividad
@@ -26,7 +31,9 @@ import (
 func inUseCondition(alias, cutoff, sessionNow string) string {
 	return `CASE ` + alias + `.kind
         WHEN 'cash_register' THEN EXISTS (SELECT FROM app.cash_shifts shift
-            WHERE shift.id = ` + alias + `.shift_id AND shift.state IN ('open', 'closing'))
+            JOIN app.devices register_device ON register_device.id = ` + alias + `.device_id
+            WHERE shift.id = ` + alias + `.shift_id AND shift.state IN ('open', 'closing')
+                AND register_device.revoked_at IS NULL AND register_device.register_id = shift.register_id)
         WHEN 'order_taker' THEN ` + alias + `.last_activity_at > ` + cutoff + `::timestamptz
         WHEN 'kitchen_display' THEN CASE WHEN ` + alias + `.session_id IS NULL
             THEN EXISTS (SELECT FROM app.devices display_device WHERE display_device.id = ` + alias + `.device_id
@@ -197,10 +204,30 @@ func (manager *Manager) Capture(ctx context.Context, tx pgx.Tx, deviceID string)
 	if shiftID == "" {
 		return manager.claim(ctx, tx, deviceID, OrderTakers, "", "")
 	}
+	return manager.claimRegister(ctx, tx, deviceID, shiftID)
+}
+
+// CashOperation aplica CashOperation (etapa L2, L2-D2) después de que el manejador registró el cobro, la devolución o
+// la operación de efectivo, en su transacción (con 7820148305 ya tomado): con un turno activo en su caja, la terminal
+// ocupa su propio cupo de caja, o lo conserva si ya lo tiene, aunque otra terminal haya abierto el turno, y deja de ser
+// comandero. Sin turno activo en su caja no pide nada: el manejador ya rechazó el cobro y el efectivo sin turno, y abrir
+// el cajón a mano sin turno no opera sobre ninguno. Devuelve *UnavailableError o ErrNoValidLicense si no hay cupo: la
+// transacción se revierte entera y no se guarda nada.
+func (manager *Manager) CashOperation(ctx context.Context, tx pgx.Tx, deviceID string) error {
+	shiftID, err := activeShift(ctx, tx, deviceID)
+	if err != nil || shiftID == "" {
+		return err
+	}
+	return manager.claimRegister(ctx, tx, deviceID, shiftID)
+}
+
+// claimRegister ocupa (o conserva) el cupo de caja de la terminal en el turno activo de su caja y borra su comandero:
+// desde ahí opera como caja.
+func (manager *Manager) claimRegister(ctx context.Context, tx pgx.Tx, deviceID, shiftID string) error {
 	if err := manager.claim(ctx, tx, deviceID, CashRegisters, shiftID, ""); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, "DELETE FROM app.license_seats WHERE device_id = $1 AND kind = $2", deviceID, kindOrderTaker)
+	_, err := tx.Exec(ctx, "DELETE FROM app.license_seats WHERE device_id = $1 AND kind = $2", deviceID, kindOrderTaker)
 	return err
 }
 
@@ -305,7 +332,8 @@ func (manager *Manager) ReleaseClosedSessions(ctx context.Context, tx pgx.Tx) er
 }
 
 // ReleaseDevice libera los cupos de comandero y de cocina de la terminal (Terminales › «Liberar cupo» y revocar la
-// terminal). Quien llama ya cerró sus sesiones; las cajas se liberan cerrando el turno.
+// terminal). Quien llama ya cerró sus sesiones. La caja no se toca aquí: «Liberar cupo» no la libera (se libera al
+// cerrar el turno) y la de una terminal revocada deja de contar sola (inUseCondition, etapa L2, D-8).
 func (manager *Manager) ReleaseDevice(ctx context.Context, tx pgx.Tx, deviceID string) error {
 	if err := takeLock(ctx, tx); err != nil {
 		return err

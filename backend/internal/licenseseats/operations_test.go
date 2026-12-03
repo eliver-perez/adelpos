@@ -9,8 +9,9 @@ import (
 
 const someID = "0f7a2b1c-1d2e-4f30-8a40-5b6c7d8e9f00"
 
-// La clasificación de los cupos (L1-D13 y L1-D3): qué ocupa, renueva o libera cada operación. Cobrar, las operaciones
-// de efectivo, reorganizar cuentas, la cocina (salvo el modo Cocina) y las lecturas no tocan ningún cupo.
+// La clasificación de los cupos (L1-D13 y L1-D3): qué ocupa, renueva o libera cada operación. Desde la etapa L2 (L2-D2),
+// cobrar, devolver y el efectivo del turno operan como caja; entregar, imprimir, cancelar, descontar, cerrar el turno,
+// reorganizar cuentas, la cocina (salvo el modo Cocina) y las lecturas no tocan ningún cupo.
 func TestForOperation(t *testing.T) {
 	cases := []struct {
 		method, route string
@@ -62,17 +63,37 @@ func TestForOperation(t *testing.T) {
 		{"POST", "restaurant/accounts/" + someID + "/move", None},
 		{"POST", "restaurant/accounts/" + someID + "/customer", None},
 		{"PATCH", "restaurant/accounts/" + someID, None},
-		{"POST", "payments/accounts/" + someID + "/payments", None},
+		// Etapa L2 (L2-D2): operar como caja sobre el turno de su caja ocupa el cupo de caja de la terminal.
+		{"POST", "payments/accounts/" + someID + "/payments", CashOperation},
+		{"POST", "payments/accounts/" + someID + "/refunds", CashOperation},
+		{"POST", "/api/v1/payments/shifts/" + someID + "/income", CashOperation},
+		{"POST", "payments/shifts/" + someID + "/withdrawals", CashOperation},
+		{"POST", "payments/shifts/" + someID + "/expenses", CashOperation},
+		{"POST", "payments/shifts/" + someID + "/corrections", CashOperation},
+		{"POST", "payments/shifts/" + someID + "/partial-cuts", CashOperation},
+		{"POST", "payments/cash/open-drawer", CashOperation},
+		// Y no piden cupo de caja: lo que solo calcula, entregar, imprimir, descontar y cargos, corregir un pago (sobre el
+		// turno del pago, desde cualquier terminal), el tipo de cambio y el arqueo y el cierre del turno.
+		{"POST", "payments/accounts/" + someID + "/preview", None},
+		{"POST", "payments/accounts/" + someID + "/refunds/preview", None},
 		{"POST", "payments/accounts/" + someID + "/discounts", None},
-		{"POST", "payments/accounts/" + someID + "/refunds", None},
+		{"POST", "payments/accounts/" + someID + "/charges", None},
+		{"POST", "payments/accounts/" + someID + "/adjustments/void", None},
+		{"POST", "payments/accounts/" + someID + "/corrections", None},
 		{"POST", "payments/accounts/" + someID + "/precheck/print", None},
+		{"POST", "payments/accounts/" + someID + "/documents/reprint", None},
+		{"POST", "payments/accounts/" + someID + "/documents/receipt", None},
 		{"POST", "payments/accounts/" + someID + "/deliver", None},
-		{"POST", "payments/shifts/" + someID + "/income", None},
-		{"POST", "payments/shifts/" + someID + "/withdrawals", None},
-		{"POST", "payments/shifts/" + someID + "/expenses", None},
+		{"GET", "payments/accounts/" + someID + "/payments", None},
+		{"POST", "payments/shifts/" + someID + "/usd-rate", None},
 		{"POST", "payments/shifts/" + someID + "/closing", None},
+		{"PUT", "payments/shifts/" + someID + "/closing/count", None},
 		{"POST", "payments/shifts/" + someID + "/closing/cancel", None},
-		{"POST", "payments/cash/open-drawer", None},
+		{"POST", "payments/shifts/" + someID + "/closure/comments", None},
+		{"GET", "payments/shifts/" + someID + "/income", None},
+		{"POST", "payments/cash/count-preview", None},
+		{"POST", "payments/cash/drawers/" + someID + "/test", None},
+		{"POST", "payments/cash-documents/" + someID + "/reprint", None},
 		{"GET", "payments/shifts/current", None},
 		{"GET", "kitchen/board", None},
 		{"POST", "kitchen/states", None},
@@ -110,6 +131,9 @@ func TestEffectsDescribeTheirSeats(t *testing.T) {
 	}
 	if !slices.Equal(Capture.Occupies(), []Seat{CashRegisters, OrderTakers}) || None.Occupies() != nil || None.Releases() != nil {
 		t.Fatal("la captura ocupa caja o comandero y None no toca nada")
+	}
+	if !slices.Equal(CashOperation.Occupies(), []Seat{CashRegisters}) || !slices.Equal(CashOperation.Releases(), []Seat{OrderTakers}) {
+		t.Fatal("operar como caja ocupa la caja y deja de ser comandero")
 	}
 }
 
