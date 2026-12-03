@@ -5,12 +5,15 @@ import { IconLabel } from '../../components/Icon';
 import { SegmentedControl } from '../../components/SegmentedControl';
 import { useResource } from '../../hooks/useResource';
 import {
+  cloudLineLabel,
+  cloudText,
   environmentLabel,
   expiryText,
   licenseDate,
   licenseSeats,
   licenseStateExplanation,
   licenseStateLabels,
+  licenseCloudCapability,
   licenseTypeLabel,
   notActivated,
   seatLabels,
@@ -26,6 +29,7 @@ import type { OfflineAction } from '../../services/licenseOperations';
 import type { SessionsSummary } from '../../services/models';
 import { notifyError, notifySuccess } from '../../services/notify';
 import { countLabel } from '../../services/plural';
+import { serverHas } from '../../services/serverCapabilities';
 import { ActivationPanel } from './ActivationPanel';
 
 // Configuración › Licencia (etapa L1, Fase E; §7 de la especificación). Ver el estado no pide permiso (L1-D21); los
@@ -161,6 +165,13 @@ function LicenseDetailsPanel({
               <div>
                 <dt>Fin de la tolerancia</dt>
                 <dd>{licenseDate(license.grace_ends_at, timezone)}</dd>
+              </div>
+            )}
+            {/* Etapa L2 (Fase E): «Reportes en línea», solo si el servidor la informa (license-cloud-v1). */}
+            {serverHas(licenseCloudCapability) && license.cloud && (
+              <div>
+                <dt>{cloudLineLabel}</dt>
+                <dd>{cloudText(license.cloud, timezone)}</dd>
               </div>
             )}
           </>
