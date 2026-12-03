@@ -36,8 +36,8 @@ type DatabaseProbe interface {
 	TrustedTimeCopy(ctx context.Context) (TrustedCopy, bool, error)
 	// RaiseTrustedTimeCopy sube esa copia (nunca la baja).
 	RaiseTrustedTimeCopy(ctx context.Context, value TrustedCopy) error
-	// ReplaceTrustedTimeCopy la reemplaza, también hacia atrás. Solo la usa el desbloqueo (ReplaceTrustedTime y
-	// AcceptSupportUnlock); desde la etapa L2, «Comprobar la hora con internet» ya no (D-9).
+	// ReplaceTrustedTimeCopy la reemplaza, también hacia atrás. Solo la usa el desbloqueo (AcceptUnlock); desde la etapa
+	// L2, «Comprobar la hora con internet» ya no (D-9).
 	ReplaceTrustedTimeCopy(ctx context.Context, value TrustedCopy) error
 	// UsedUnlocks son los desbloqueos de hora ya aceptados según la segunda copia, app.license_used_unlocks (etapa L2,
 	// Fase B; D-4): la primera está en estado.json y vale la unión de las dos (unlockaccept.go).

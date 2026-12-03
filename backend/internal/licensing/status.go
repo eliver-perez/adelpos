@@ -147,6 +147,8 @@ const (
 type ReplaceReason string
 
 const (
-	// ReplaceBySupportUnlock es la respuesta firmada del desbloqueo de soporte (§6.4).
+	// ReplaceBySupportUnlock es el desbloqueo de la hora. Desde la etapa L2 (Fase B), el archivo .unlock del panel de
+	// licencias (contrato v1.1.1, §9.3; unlockaccept.go), que reutiliza este valor como fuente (D-3: la restricción de la
+	// 0028 ya lo permite); hasta la L1, la respuesta firmada del desbloqueo de soporte (§6.4), retirado en la Fase R.
 	ReplaceBySupportUnlock ReplaceReason = "support_unlock"
 )

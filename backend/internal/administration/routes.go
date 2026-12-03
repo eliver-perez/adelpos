@@ -41,8 +41,9 @@ func (service *Service) protected(ctx context.Context, tx pgx.Tx, request Reques
 		// Etapa L1, Fase C: con el estado de la licencia y de la hora (license_gate.go).
 		return service.attachLicense(ctx, tx)(currentIdentity(ctx, tx, principal))
 	}
-	// Etapa L1, Fase C (license_clock.go): «Comprobar la hora con internet». (El desbloqueo de soporte se retiró en la
-	// etapa L2, Fase R.)
+	// Etapa L1, Fase C (license_clock.go): «Comprobar la hora con internet» y, desde la etapa L2 (Fase B,
+	// license_unlock.go), «Importar archivo de desbloqueo» (license/time-unlock). (El desbloqueo de soporte se retiró en
+	// la etapa L2, Fase R.)
 	if licenseClockRoute(route) {
 		return service.licenseClockRoutes(ctx, tx, request, principal, route)
 	}
