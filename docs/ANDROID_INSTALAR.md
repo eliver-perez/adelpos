@@ -541,6 +541,14 @@ Lo que puede mostrar el dispositivo:
   **«Descartar el pedido»**.
 - Un nombre y teléfono de un pedido para llevar que la hora no dejó guardar se queda en el dispositivo y se manda solo
   más tarde.
+- **Si la hora de la computadora principal ya es correcta y el aviso de la fecha y hora sigue** (pasa cuando la
+  computadora tuvo la fecha adelantada y se registró algo con ella), el encargado pide a soporte un **archivo de
+  desbloqueo** y lo importa en la computadora principal con **«Importar archivo de desbloqueo»**, en la pantalla de la
+  fecha y hora o en **Configuración › Licencia** (desde la versión 0.19.0 del servidor;
+  [licencias/DESBLOQUEO_SOPORTE.md](licencias/DESBLOQUEO_SOPORTE.md)). En el teléfono o la tableta no hay que hacer nada:
+  el aviso se quita solo.
+- Desde la versión 0.19.0 del servidor, **cada computadora que cobra ocupa su propio cupo de caja**, aunque dos cajas
+  compartan el mismo turno y el mismo cajón. Los teléfonos y las tabletas no cobran, así que no ocupan cupo de caja.
 
 ## 12. Lo que todavía no hace esta versión de prueba
 
