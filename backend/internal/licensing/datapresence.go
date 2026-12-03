@@ -48,6 +48,49 @@ type PoolProbe struct {
 	Pool *pgxpool.Pool
 }
 
+// --- El pool propio del gestor (etapa L2, Fase X) ---------------------------------------------------------------------
+//
+// El gestor escribe en la base con su mutex tomado (aceptar una licencia: la copia del historial, R1-3; el desbloqueo de
+// hora: la copia de la hora y la del unlock_id, L2-D13), para que el orden y la atomicidad de esas escrituras no dependan
+// de nadie más. Las peticiones, en cambio, abren su transacción (toman una conexión del pool de las peticiones) y
+// después le piden el estado (la puerta, licenseGate, y los cupos llaman a Status y a Clock, que toman ese mutex). Si el
+// gestor pidiera su conexión a ese mismo pool, bastaría con que todas sus conexiones las tuvieran peticiones esperando el
+// mutex para que nadie avanzara hasta el plazo de 5 s (databaseTimeout): la licencia no se aceptaba (503
+// LICENSE_STATE_NOT_SAVED) y el servidor entero se detenía esos 5 s (falla de la unión de la etapa L2).
+//
+// Por eso el gestor tiene su propio pool, con la misma configuración (base, usuario, TLS, zona horaria UTC y plazos) y
+// sus propias conexiones, que ninguna petición tiene tomadas: el gestor nunca espera una conexión de las peticiones. Su
+// tamaño cubre lo más que puede hablar con la base a la vez: quien tiene timeMutex (Flush, la semilla de la hora o la
+// lectura de un desbloqueo), quien tiene solo mutex (Accept) y la consulta de operaciones del trabajador, que no toma
+// ninguno. Una consulta de este pool nunca espera un mutex del gestor con la conexión tomada (PoolProbe no llama al
+// gestor), así que, aunque se llenara, solo habría una espera corta, nunca una circular. No se abre ninguna conexión
+// hasta usarla (MinConns 0) y las ociosas se cierran como las del otro pool.
+
+// managerConnections es el tamaño del pool propio del gestor (ver arriba).
+const managerConnections = 3
+
+// OpenPoolProbe abre la consulta de la base del gestor con su pool propio, a partir del pool de las peticiones (shared),
+// del que copia la configuración. El pool de las peticiones no cambia. Close lo cierra al apagar, después del trabajador
+// del gestor (Run guarda por última vez al terminar).
+func OpenPoolProbe(shared *pgxpool.Pool) (PoolProbe, error) {
+	config := shared.Config()
+	config.MaxConns = managerConnections
+	config.MinConns = 0
+	config.MinIdleConns = 0
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		return PoolProbe{}, err
+	}
+	return PoolProbe{Pool: pool}, nil
+}
+
+// Close cierra el pool propio del gestor (OpenPoolProbe).
+func (probe PoolProbe) Close() {
+	if probe.Pool != nil {
+		probe.Pool.Close()
+	}
+}
+
 // rowQuerier es lo que necesitan las consultas: el pool o una transacción (las pruebas usan una que se
 // deshace).
 type rowQuerier interface {
