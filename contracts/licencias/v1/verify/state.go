@@ -16,6 +16,8 @@ const (
 // La última hora confiable es el valor más reciente entre el «server_time» de las respuestas
 // del servidor de licencias, el «issued_at» de las licencias aceptadas y la última hora local
 // registrada mientras el sistema funcionaba. La instalación la guarda de forma persistente.
+// La única excepción a «el más reciente» es un desbloqueo de hora aceptado (sección 9.3): la
+// reemplaza por su «issued_at», aunque sea menor (TrustedTimeAfterUnlock).
 func EffectiveNow(localClock time.Time, lastTrusted *time.Time) time.Time {
 	if lastTrusted != nil && lastTrusted.After(localClock) {
 		return *lastTrusted

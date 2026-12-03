@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://licensing.sicrat.com/contracts/v1/license.schema.json",
 	"title": "Contenido de la licencia firmada de AD-EL POS",
-	"description": "Contenido (payload) del JWS de una licencia, según la sección 4 del contrato de licencias V1.0. Todos los campos son obligatorios. El cliente ignora los campos adicionales que no conozca. El servidor emite los instantes con seis decimales; el cliente acepta de 0 a 9.",
+	"description": "Contenido (payload) del JWS de una licencia, según la sección 4 del contrato de licencias V1.1. Admite las versiones «1.0» y «1.1»; el servidor firma «1.1». Todos los campos son obligatorios, y «feature_terms» existe solo desde la 1.1. El cliente ignora los campos adicionales que no conozca. El servidor emite los instantes con seis decimales; el cliente acepta de 0 a 9. Lo que un esquema no puede expresar lo comprueban el servidor al firmar y el cliente al verificar; por ejemplo, que «features» y «feature_terms» tengan exactamente las mismas claves.",
 	"type": "object",
 	"required": [
 		"schema_version",
@@ -29,8 +29,8 @@
 	],
 	"properties": {
 		"schema_version": {
-			"description": "Versión del contenido. Si no empieza con «1.», el cliente la trata como incompatible.",
-			"const": "1.0"
+			"description": "Versión del contenido. El servidor firma «1.1»; las licencias «1.0» ya instaladas siguen siendo válidas. Si no empieza con «1.», el cliente la trata como incompatible.",
+			"enum": ["1.0", "1.1"]
 		},
 		"product_id": {
 			"description": "Producto de la licencia. Es fijo.",
@@ -127,7 +127,7 @@
 			}
 		},
 		"features": {
-			"description": "Módulos habilitados, como «clave: true». Vacío en V1. El cliente ignora las claves que no conoce.",
+			"description": "Funciones habilitadas, como «clave: true». El valor es siempre true, también en la 1.1. Vacío ({}) si no hay funciones. En V1.1 la única función definida es «cloud» (ADEL POS Cloud). El cliente ignora las claves que no conoce, sin habilitarlas para nada.",
 			"type": "object",
 			"propertyNames": { "$ref": "#/$defs/key" },
 			"additionalProperties": { "const": true }
@@ -195,6 +195,17 @@
 			"then": {
 				"properties": { "status_reason": { "enum": ["transferred", "deactivated", "revoked"] } }
 			}
+		},
+		{
+			"description": "Desde la 1.1, «feature_terms» es obligatorio y va al final, después de «features». En la 1.0 no existe: el cliente lo trata como vacío ({}) aunque llegue, y ninguna función está activa.",
+			"if": {
+				"properties": { "schema_version": { "const": "1.1" } },
+				"required": ["schema_version"]
+			},
+			"then": {
+				"required": ["feature_terms"],
+				"properties": { "feature_terms": { "$ref": "#/$defs/feature_terms" } }
+			}
 		}
 	],
 	"$defs": {
@@ -209,7 +220,7 @@
 			"pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$"
 		},
 		"key": {
-			"description": "Identificador de plan o de módulo.",
+			"description": "Identificador de plan o de función.",
 			"type": "string",
 			"pattern": "^[a-z][a-z0-9_]{1,63}$"
 		},
@@ -217,6 +228,35 @@
 			"type": "integer",
 			"minimum": 0,
 			"maximum": 999
+		},
+		"feature_terms": {
+			"description": "Condiciones de las funciones (sección 4.1), como «clave: condición». Debe tener exactamente las mismas claves que «features», ni una más ni una menos. Un esquema JSON no puede comparar las claves de dos objetos: esa regla la comprueban el servidor al firmar y el cliente al evaluar cada función. Vacío ({}) si no hay funciones. Un cliente 1.1 no rechaza la licencia por un problema dentro de este objeto: solo deja inactiva esa función. Este esquema describe lo que firma el servidor, salvo «source», que admite cualquier texto no vacío, como el cliente.",
+			"type": "object",
+			"propertyNames": { "$ref": "#/$defs/key" },
+			"additionalProperties": { "$ref": "#/$defs/feature_term" }
+		},
+		"feature_term": {
+			"description": "Condición de una función. Está bien formada solo con exactamente «source» (texto no vacío), «until» (instante válido) y «grace_days» (entero de 0 a 30); el servidor los firma en ese orden. Una función está activa en «ahora» si la licencia es válida y «active», su estado temporal es vigente o tolerancia, la clave está en «features» y aquí con una condición bien formada, y ahora < until + grace_days × 86 400 s.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["source", "until", "grace_days"],
+			"properties": {
+				"source": {
+					"description": "Origen, solo informativo: no cambia cómo se evalúa la función. El servidor solo firma «plan» (la incluye el plan de la licencia) o «addon» (agregado mensual pagado aparte), pero esa es una regla del servidor al firmar, no de este esquema: un cliente acepta cualquier texto no vacío, para que un origen nuevo no apague la función en clientes anteriores (contrato §4.1).",
+					"type": "string",
+					"minLength": 1
+				},
+				"until": {
+					"description": "Instante exclusivo hasta el que vale la función, sin contar su tolerancia. Nunca vacío.",
+					"$ref": "#/$defs/instant"
+				},
+				"grace_days": {
+					"description": "Tolerancia propia de la función, en días de 86 400 s.",
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 30
+				}
+			}
 		}
 	}
 }

@@ -119,6 +119,10 @@ type License struct {
 	Limits                Limits
 	Features              map[string]bool
 
+	// FeatureTerms son las condiciones de las funciones (sección 4.1). En una licencia 1.0 está
+	// vacío aunque el contenido traiga «feature_terms».
+	FeatureTerms map[string]FeatureTerm
+
 	// SHA256 del JWS completo, en hexadecimal: es lo que se guarda como revisión aceptada.
 	SHA256 string
 }
@@ -140,22 +144,24 @@ func decodeBase64URL(text string) ([]byte, bool) {
 	return raw, true
 }
 
-// Verify aplica, en orden, las comprobaciones de la sección 10 del contrato. Devuelve la
-// licencia solo si todas pasan; quien llama la guarda junto con su revisión aceptada.
+// openJWS aplica a un JWS Compact del contrato los pasos que no dependen de su contenido: tres
+// segmentos en base64url, el encabezado exacto con el «typ» esperado, una llave de confianza para
+// el entorno de esta versión y la firma Ed25519. Devuelve la llave que firmó y el contenido, que
+// todavía hay que revisar.
 //
-// accepted es la revisión aceptada antes para esa misma licencia, o nil si no hay ninguna.
-// Si pertenece a otra licencia no se toma en cuenta.
-func (v Verifier) Verify(jws string, accepted *Accepted) (*License, error) {
+// El «typ» separa las licencias de los desbloqueos de hora (sección 3): quien espera una
+// licencia rechaza un desbloqueo, y al revés.
+func (v Verifier) openJWS(jws, typ string) (TrustedKey, []byte, error) {
 	// 1. Tres segmentos en base64url.
 	segments := strings.Split(jws, ".")
 	if len(segments) != 3 {
-		return nil, reject(ErrMalformed, "se esperaban tres segmentos")
+		return TrustedKey{}, nil, reject(ErrMalformed, "se esperaban tres segmentos")
 	}
 	headerJSON, okHeader := decodeBase64URL(segments[0])
 	contentJSON, okContent := decodeBase64URL(segments[1])
 	signature, okSignature := decodeBase64URL(segments[2])
 	if !okHeader || !okContent || !okSignature || len(signature) != ed25519.SignatureSize {
-		return nil, reject(ErrMalformed, "base64url inválido")
+		return TrustedKey{}, nil, reject(ErrMalformed, "base64url inválido")
 	}
 
 	// 2. Encabezado exacto: los mismos tres campos, en el mismo orden y nada más.
@@ -163,23 +169,37 @@ func (v Verifier) Verify(jws string, accepted *Accepted) (*License, error) {
 		Kid string `json:"kid"`
 	}
 	if err := json.Unmarshal(headerJSON, &header); err != nil || header.Kid == "" {
-		return nil, reject(ErrInvalidHeader, "no se pudo leer el encabezado")
+		return TrustedKey{}, nil, reject(ErrInvalidHeader, "no se pudo leer el encabezado")
 	}
 	kidJSON, _ := json.Marshal(header.Kid)
-	exact := `{"alg":"EdDSA","kid":` + string(kidJSON) + `,"typ":"` + jwsType + `"}`
+	exact := `{"alg":"EdDSA","kid":` + string(kidJSON) + `,"typ":"` + typ + `"}`
 	if string(headerJSON) != exact {
-		return nil, reject(ErrInvalidHeader, "el encabezado no es el del contrato")
+		return TrustedKey{}, nil, reject(ErrInvalidHeader, "el encabezado no es el del contrato")
 	}
 
 	// 3. La llave debe ser de confianza para el entorno de esta versión.
 	key, known := v.Keys[header.Kid]
 	if !known || key.Environment != v.Environment {
-		return nil, reject(ErrUnknownKid, header.Kid)
+		return TrustedKey{}, nil, reject(ErrUnknownKid, header.Kid)
 	}
 
 	// 4. Firma Ed25519 sobre «encabezado.contenido», tal como llegaron.
 	if !ed25519.Verify(key.PublicKey, []byte(segments[0]+"."+segments[1]), signature) {
-		return nil, reject(ErrInvalidSignature, "")
+		return TrustedKey{}, nil, reject(ErrInvalidSignature, "")
+	}
+	return key, contentJSON, nil
+}
+
+// Verify aplica, en orden, las comprobaciones de la sección 10 del contrato. Devuelve la
+// licencia solo si todas pasan; quien llama la guarda junto con su revisión aceptada.
+//
+// accepted es la revisión aceptada antes para esa misma licencia, o nil si no hay ninguna.
+// Si pertenece a otra licencia no se toma en cuenta.
+func (v Verifier) Verify(jws string, accepted *Accepted) (*License, error) {
+	// 1 a 4. Encabezado exacto de una licencia, llave de confianza y firma.
+	key, contentJSON, err := v.openJWS(jws, jwsType)
+	if err != nil {
+		return nil, err
 	}
 
 	// 5. Contenido de la sección 4.
@@ -213,7 +233,8 @@ func (v Verifier) Verify(jws string, accepted *Accepted) (*License, error) {
 }
 
 // parseContent comprueba que el contenido cumpla la sección 4: todos los campos obligatorios,
-// con su tipo y su formato. Los campos adicionales desconocidos se ignoran.
+// con su tipo y su formato. Los campos adicionales desconocidos se ignoran. Acepta la 1.0 y la 1.1
+// (cualquier versión que empiece con «1.»).
 func parseContent(contentJSON []byte) (*License, error) {
 	var fields map[string]json.RawMessage
 	decoder := json.NewDecoder(bytes.NewReader(contentJSON))
@@ -252,6 +273,14 @@ func parseContent(contentJSON []byte) (*License, error) {
 	license.Plan = reader.plan("plan")
 	license.Limits = reader.limits("limits")
 	license.Features = reader.features("features")
+	// Condiciones de las funciones (sección 4.1). En la 1.0 no existen: «feature_terms» se trata como
+	// vacío aunque llegue. Desde la 1.1 es obligatorio y debe ser un objeto, pero lo que tenga adentro no
+	// rechaza la licencia: una condición con problemas solo deja inactiva su función.
+	if license.SchemaVersion == "1.0" {
+		license.FeatureTerms = map[string]FeatureTerm{}
+	} else {
+		license.FeatureTerms = reader.featureTerms("feature_terms")
+	}
 	if reader.err != nil {
 		return nil, reader.err
 	}
@@ -461,8 +490,9 @@ func (r *contentReader) limits(field string) Limits {
 	return limits
 }
 
-// features: objeto «clave → true». El cliente conserva las claves, conozca o no el módulo;
-// quien las usa ignora las que no conoce, sin habilitarlas para nada.
+// features: objeto «clave → true». Un valor distinto de true rechaza la licencia, también en la 1.1.
+// El cliente conserva las claves, conozca o no la función; quien las usa ignora las que no conoce,
+// sin habilitarlas para nada.
 func (r *contentReader) features(field string) map[string]bool {
 	inner, ok := r.object(field)
 	if !ok {

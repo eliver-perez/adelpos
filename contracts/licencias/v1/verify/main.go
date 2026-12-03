@@ -1,7 +1,8 @@
-// Verificador de referencia del contrato de licencias de AD-EL POS V1.0.
+// Verificador de referencia del contrato de licencias de AD-EL POS V1.1.
 //
-// Aplica las reglas que debe aplicar el servidor Go del restaurante (contrato, secciones 5.6
-// y 10) y las ejecuta contra todos los archivos de prueba compartidos:
+// Aplica las reglas que debe aplicar el servidor Go del restaurante (contrato, secciones 4.1,
+// 5.6, 9.3 y 10), que también sirven a ADEL POS Cloud (sección 10.1), y las ejecuta contra
+// todos los archivos de prueba compartidos:
 //
 //	go run . ../fixtures/vectors.json
 //
@@ -98,6 +99,81 @@ type requestCase struct {
 	EnvelopeJSON string            `json:"envelope_json"`
 }
 
+// Evaluación de una función en un instante exacto (sección 4.1).
+type featureCase struct {
+	Name           string `json:"name"`
+	License        string `json:"license"`
+	Feature        string `json:"feature"`
+	Now            string `json:"now"`
+	ExpectedActive bool   `json:"expected_active"`
+	ExpectedReason string `json:"expected_reason"`
+}
+
+// Lo que también debe aceptar, o rechazar por el mismo motivo, el verificador de la etiqueta v1.0.0.
+type legacySet struct {
+	Tag      string   `json:"tag"`
+	Accepted []string `json:"accepted_licenses"`
+	Rejected []struct {
+		Name          string `json:"name"`
+		JWS           string `json:"jws"`
+		ExpectedError string `json:"expected_error"`
+	} `json:"rejected_licenses"`
+}
+
+// Un desbloqueo de hora válido, tal como viaja en su archivo «.unlock».
+type unlockFile struct {
+	Name         string `json:"name"`
+	Kid          string `json:"kid"`
+	Installation string `json:"installation"`
+	License      string `json:"license"`
+	Content      struct {
+		IssuedAt string `json:"issued_at"`
+	} `json:"content"`
+	JWS string `json:"jws"`
+}
+
+// Un desbloqueo presentado a una instalación, con lo que esa instalación ya tiene guardado.
+type unlockCase struct {
+	Name                string       `json:"name"`
+	PresentedAs         string       `json:"presented_as"`
+	JWS                 string       `json:"jws"`
+	Verifier            verifierCase `json:"verifier"`
+	LatestLicense       *string      `json:"latest_license"`
+	UsedUnlockIDs       []string     `json:"used_unlock_ids"`
+	LocalClock          *string      `json:"local_clock"`
+	LastTrusted         *string      `json:"last_trusted_time"`
+	Expected            string       `json:"expected"`
+	ExpectedLastTrusted *string      `json:"expected_last_trusted_time"`
+}
+
+// Un paso de un caso de reintento (sección 8.7): la petición y lo que responde el servidor.
+type conflictStep struct {
+	Challenge struct {
+		ChallengeID string `json:"challenge_id"`
+		Nonce       string `json:"nonce"`
+	} `json:"challenge"`
+	ProofMessage string `json:"proof_message"`
+	Request      struct {
+		RequestID   string `json:"request_id"`
+		ProductID   string `json:"product_id"`
+		ServerID    string `json:"server_id"`
+		ChallengeID string `json:"challenge_id"`
+		Proof       string `json:"proof"`
+	} `json:"request"`
+	ExpectedStatus int `json:"expected_status"`
+	ExpectedError  *struct {
+		Code      string `json:"code"`
+		RequestID string `json:"request_id"`
+	} `json:"expected_error"`
+}
+
+type conflictCase struct {
+	Name         string         `json:"name"`
+	Action       string         `json:"action"`
+	Installation string         `json:"installation"`
+	Steps        []conflictStep `json:"steps"`
+}
+
 type fixtureSet struct {
 	Version       string            `json:"fixture_version"`
 	SigningKeys   []signingKey      `json:"signing_keys"`
@@ -108,6 +184,17 @@ type fixtureSet struct {
 	States        []stateCase       `json:"temporal_states"`
 	Proofs        []proofCase       `json:"proofs"`
 	Requests      []requestCase     `json:"offline_requests"`
+
+	// Nuevos en la V1.1. Los cobros de ADEL POS Cloud («cloud_charges»), igual que las fechas y las
+	// bonificaciones, los calcula solo el servidor de licencias: el verificador no los recalcula.
+	FeatureLicenses     []licenseCase  `json:"feature_licenses"`
+	FeatureEdgeLicenses []licenseCase  `json:"feature_edge_licenses"`
+	FeatureNegative     []negativeCase `json:"feature_negative_licenses"`
+	FeatureCases        []featureCase  `json:"feature_cases"`
+	Legacy              legacySet      `json:"legacy_compatibility"`
+	Unlocks             []unlockFile   `json:"unlocks"`
+	UnlockCases         []unlockCase   `json:"unlock_cases"`
+	RequestConflicts    []conflictCase `json:"request_conflicts"`
 }
 
 // failures junta todo lo que no coincide, para mostrarlo completo al final.
@@ -128,8 +215,8 @@ func main() {
 		os.Exit(2)
 	}
 	var fixtures fixtureSet
-	if err := json.Unmarshal(raw, &fixtures); err != nil || fixtures.Version != "1.0" {
-		fmt.Fprintln(os.Stderr, "no se pudieron leer los archivos de prueba, versión 1.0")
+	if err := json.Unmarshal(raw, &fixtures); err != nil || fixtures.Version != "1.1" {
+		fmt.Fprintln(os.Stderr, "no se pudieron leer los archivos de prueba, versión 1.1")
 		os.Exit(2)
 	}
 
@@ -151,9 +238,13 @@ func main() {
 	}
 	directory := filepath.Dir(os.Args[1])
 
-	// Licencias válidas: se aceptan y su contenido es el publicado.
+	// Licencias válidas: se aceptan y su contenido es el publicado. Incluye las de la 1.1 con
+	// funciones y las que el servidor nunca firma, pero que un cliente 1.1 acepta.
 	accepted := map[string]*License{}
-	for _, item := range fixtures.Licenses {
+	validLicenses := append([]licenseCase{}, fixtures.Licenses...)
+	validLicenses = append(validLicenses, fixtures.FeatureLicenses...)
+	validLicenses = append(validLicenses, fixtures.FeatureEdgeLicenses...)
+	for _, item := range validLicenses {
 		// Cada licencia la verifica la instalación a la que va: después de una transferencia, la nueva.
 		license, err := verifier("test", item.Installation).Verify(item.JWS, nil)
 		if err != nil {
@@ -168,8 +259,10 @@ func main() {
 		}
 	}
 
-	// Casos negativos: se rechazan, y por el motivo esperado.
-	for _, item := range fixtures.Negative {
+	// Casos negativos: se rechazan, y por el motivo esperado. Los de las funciones también.
+	negativeCases := append([]negativeCase{}, fixtures.Negative...)
+	negativeCases = append(negativeCases, fixtures.FeatureNegative...)
+	for _, item := range negativeCases {
 		_, err := verifier(item.Verifier.Environment, item.Verifier.Installation).Verify(item.JWS, nil)
 		if code := codeOf(err); code != item.ExpectedError {
 			failed.add("caso negativo %s: se esperaba %s y resultó %s", item.Name, item.ExpectedError, code)
@@ -262,6 +355,13 @@ func main() {
 		}
 	}
 
+	// Lo nuevo de la V1.1.
+	runFeatureCases(&failed, fixtures.FeatureCases, accepted)
+	runLegacySet(&failed, fixtures.Legacy, accepted, verifier("test", "installation-fixture-a"))
+	runUnlockFiles(&failed, fixtures.Unlocks, accepted, verifier, directory)
+	runUnlockCases(&failed, fixtures.UnlockCases, accepted, verifier)
+	runRequestConflicts(&failed, fixtures.RequestConflicts, installations)
+
 	if len(failed) > 0 {
 		for _, line := range failed {
 			fmt.Fprintln(os.Stderr, "FALLA ·", line)
@@ -274,6 +374,179 @@ func main() {
 		len(fixtures.Licenses), len(fixtures.Negative), len(fixtures.Revisions), len(fixtures.States),
 		len(fixtures.Proofs), len(fixtures.Requests),
 	)
+	legacy := "casos para el verificador " + fixtures.Legacy.Tag
+	fmt.Printf(
+		"OK, de la V1.1: %s, %s, %s, %s, %s, %s, %s y %s.\n",
+		count(len(fixtures.FeatureLicenses), "licencia con funciones", "licencias con funciones"),
+		count(len(fixtures.FeatureEdgeLicenses), "licencia que solo evalúa el cliente", "licencias que solo evalúa el cliente"),
+		count(len(fixtures.FeatureNegative), "caso negativo de funciones", "casos negativos de funciones"),
+		count(len(fixtures.FeatureCases), "evaluación de funciones", "evaluaciones de funciones"),
+		count(len(fixtures.Legacy.Accepted)+len(fixtures.Legacy.Rejected), legacy, legacy),
+		count(len(fixtures.Unlocks), "desbloqueo válido", "desbloqueos válidos"),
+		count(len(fixtures.UnlockCases), "caso de desbloqueo", "casos de desbloqueo"),
+		count(len(fixtures.RequestConflicts), "caso de reintento", "casos de reintento"),
+	)
+}
+
+// count escribe una cantidad con la palabra en singular o en plural.
+func count(n int, singular, plural string) string {
+	if n == 1 {
+		return "1 " + singular
+	}
+	return fmt.Sprintf("%d %s", n, plural)
+}
+
+// runFeatureCases evalúa cada función en su instante exacto (sección 4.1).
+func runFeatureCases(failed *failures, cases []featureCase, accepted map[string]*License) {
+	for _, item := range cases {
+		license, known := accepted[item.License]
+		now, err := time.Parse(time.RFC3339Nano, item.Now)
+		if !known || err != nil {
+			failed.add("función %s: caso mal formado", item.Name)
+			continue
+		}
+		result := EvaluateFeature(license, item.Feature, now)
+		if result.Active != item.ExpectedActive || result.Reason != item.ExpectedReason {
+			failed.add(
+				"función %s: se esperaba %t (%s) y resultó %t (%s)",
+				item.Name, item.ExpectedActive, item.ExpectedReason, result.Active, result.Reason,
+			)
+		}
+	}
+}
+
+// runLegacySet comprueba que este verificador coincide con lo que se espera del de la etiqueta
+// v1.0.0: acepta las mismas licencias y rechaza las demás por el mismo motivo. El de v1.0.0 lo
+// ejecuta tests/Unit/LegacyVerifierCompatibilityTest.php.
+func runLegacySet(failed *failures, legacy legacySet, accepted map[string]*License, current Verifier) {
+	if len(legacy.Accepted) == 0 {
+		failed.add("compatibilidad: no hay licencias para el verificador %s", legacy.Tag)
+	}
+	for _, name := range legacy.Accepted {
+		if accepted[name] == nil {
+			failed.add("compatibilidad: %s no es una licencia aceptada", name)
+		}
+	}
+	for _, item := range legacy.Rejected {
+		_, err := current.Verify(item.JWS, nil)
+		if code := codeOf(err); code != item.ExpectedError {
+			failed.add("compatibilidad %s: se esperaba %s y resultó %s", item.Name, item.ExpectedError, code)
+		}
+	}
+}
+
+// runUnlockFiles comprueba cada desbloqueo válido: su instalación lo acepta con la hora local en su
+// «issued_at», y su archivo «.unlock» es ese mismo JWS.
+func runUnlockFiles(
+	failed *failures,
+	unlocks []unlockFile,
+	accepted map[string]*License,
+	verifier func(environment, installation string) Verifier,
+	directory string,
+) {
+	for _, item := range unlocks {
+		issuedAt, err := time.Parse(time.RFC3339Nano, item.Content.IssuedAt)
+		if err != nil {
+			failed.add("desbloqueo %s: «issued_at» inválido", item.Name)
+			continue
+		}
+		_, err = verifier("test", item.Installation).VerifyUnlock(item.JWS, accepted[item.License], nil, issuedAt)
+		if err != nil {
+			failed.add("desbloqueo %s: se rechazó (%v)", item.Name, err)
+		}
+		file, err := os.ReadFile(filepath.Join(directory, "unlocks", item.Name+".unlock"))
+		if err != nil || string(file) != item.JWS {
+			failed.add("desbloqueo %s: el archivo .unlock no coincide", item.Name)
+		}
+	}
+}
+
+// runUnlockCases presenta cada desbloqueo a su instalación (sección 9.3). Los que se presentan como
+// licencia los revisa el verificador de licencias: el «typ» cruzado se rechaza en los dos sentidos.
+func runUnlockCases(
+	failed *failures,
+	cases []unlockCase,
+	accepted map[string]*License,
+	verifier func(environment, installation string) Verifier,
+) {
+	for _, item := range cases {
+		v := verifier(item.Verifier.Environment, item.Verifier.Installation)
+		if item.PresentedAs == "license" {
+			_, err := v.Verify(item.JWS, nil)
+			if code := codeOf(err); code != item.Expected {
+				failed.add("desbloqueo %s: se esperaba %s y resultó %s", item.Name, item.Expected, code)
+			}
+			continue
+		}
+		if item.LocalClock == nil || item.LastTrusted == nil || item.ExpectedLastTrusted == nil {
+			failed.add("desbloqueo %s: caso mal formado", item.Name)
+			continue
+		}
+		clock, errClock := time.Parse(time.RFC3339Nano, *item.LocalClock)
+		trusted, errTrusted := time.Parse(time.RFC3339Nano, *item.LastTrusted)
+		expectedTrusted, errExpected := time.Parse(time.RFC3339Nano, *item.ExpectedLastTrusted)
+		if errClock != nil || errTrusted != nil || errExpected != nil {
+			failed.add("desbloqueo %s: caso mal formado", item.Name)
+			continue
+		}
+		// La licencia aceptada más reciente de la instalación, si tiene una.
+		var latest *License
+		if item.LatestLicense != nil {
+			latest = accepted[*item.LatestLicense]
+			if latest == nil {
+				failed.add("desbloqueo %s: licencia desconocida", item.Name)
+				continue
+			}
+		}
+		used := map[string]bool{}
+		for _, id := range item.UsedUnlockIDs {
+			used[id] = true
+		}
+		unlock, err := v.VerifyUnlock(item.JWS, latest, used, clock)
+		if code := codeOf(err); code != item.Expected {
+			failed.add("desbloqueo %s: se esperaba %s y resultó %s", item.Name, item.Expected, code)
+			continue
+		}
+		// Aceptado, la última hora confiable pasa a ser su «issued_at», aunque sea menor. Rechazado,
+		// no cambia nada.
+		after := trusted
+		if unlock != nil {
+			after = TrustedTimeAfterUnlock(unlock)
+		}
+		if !after.Equal(expectedTrusted) {
+			failed.add("desbloqueo %s: la última hora confiable quedó en %s", item.Name, after.Format(time.RFC3339Nano))
+		}
+	}
+}
+
+// runRequestConflicts comprueba los pasos documentados de un reintento (sección 8.7): todas las
+// pruebas de posesión son válidas, y el mismo «request_id» con otro desafío espera 409
+// REQUEST_CONFLICT. Lo que hace el servidor lo comprueban las pruebas del servidor.
+func runRequestConflicts(failed *failures, cases []conflictCase, installations map[string]Installation) {
+	for _, item := range cases {
+		if len(item.Steps) < 2 {
+			failed.add("reintento %s: faltan pasos", item.Name)
+			continue
+		}
+		first, second := item.Steps[0], item.Steps[1]
+		if first.Request.RequestID != second.Request.RequestID || first.Challenge.ChallengeID == second.Challenge.ChallengeID {
+			failed.add("reintento %s: los dos primeros pasos deben compartir request_id con otro desafío", item.Name)
+		}
+		if second.ExpectedStatus != 409 || second.ExpectedError == nil || second.ExpectedError.Code != "REQUEST_CONFLICT" {
+			failed.add("reintento %s: el segundo paso debe esperar 409 REQUEST_CONFLICT", item.Name)
+		}
+		key := installations[item.Installation].PublicKey
+		for index, step := range item.Steps {
+			request := step.Request
+			message := ProofMessage(item.Action, request.ChallengeID, step.Challenge.Nonce, request.ProductID, request.ServerID, nil)
+			if request.ChallengeID != step.Challenge.ChallengeID || message != step.ProofMessage {
+				failed.add("reintento %s, paso %d: el mensaje no coincide", item.Name, index)
+			}
+			if !VerifyProof(message, request.Proof, key) {
+				failed.add("reintento %s, paso %d: la prueba de posesión no verifica", item.Name, index)
+			}
+		}
+	}
 }
 
 // codeOf convierte el resultado de una verificación en el texto que usan los archivos de prueba.
@@ -304,6 +577,7 @@ func checkSeed(failed *failures, name, seedHex, publicKey string) {
 // checkContent compara la licencia verificada con el contenido publicado en los archivos de prueba.
 func checkContent(failed *failures, item licenseCase, license *License) {
 	var expected struct {
+		SchemaVersion   string  `json:"schema_version"`
 		LicenseID       string  `json:"license_id"`
 		LicenseType     string  `json:"license_type"`
 		BillingPeriod   *string `json:"billing_period"`
@@ -321,11 +595,17 @@ func checkContent(failed *failures, item licenseCase, license *License) {
 			OrderTakers     int64 `json:"order_takers"`
 			KitchenDisplays int64 `json:"kitchen_displays"`
 		} `json:"limits"`
-		Features map[string]bool `json:"features"`
+		Features     map[string]bool            `json:"features"`
+		FeatureTerms map[string]json.RawMessage `json:"feature_terms"`
 	}
 	if err := json.Unmarshal(item.Content, &expected); err != nil {
 		failed.add("licencia %s: contenido publicado ilegible", item.Name)
 		return
+	}
+	// En la 1.0, «feature_terms» se trata como vacío aunque llegue.
+	expectedTerms := len(expected.FeatureTerms)
+	if expected.SchemaVersion == "1.0" {
+		expectedTerms = 0
 	}
 	same := expected.LicenseID == license.LicenseID &&
 		expected.LicenseType == license.LicenseType &&
@@ -340,7 +620,11 @@ func checkContent(failed *failures, item licenseCase, license *License) {
 		expected.Limits.OrderTakers == license.Limits.OrderTakers &&
 		expected.Limits.KitchenDisplays == license.Limits.KitchenDisplays &&
 		len(expected.Features) == len(license.Features) &&
+		expectedTerms == len(license.FeatureTerms) &&
 		item.SHA256 == license.SHA256
+	for feature := range expected.Features {
+		same = same && license.Features[feature]
+	}
 	if (expected.ExpiresAt == nil) != (license.ExpiresAt == nil) {
 		same = false
 	}

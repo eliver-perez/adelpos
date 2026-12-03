@@ -59,8 +59,8 @@ func LoadFixtures(filename string) (Fixtures, error) {
 			PublicKey string `json:"public_key"`
 		} `json:"installations"`
 	}
-	if err := json.Unmarshal(raw, &set); err != nil || set.Version != "1.0" {
-		return Fixtures{}, errors.New("vectors.json no es la versión 1.0 de los archivos de prueba")
+	if err := json.Unmarshal(raw, &set); err != nil || set.Version != "1.1" {
+		return Fixtures{}, errors.New("vectors.json no es la versión 1.1 de los archivos de prueba")
 	}
 	fixtures := Fixtures{SigningKeys: map[string]ed25519.PrivateKey{}, Installations: map[string]FixtureInstallation{}}
 	for _, key := range set.SigningKeys {

@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Los casos de prueba del contrato (§13), copiados sin cambios de la etiqueta v1.0.0 en
+// Los casos de prueba del contrato (§13), copiados sin cambios de la etiqueta v1.1.1 en
 // contracts/licencias/v1 (contracts/licencias/ORIGEN.md). Si un caso no coincide, el error está en la
 // integración: estos archivos no se editan.
 const fixturesDirectory = "../../../contracts/licencias/v1/fixtures"
@@ -121,8 +121,8 @@ func loadFixtures(t *testing.T) fixtures {
 		t.Fatalf("no se pudieron leer los archivos de prueba del contrato: %v", err)
 	}
 	var loaded fixtures
-	if err := json.Unmarshal(raw, &loaded.set); err != nil || loaded.set.Version != "1.0" {
-		t.Fatal("vectors.json no es la versión 1.0 de los archivos de prueba")
+	if err := json.Unmarshal(raw, &loaded.set); err != nil || loaded.set.Version != "1.1" {
+		t.Fatal("vectors.json no es la versión 1.1 de los archivos de prueba")
 	}
 	loaded.installations = map[string]Installation{}
 	loaded.privateKeys = map[string]ed25519.PrivateKey{}
