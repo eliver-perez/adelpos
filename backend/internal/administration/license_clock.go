@@ -55,12 +55,16 @@ const (
 	timeCheckAction = "license.clock_internet_check"
 )
 
-// licenseClockRoute indica si la ruta es de este archivo.
+// licenseClockRoute indica si la ruta es de este archivo o del desbloqueo de hora (license_unlock.go, etapa L2, Fase B).
 func licenseClockRoute(route string) bool {
-	return route == "license/time-check"
+	return route == "license/time-check" || route == timeUnlockRoute
 }
 
 func (service *Service) licenseClockRoutes(ctx context.Context, tx pgx.Tx, request Request, principal Principal, route string) (any, error) {
+	// Etapa L2, Fase B: «Importar archivo de desbloqueo» (license_unlock.go), con sus propias comprobaciones.
+	if route == timeUnlockRoute {
+		return service.timeUnlock(request, principal)
+	}
 	if request.Method != "POST" {
 		return nil, &Fault{Status: 404, Code: "NOT_FOUND", Message: "Ruta no disponible."}
 	}

@@ -1318,6 +1318,54 @@ coincide: ya no baja la última hora confiable, ni la sube, ni quita el bloqueo.
   `matches`, `blocked` y `unlock_required`). `license.clock_corrected` ya no se escribe: solo queda en auditorías
   anteriores. Una instalación que ya bajó su hora con la L1 la conserva tal cual.
 
+### Importar el archivo de desbloqueo (`.unlock`) desde la etapa L2
+
+Capacidad `license-unlock-v1` (servidor 0.19.0, esquema 32). `POST license/time-unlock` (escritorio, solo en la
+computadora principal y con cualquier sesión, sin permiso especial; no es parte del contrato de Android) importa el
+desbloqueo de hora que el propietario genera en el panel de licencias (contrato de licencias §9.3; decisiones D-6, D-7,
+D-14, L2-D4 y L2-D8). El escritorio no lee el archivo: Rust lo elige con el diálogo nativo y envía su texto.
+
+- **Cuerpo**: `{"unlock": "<texto del archivo .unlock>"}` (sin otros campos). Se aceptan la marca de orden de bytes y los
+  espacios o saltos de línea de los extremos; hasta 16 KiB.
+- **La puerta la deja pasar en todos los estados**, también con la hora no confiable y sin activar (fila «Importar un
+  desbloqueo de hora» de la §6). Desde otra terminal responde **409** `LICENSE_LOCAL_ONLY`, sin acceso denegado.
+- **Se acepta** solo si está firmado por el servidor de licencias con una llave de confianza de esta versión, es para
+  esta computadora (`server_id` y llave) y para su licencia aceptada más reciente (`license_id` y `activation_id`), su
+  `unlock_id` no se ha usado aquí y la hora de la computadora principal está entre `issued_at` − 10 minutos y
+  `expires_at` (24 horas): **primero se corrige la fecha y hora y después se importa**. Se acepta aunque el sistema no
+  esté detenido.
+- **Al aceptarlo** (200): la última hora confiable pasa a ser su `issued_at`, aunque sea menor; el bloqueo se vuelve a
+  calcular en ese momento (si el reloj ya está bien, se quita y se publica `license.changed`); el `unlock_id` queda
+  usado para siempre. No cambia la licencia ni ninguna función. La respuesta trae `accepted: true`, `unlock_id`,
+  `issued_at`, `previous_last_activity_time` (la hora confiable que tenía; `null` si no había), `last_activity_time` (la
+  nueva) y `clock` (`LicenseClock`).
+- **Rechazos del archivo**: **400** `LICENSE_UNLOCK_INVALID` con `details.reason`. No se cambia nada ni se gasta el
+  archivo:
+
+  | `details.reason`     | Caso                                                                                                       |
+  | -------------------- | ---------------------------------------------------------------------------------------------------------- |
+  | `altered`            | Firma inválida, no es un archivo de desbloqueo o su contenido no es el del contrato (alterado o dañado).   |
+  | `untrusted_key`      | Firmado con una llave que esta versión no reconoce, o de otro entorno (pruebas o producción).              |
+  | `other_installation` | Es de otra computadora.                                                                                    |
+  | `other_license`      | Es de otra licencia o de una activación anterior de esta computadora.                                      |
+  | `not_activated`      | La computadora no tiene una licencia activada.                                                             |
+  | `not_yet_valid`      | La hora de la computadora es anterior a su emisión (menos 10 minutos): primero se corrige la fecha y hora. |
+  | `expired`            | Venció (vale 24 horas desde su emisión).                                                                   |
+  | `used`               | Ya se usó en esta computadora.                                                                             |
+
+- **Otros**: una instalación copiada de otra computadora, **409** `LICENSE_INSTALLATION_COPIED`; sin identidad o sin la
+  computadora comprobada, **503** `IDENTITY_UNAVAILABLE` (`details.reason: machine_unverified`); si no se pudo guardar,
+  **503** `LICENSE_STATE_NOT_SAVED` (la hora no cambió y el archivo sigue sin usar: se puede volver a importar).
+- **Auditoría**: el desbloqueo se audita **antes** de aplicarse como `license.time_unlocked`, con lo que trae el archivo
+  (`unlock_id`, `license_id`, `activation_id`, `issued_at`, `expires_at`, `kid` y `sha256`), la hora local y las dos
+  horas confiables (`before_state.last_activity_time` y `after_state.last_activity_time`). Si después no se aplica, se
+  registra la misma acción con `success: false`, `applied: false` y `reason`. Cada rechazo queda como
+  `license.time_unlock_rejected` con `reason`, el motivo exacto del verificador (`code`) y, si la firma es válida, los
+  datos del archivo. El motivo del desbloqueo no viene en el archivo: se consulta en el panel por el `unlock_id`.
+- **Un solo uso**: el `unlock_id` se guarda en `identity/licencia/estado.json` y en `app.license_used_unlocks` (0032), y
+  vale la unión de las dos copias: ni un reinicio, ni borrar `estado.json`, ni restaurar un respaldo anterior de la base
+  vuelven a habilitar el archivo.
+
 ## Códigos de error más frecuentes
 
 | Código                                                   | Estado | Qué hacer                                                                                                                  |

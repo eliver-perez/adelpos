@@ -67,12 +67,18 @@ debe poder resolverlo, y la seguridad está en la firma del archivo.
 
 1. Corregir la fecha y hora de la computadora (ver arriba).
 2. Elegir **«Importar archivo de desbloqueo»**:
-   - en la pantalla «Sistema detenido por la fecha y hora de la computadora», en «Cómo resolverlo» (después de «Si la
-     hora de la computadora es correcta y el problema sigue, comunícate con soporte»), o
-   - en **Configuración › Licencia**.
-3. Elegir el archivo `.unlock` que envió soporte.
+   - en la pantalla «Sistema detenido por la fecha y hora de la computadora», en «Cómo resolverlo», paso 3: debajo de
+     «Si la hora de la computadora es correcta y el problema sigue, comunícate con soporte.» dice «Soporte te enviará
+     un archivo de desbloqueo. Primero corrige la fecha y hora de la computadora; después importa el archivo.», o
+   - en **Configuración › Licencia**, sección «Desbloqueo de la fecha y hora» (solo en la computadora principal y con
+     una licencia activada; no pide «Administrar la licencia»). Sirve también si la pantalla de la hora ya se cerró.
+3. Elegir el archivo `.unlock` que envió soporte (el diálogo solo muestra archivos `.unlock`, de hasta 16 KiB).
 
-(La Fase B de la etapa L2 agrega el botón y sus textos; si la pantalla cambia, se ajusta aquí.)
+Si se acepta y el reloj ya está bien, dice «Se aplicó el archivo de desbloqueo: el sistema ya funciona con
+normalidad.» y la pantalla de la hora pasa a «La fecha y hora de la computadora es correcta». Si se rechaza, el motivo
+queda escrito debajo del botón (ver [Rechazos](#rechazos)). El archivo se importa en la computadora principal: desde
+otra terminal, Go lo rechaza («El archivo de desbloqueo se importa en la computadora principal.»). Con un servidor
+anterior a la 0.19.0 (sin la capacidad `license-unlock-v1`), el escritorio no muestra el botón.
 
 ## Qué pasa al aceptarlo
 
@@ -80,26 +86,34 @@ debe poder resolverlo, y la seguridad está en la firma del archivo.
   guardada: es la única excepción a «solo sube» (§5.6 del contrato).
 - AD-EL POS vuelve a revisar la hora: si el reloj ya está bien, **el bloqueo se quita en ese momento**, en la computadora
   principal y en las terminales.
-- El `unlock_id` queda como usado, en la carpeta de la identidad (`estado.json`) y en la base.
+- El `unlock_id` queda como usado, en la carpeta de la identidad (`estado.json`) y en la base
+  (`app.license_used_unlocks`, migración 0032). Vale la unión de las dos copias: ni reiniciar, ni borrar `estado.json`,
+  ni restaurar un respaldo anterior de la base vuelven a habilitar el archivo.
 - **Las operaciones registradas con fecha futura no se modifican**: el propietario las revisa en el Registro de
   movimientos.
-- **La auditoría** registra el desbloqueo con los datos del archivo (`unlock_id`, licencia, activación, cuándo se generó
-  y cuándo vence) y la última hora confiable anterior y la nueva. El archivo **no trae el motivo** (decisión L2-D4): el
+- **La auditoría** («Archivo de desbloqueo aplicado», `license.time_unlocked`) registra el desbloqueo con los datos del
+  archivo (`unlock_id`, licencia, activación, cuándo se generó y cuándo vence, y la llave que lo firmó) y la última hora
+  confiable anterior y la nueva. Se escribe antes de aplicarlo: si después no se pudo guardar, queda otra igual con
+  «no se aplicó» y el archivo sigue sin usar. El archivo **no trae el motivo** (decisión L2-D4): el
   motivo se consulta en el panel, en «Desbloqueos de hora», por el `unlock_id`.
 
 ## Rechazos
 
-Un archivo rechazado **no cambia nada** y queda en la auditoría con su motivo. Cada rechazo tiene su mensaje:
+Un archivo rechazado **no cambia nada** y queda en la auditoría («Archivo de desbloqueo rechazado»,
+`license.time_unlock_rejected`) con su motivo. Cada rechazo tiene su mensaje (decisión L2-D8: un archivo editado a mano
+casi siempre falla la firma, así que la firma inválida se dice «alterado»):
 
-| Qué pasó                            | Por qué                                                                                                                                                          | Qué hacer                                                                              |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Firma inválida o llave no confiable | No lo firmó el servidor de licencias de este entorno (por ejemplo, un archivo del panel de pruebas en una versión de producción, o algo de la herramienta vieja) | Generarlo en el panel del entorno correcto                                             |
-| De otra computadora                 | Es para otra instalación, o para otra licencia o activación de esta (por ejemplo, la licencia se transfirió después de generarlo)                                | Generar otro para la computadora y la activación vigentes                              |
-| Vencido                             | Pasaron más de 24 horas desde que se generó                                                                                                                      | Generar otro                                                                           |
-| Antes de corregir la fecha y hora   | El reloj de la computadora sigue antes de la hora en que se generó (menos 10 minutos)                                                                            | Corregir la fecha y hora y volver a importarlo dentro de las 24 horas                  |
-| Ya usado                            | Ese archivo ya se importó en esta computadora                                                                                                                    | Si el sistema sigue detenido, generar otro                                             |
-| Alterado                            | El archivo está dañado o se editó, o no es un archivo de desbloqueo (por ejemplo, un `.lic`)                                                                     | Volver a descargarlo o generar otro                                                    |
-| Instalación copiada o sin comprobar | La carpeta de datos se copió de otra computadora, o no se pudo comprobar este equipo                                                                             | Primero crear una identidad nueva en Configuración › Licencia, o reiniciar el servidor |
+| Qué pasó                            | Por qué                                                                                                                                                       | Qué hacer                                                                              |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Alterado                            | La firma no corresponde (el archivo se editó o se dañó) o no es un archivo de desbloqueo (por ejemplo, un `.lic`)                                             | Volver a descargarlo o generar otro, sin abrirlo ni editarlo                           |
+| Llave no confiable                  | No lo firmó el servidor de licencias de este entorno (un archivo del panel de pruebas en una versión de producción, o algo de la herramienta vieja)           | Generarlo en el panel del entorno correcto                                             |
+| De otra computadora                 | Es para otra instalación                                                                                                                                      | Generar otro para esta computadora                                                     |
+| De otra licencia o activación       | Es para otra licencia, o para una activación anterior de esta computadora (por ejemplo, la licencia se transfirió o se volvió a activar después de generarlo) | Generar otro para la licencia y la activación vigentes                                 |
+| Sin licencia activada               | La computadora no tiene una licencia activada                                                                                                                 | Activar la licencia; si después sigue detenido, generar el archivo                     |
+| Vencido                             | Pasaron más de 24 horas desde que se generó (o el reloj de la computadora está adelantado)                                                                    | Revisar la fecha y hora; si es correcta, generar otro                                  |
+| Antes de corregir la fecha y hora   | El reloj de la computadora sigue antes de la hora en que se generó (menos 10 minutos)                                                                         | Corregir la fecha y hora y volver a importarlo dentro de las 24 horas                  |
+| Ya usado                            | Ese archivo ya se importó en esta computadora                                                                                                                 | Si el sistema sigue detenido, generar otro                                             |
+| Instalación copiada o sin comprobar | La carpeta de datos se copió de otra computadora, o no se pudo comprobar este equipo                                                                          | Primero crear una identidad nueva en Configuración › Licencia, o reiniciar el servidor |
 
 Los códigos de error y sus detalles para la API los documenta [docs/API_V1.md](../API_V1.md) (Fase B).
 

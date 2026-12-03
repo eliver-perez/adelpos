@@ -10,6 +10,10 @@
 //   Go (POST license/import), que lo verifica como una respuesta en línea (§10 del contrato de licencias). React recibe
 //   solo la respuesta de Go.
 //
+// - «Importar archivo de desbloqueo» (etapa L2, Fase B; desbloqueo de la hora, contrato de licencias §9.3): igual, con
+//   el archivo .unlock que genera el panel de licencias (POST license/time-unlock). Solo en la computadora principal: Go
+//   exige la escucha local.
+//
 // (Etapa L2, Fase R: «Importar la respuesta» del desbloqueo de soporte de la L1 se retiró.)
 //
 // Ninguna de estas rutas está en route() de api.rs. El código de la licencia nunca se escribe en registros ni en
@@ -25,9 +29,12 @@ use tauri_plugin_dialog::DialogExt;
 
 const REQUEST_EXTENSION: &str = "licreq";
 const LICENSE_EXTENSION: &str = "lic";
+const UNLOCK_EXTENSION: &str = "unlock";
 // Una licencia firmada mide unos pocos KiB (el contrato limita los cuerpos a 16 KiB): el tope deja margen para los
-// espacios y saltos de línea que agregue quien la copia.
+// espacios y saltos de línea que agregue quien la copia. Un desbloqueo firmado mide menos de 1 KiB: su tope es el de los
+// cuerpos del contrato, como en Go (D-6).
 const MAX_LICENSE_FILE_BYTES: u64 = 64 * 1024;
+const MAX_UNLOCK_FILE_BYTES: u64 = 16 * 1024;
 // El código de la licencia tiene 15 símbolos con sus guiones; Go valida el formato. Aquí solo se descarta un texto que
 // no puede ser un código antes de enviarlo.
 const MAX_LICENSE_KEY_CHARS: usize = 64;
@@ -155,6 +162,13 @@ pub(crate) const LICENSE_FILE: FileKind = FileKind {
     extension: LICENSE_EXTENSION,
     limit: MAX_LICENSE_FILE_BYTES,
     wrong_file: "Elige el archivo de licencia (un archivo terminado en .lic) que te enviaron.",
+};
+
+pub(crate) const UNLOCK_FILE: FileKind = FileKind {
+    extension: UNLOCK_EXTENSION,
+    limit: MAX_UNLOCK_FILE_BYTES,
+    wrong_file:
+        "Elige el archivo de desbloqueo (un archivo terminado en .unlock) que te envió soporte.",
 };
 
 // read_text_file lee el archivo elegido: con su extensión, no vacío, dentro del tope y con texto UTF-8. Go lo vuelve a
@@ -304,6 +318,46 @@ pub async fn license_import_file(
     })
 }
 
+// license_import_unlock_file es «Importar archivo de desbloqueo» (etapa L2, Fase B): la pantalla de la fecha y hora y
+// Configuración › Licencia, solo en la computadora principal. Go lo verifica y lo aplica; React recibe solo su respuesta.
+#[tauri::command]
+pub async fn license_import_unlock_file(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, TerminalState>,
+) -> Result<HTTPResult, String> {
+    let _guard = ChoosingGuard::acquire()?;
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        pick_file(
+            app,
+            window,
+            "Elegir el archivo de desbloqueo",
+            "Archivo de desbloqueo",
+            UNLOCK_EXTENSION,
+        )
+    })
+    .await
+    .map_err(|_| "No se pudo abrir el diálogo para elegir el archivo de desbloqueo.")?;
+    let Some(path) = chosen else {
+        return Ok(cancelled());
+    };
+    let unlock = read_text_file(&path, &UNLOCK_FILE)?;
+    let response = legacy_migration::call(
+        &state,
+        Method::POST,
+        "license/time-unlock",
+        Some(&json!({ "unlock": unlock })),
+    )
+    .await?;
+    if response.status != 200 {
+        return Ok(response);
+    }
+    Ok(HTTPResult {
+        status: 200,
+        body: json!({"result": "unlocked", "unlock": response.body}),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,6 +460,38 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    // Etapa L2, Fase B: el archivo de desbloqueo tiene su propia extensión (.unlock) y su tope (16 KiB, D-6); Go lo
+    // verifica por completo.
+    #[test]
+    fn unlock_files_are_checked_before_reaching_go() {
+        let folder = temporary_folder("unlock");
+        let unlock = folder.join("desbloqueo-77777777.unlock");
+        std::fs::write(&unlock, b"eyJhbGciOiJFZERTQSJ9.e30.firma\n").unwrap();
+        assert_eq!(
+            read_text_file(&unlock, &UNLOCK_FILE).unwrap(),
+            "eyJhbGciOiJFZERTQSJ9.e30.firma\n"
+        );
+        let upper = folder.join("DESBLOQUEO.UNLOCK");
+        std::fs::write(&upper, b"eyJ.e30.firma").unwrap();
+        assert!(read_text_file(&upper, &UNLOCK_FILE).is_ok());
+        // Un .lic no es un archivo de desbloqueo, ni al revés.
+        let license = folder.join("licencia.lic");
+        std::fs::write(&license, b"eyJ.e30.firma").unwrap();
+        assert!(read_text_file(&license, &UNLOCK_FILE).is_err());
+        assert!(read_text_file(&unlock, &LICENSE_FILE).is_err());
+        let large = folder.join("grande.unlock");
+        std::fs::write(&large, vec![b'a'; (MAX_UNLOCK_FILE_BYTES + 1) as usize]).unwrap();
+        assert!(read_text_file(&large, &UNLOCK_FILE).is_err());
+        let empty = folder.join("vacio.unlock");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(read_text_file(&empty, &UNLOCK_FILE).is_err());
+        let binary = folder.join("binario.unlock");
+        std::fs::write(&binary, [0xff, 0xfe, 0x00, 0x41]).unwrap();
+        assert!(read_text_file(&binary, &UNLOCK_FILE).is_err());
+        assert!(read_text_file(&PathBuf::from("relativo.unlock"), &UNLOCK_FILE).is_err());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     fn only_one_dialog_at_a_time() {
         let first = ChoosingGuard::acquire().unwrap();
@@ -422,7 +508,11 @@ mod tests {
             assert!(!capability.contains(forbidden), "{forbidden}");
             assert!(!permissions.contains(forbidden), "{forbidden}");
         }
-        for command in ["license_save_request", "license_import_file"] {
+        for command in [
+            "license_save_request",
+            "license_import_file",
+            "license_import_unlock_file",
+        ] {
             assert!(permissions.contains(&format!("\"{command}\"")), "{command}");
         }
     }

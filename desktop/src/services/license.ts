@@ -610,6 +610,9 @@ export function licenseErrorText(code: string, rawDetails: unknown): string | nu
       return 'La licencia que envió el servidor de licencias no es válida y no se instaló. Tu licencia actual no cambió.';
     case 'LICENSE_FILE_INVALID':
       return fileProblem(details.reason);
+    // El archivo de desbloqueo de la hora (etapa L2, Fase B).
+    case 'LICENSE_UNLOCK_INVALID':
+      return unlockFileProblem(details.reason);
     case 'LICENSE_STATE_NOT_SAVED':
       return 'No se pudo guardar la licencia en esta computadora. No se cambió nada; inténtalo de nuevo.';
     case 'IDENTITY_UNAVAILABLE':
@@ -629,6 +632,51 @@ export function licenseErrorText(code: string, rawDetails: unknown): string | nu
         : 'La fecha y hora de esta computadora no coinciden con la de internet. Corrígela y vuelve a comprobar.';
   }
   return null;
+}
+
+// --- Archivo de desbloqueo de la hora (etapa L2, Fase B) ---------------------------------------------------------
+//
+// «Importar archivo de desbloqueo» (contrato de licencias §9.3): soporte lo genera en el panel de licencias y vale una sola
+// vez, en esta computadora y durante 24 horas. Primero se corrige la fecha y hora y después se importa. Solo con un
+// servidor que anuncia license-unlock-v1 y en la computadora principal (Go exige la escucha local).
+export const licenseUnlockCapability = 'license-unlock-v1';
+
+export const unlockFileButtonLabel = 'Importar archivo de desbloqueo';
+
+// En la pantalla de la fecha y hora, debajo de «Si la hora de la computadora es correcta y el problema sigue, comunícate
+// con soporte» (especificación §2.1); en Configuración › Licencia, con su explicación completa.
+export const unlockFileClockText =
+  'Soporte te enviará un archivo de desbloqueo. Primero corrige la fecha y hora de la computadora; después importa el archivo.';
+
+export const unlockFileHelpText =
+  'Si la computadora tuvo la fecha adelantada y el sistema sigue detenido aunque la hora ya es correcta, soporte te enviará un archivo de desbloqueo. Primero corrige la fecha y hora de la computadora; después importa el archivo aquí. Cada archivo sirve una sola vez, solo en esta computadora y durante 24 horas.';
+
+export const unlockFileAppliedText =
+  'Se aplicó el archivo de desbloqueo: el sistema ya funciona con normalidad.';
+
+export const unlockFileAppliedStillBlockedText =
+  'Se aplicó el archivo de desbloqueo, pero la fecha y hora de la computadora sigue siendo anterior a la última actividad. Corrígela.';
+
+// unlockFileProblem es el texto de cada rechazo de LICENSE_UNLOCK_INVALID por su motivo (details.reason, L2-D8). En
+// ninguno se cambió nada.
+export function unlockFileProblem(reason: unknown) {
+  switch (reason) {
+    case 'used':
+      return 'Este archivo de desbloqueo ya se usó en esta computadora: cada archivo sirve una sola vez. Si el sistema sigue detenido, pide uno nuevo a soporte.';
+    case 'other_installation':
+      return 'El archivo de desbloqueo es de otra computadora y no se aplicó. Pide a soporte uno para esta computadora.';
+    case 'other_license':
+      return 'El archivo de desbloqueo es de otra licencia o de una activación anterior y no se aplicó. Pide a soporte uno nuevo para la licencia de esta computadora.';
+    case 'not_activated':
+      return 'Esta computadora no tiene una licencia activada, así que el archivo de desbloqueo no se puede aplicar.';
+    case 'not_yet_valid':
+      return 'Primero corrige la fecha y hora de la computadora y después importa el archivo de desbloqueo: la hora de la computadora es anterior a la fecha en que se emitió.';
+    case 'expired':
+      return 'El archivo de desbloqueo venció: vale 24 horas desde que se emitió. Revisa que la fecha y hora de la computadora sean correctas; si lo son, pide uno nuevo a soporte.';
+    case 'untrusted_key':
+      return 'El archivo de desbloqueo está firmado con una llave que esta computadora no reconoce y no se aplicó. Pide a soporte uno nuevo.';
+  }
+  return 'El archivo de desbloqueo está alterado o dañado y no se aplicó. Pide a soporte que te lo envíe otra vez, sin abrirlo ni editarlo.';
 }
 
 // Rechazos que cambian el estado que se muestra: la sesión vuelve a leer la licencia en cuanto llegan.

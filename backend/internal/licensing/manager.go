@@ -39,6 +39,11 @@ type DatabaseProbe interface {
 	// ReplaceTrustedTimeCopy la reemplaza, también hacia atrás. Solo la usa el desbloqueo (ReplaceTrustedTime y
 	// AcceptSupportUnlock); desde la etapa L2, «Comprobar la hora con internet» ya no (D-9).
 	ReplaceTrustedTimeCopy(ctx context.Context, value TrustedCopy) error
+	// UsedUnlocks son los desbloqueos de hora ya aceptados según la segunda copia, app.license_used_unlocks (etapa L2,
+	// Fase B; D-4): la primera está en estado.json y vale la unión de las dos (unlockaccept.go).
+	UsedUnlocks(ctx context.Context) ([]UsedUnlock, error)
+	// RecordUsedUnlock guarda un desbloqueo aceptado en esa copia. Nunca borra ni cambia uno ya guardado.
+	RecordUsedUnlock(ctx context.Context, unlock UsedUnlock) error
 }
 
 // AcceptedRevision es la revisión más alta aceptada de una licencia en la copia de la base.
@@ -182,6 +187,12 @@ type Manager struct {
 	copied            bool
 	machineUnverified bool
 	hasOperations     bool
+	// Etapa L2, Fase B (unlockaccept.go): lo que tiene la copia de la base de los desbloqueos usados según lo último que
+	// se leyó o se escribió (databaseUnlocks), si ya se pudo leer (databaseUnlocksLoaded) y si a la base le falta alguno
+	// de estado.json (unlockCopyPending, que Flush completa).
+	databaseUnlocks       map[string]bool
+	databaseUnlocksLoaded bool
+	unlockCopyPending     bool
 }
 
 // NewManager prepara el gestor en memoria. Load lee el disco y la base.
@@ -273,6 +284,10 @@ func (manager *Manager) Load(ctx context.Context) error {
 		changed = true
 	}
 	if manager.loadLicense(recoverFromFile) {
+		changed = true
+	}
+	// Etapa L2, Fase B: los desbloqueos de hora usados de la copia de la base completan los de estado.json (la unión).
+	if manager.loadDatabaseUnlocksLocked(ctx) {
 		changed = true
 	}
 	manager.refreshOperations(ctx)
@@ -959,6 +974,8 @@ func (manager *Manager) Flush() error {
 		manager.noteTrustedCopyLocked(target.Time)
 		manager.mutex.Unlock()
 	}
+	// Etapa L2, Fase B: lo que haya quedado pendiente de las dos copias de los desbloqueos usados (unlockaccept.go).
+	manager.syncUnlockCopies(context.Background())
 	return err
 }
 

@@ -223,3 +223,79 @@ func (probe PoolProbe) writeTrustedTime(ctx context.Context, statement string, v
 	}
 	return transaction.Commit(ctx)
 }
+
+// --- Copia de los desbloqueos de hora usados (etapa L2, Fase B; D-4) -------------------------------------------------
+//
+// app.license_used_unlocks (0032, sección «Fase B») guarda cada desbloqueo de hora (.unlock, contrato §9.3) que esta
+// instalación aceptó: la segunda copia de los usados de estado.json. Vale la unión de las dos (unlockaccept.go): restaurar
+// un respaldo viejo de la base no quita los de identity/, y borrar o editar estado.json no quita los de la base. Solo se
+// agregan filas: nada las cambia ni las borra.
+
+// UsedUnlocks lee la copia de la base, en una transacción de solo lectura con plazo y lock_timeout.
+func (probe PoolProbe) UsedUnlocks(ctx context.Context) ([]UsedUnlock, error) {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	transaction, err := probe.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = transaction.Rollback(context.Background())
+	}()
+	if _, err := transaction.Exec(ctx, "SET LOCAL lock_timeout = '2s'"); err != nil {
+		return nil, err
+	}
+	rows, err := transaction.Query(ctx, `SELECT unlock_id::text, license_id::text, activation_id::text, issued_at,
+            expires_at, accepted_at, previous_trusted_time
+        FROM app.license_used_unlocks ORDER BY unlock_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	used := []UsedUnlock{}
+	for rows.Next() {
+		var item UsedUnlock
+		var previous *time.Time
+		if err := rows.Scan(&item.UnlockID, &item.LicenseID, &item.ActivationID, &item.IssuedAt, &item.ExpiresAt,
+			&item.AcceptedAt, &previous); err != nil {
+			return nil, err
+		}
+		item.IssuedAt = item.IssuedAt.UTC()
+		item.ExpiresAt = item.ExpiresAt.UTC()
+		item.AcceptedAt = item.AcceptedAt.UTC()
+		if previous != nil {
+			item.PreviousTrustedTime = previous.UTC()
+		}
+		used = append(used, item)
+	}
+	return used, rows.Err()
+}
+
+// RecordUsedUnlock agrega un desbloqueo aceptado a la copia de la base. Si ya estaba (un reintento), no cambia nada.
+func (probe PoolProbe) RecordUsedUnlock(ctx context.Context, unlock UsedUnlock) error {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	transaction, err := probe.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = transaction.Rollback(context.Background())
+	}()
+	if _, err := transaction.Exec(ctx, "SET LOCAL lock_timeout = '2s'"); err != nil {
+		return err
+	}
+	var previous *time.Time
+	if !unlock.PreviousTrustedTime.IsZero() {
+		instant := unlock.PreviousTrustedTime.UTC()
+		previous = &instant
+	}
+	if _, err := transaction.Exec(ctx, `INSERT INTO app.license_used_unlocks(unlock_id, license_id, activation_id, issued_at,
+            expires_at, accepted_at, previous_trusted_time)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT (unlock_id) DO NOTHING`, unlock.UnlockID, unlock.LicenseID, unlock.ActivationID, unlock.IssuedAt.UTC(),
+		unlock.ExpiresAt.UTC(), unlock.AcceptedAt.UTC(), previous); err != nil {
+		return err
+	}
+	return transaction.Commit(ctx)
+}

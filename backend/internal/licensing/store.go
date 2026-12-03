@@ -73,7 +73,12 @@ type storedState struct {
 	// Etapa L2, Fase R: la clave support_unlock (la solicitud del desbloqueo de soporte retirado) de un estado.json
 	// anterior se lee sin error, porque json.Unmarshal ignora las claves desconocidas, y desaparece en la siguiente
 	// escritura: ya no se escribe.
-	UpdatedAt time.Time `json:"updated_at"`
+	//
+	// UsedUnlocks son los desbloqueos de hora (.unlock, contrato §9.3) ya aceptados en esta instalación, por su
+	// «unlock_id» (etapa L2, Fase B; unlockaccept.go). Nunca se borra ninguno: su segunda copia está en
+	// app.license_used_unlocks (0032) y vale la unión de las dos (D-4).
+	UsedUnlocks usedUnlocks `json:"used_unlocks,omitempty"`
+	UpdatedAt   time.Time   `json:"updated_at"`
 }
 
 func newStoredState() storedState {
@@ -91,6 +96,7 @@ func (state storedState) clone() storedState {
 		instant := *state.TrustedTime
 		copied.TrustedTime = &instant
 	}
+	copied.UsedUnlocks = state.UsedUnlocks.clone()
 	return copied
 }
 
@@ -152,6 +158,9 @@ func (state storedState) validate() error {
 	}
 	if state.TrustedTime != nil && state.TrustedTime.IsZero() {
 		return errors.New("última hora confiable inválida")
+	}
+	if err := state.UsedUnlocks.validate(); err != nil {
+		return err
 	}
 	return nil
 }

@@ -14,10 +14,12 @@ import {
   clockWhyText,
   licenseStateExplanation,
   licenseStateLabels,
+  unlockFileClockText,
 } from '../../services/license';
 import type { LicenseSummary } from '../../services/license';
 import { checkTimeWithInternet } from '../../services/licenseOperations';
 import { notifyError, notifySuccess } from '../../services/notify';
+import { UnlockFileImport } from './UnlockFileImport';
 
 // «Sistema detenido por la fecha y hora de la computadora» (etapa L1, Fase E; §6.2 de la especificación), en la
 // computadora principal. Debe quedar claro por qué se bloqueó: nunca se confunde con la licencia, la conexión ni los
@@ -27,7 +29,7 @@ import { notifyError, notifySuccess } from '../../services/notify';
 //  2. por qué se detiene;
 //  3. qué sí se puede hacer;
 //  4. cómo resolverlo: corregir el reloj (Mac y Windows), «Comprobar la hora con internet» (§6.3) y el desbloqueo de
-//     soporte (§6.4; etapa L2: el archivo de desbloqueo del panel de licencias, que agrega la Fase B; el código de
+//     soporte (§6.4; etapa L2: «Importar archivo de desbloqueo», el .unlock del panel de licencias, Fase B; el código de
 //     solicitud y la respuesta pegada de la L1 se retiraron en la Fase R);
 //  5. «Tu licencia está bien…», solo si la licencia está vigente o en tolerancia. Si también hay un problema de
 //     licencia, los dos se muestran por separado. En Tolerancia o Vencida se aclara que corregir la fecha y hora puede
@@ -214,6 +216,8 @@ function ClockSolutions({ onChanged }: { onChanged: () => Promise<void> }) {
           <p>
             Si la hora de la computadora es correcta y el problema sigue, comunícate con soporte.
           </p>
+          {/* Etapa L2, Fase B: el archivo de desbloqueo que envía soporte (solo con license-unlock-v1). */}
+          <UnlockFileImport description={unlockFileClockText} onChanged={onChanged} />
         </li>
       </ol>
     </div>
