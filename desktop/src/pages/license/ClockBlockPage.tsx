@@ -2,6 +2,9 @@ import { useEffect, useId, useState } from 'react';
 import { IconLabel } from '../../components/Icon';
 import { APIError } from '../../services/api';
 import {
+  clockCheckMatchesText,
+  clockCheckNeedsUnlock,
+  clockCheckUnlockText,
   clockLicenseDependsOnDate,
   clockLicenseGraceText,
   clockLicenseMayClearText,
@@ -140,21 +143,23 @@ export function ClockBlockPage({
 
 function ClockSolutions({ onChanged }: { onChanged: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
+  const [unlockNeeded, setUnlockNeeded] = useState(false);
   const [mismatch, setMismatch] = useState('');
   const [support, setSupport] = useState(false);
 
+  // Etapa L2, Fase C (D-9): solo compara y avisa. Lo que hay que hacer queda a la vista: la hora de internet a la que
+  // corregir el reloj o, si ya coincide y sigue detenido, que hace falta un archivo de desbloqueo.
   async function check() {
     if (busy) return;
     setBusy(true);
     setMismatch('');
+    setUnlockNeeded(false);
     try {
       const result = await checkTimeWithInternet();
-      if (result.clock.blocked) {
-        notifySuccess(
-          'La hora de esta computadora coincide con la de internet, pero sigue siendo anterior a la última actividad. Usa el desbloqueo de soporte.',
-        );
+      if (clockCheckNeedsUnlock(result)) {
+        setUnlockNeeded(true);
       } else {
-        notifySuccess('La hora coincide con la de internet: el sistema se desbloqueó.');
+        notifySuccess(clockCheckMatchesText);
       }
       await onChanged();
     } catch (error) {
@@ -204,6 +209,11 @@ function ClockSolutions({ onChanged }: { onChanged: () => Promise<void> }) {
           {mismatch && (
             <p className="clock-mismatch" role="alert">
               {mismatch}
+            </p>
+          )}
+          {unlockNeeded && (
+            <p className="clock-mismatch" role="alert">
+              {clockCheckUnlockText}
             </p>
           )}
         </li>
