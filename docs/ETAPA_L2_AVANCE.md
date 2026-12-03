@@ -102,6 +102,30 @@ contrato v1.1.1, manda el contrato: anótalo en el avance y sigue con el contrat
   código comercial respeta el `pattern` y el `maxLength` de 256 de `license_key`; `formatLicenseKey` sigue quitando
   espacios al escribir, sin pasar a mayúsculas con reglas de Unicode.
 
+- **L2-D12 · Se aceptan las decisiones propuestas de la Fase E**: `license.cloud = {active, reason, source, until,
+grace_days, grace_ends_at}` dentro de `license`, solo en `license/status` (no en `auth/me`, `restaurant/state` ni el
+  resumen de la licencia, que Android lee); los datos de la condición en `null` si la función falta o está mal formada;
+  `license.changed` también cuando la función cambia solo por el paso del tiempo (sin auditarlo como
+  `license.state_changed`); la «hora no confiable» no apaga la función (la condición 2 de la §4.1 es el estado temporal
+  de la §5.6, y la función todavía no se usa); el plan muestra «Incluido en el plan» sin fecha, también en su
+  tolerancia, y «cerrada» es revocada por `deactivated` o `transferred`.
+- **L2-D13 · Se aceptan las decisiones propuestas de la Fase B**: el orden de escritura del desbloqueo (1. la copia de
+  la hora en la base; 2. `estado.json` en una sola escritura atómica con la hora nueva y el `unlock_id` usado, que es el
+  punto de confirmación; 3. la fila de `app.license_used_unlocks`, que si falla queda pendiente y la completan `Flush`
+  o `Load`); cada importación vuelve a leer la copia de la base y sin base no se acepta nada (503
+  `LICENSE_STATE_NOT_SAVED`), y vale la unión de las dos copias; los motivos de L2-D8 más `other_license`,
+  `not_activated` y `untrusted_key` (que incluye `environment_mismatch`); la auditoría `license.time_unlocked` y
+  `license.time_unlock_rejected` con los datos del archivo, `kid`, `sha256`, la hora local y, en los rechazos, el
+  motivo exacto; una importación a la vez en la ruta; `new_trusted_time` no va en la tabla (siempre es `issued_at`).
+  **Límite conocido** (como R2-3 de la L1): quien borra `estado.json` y además vacía la tabla, o restaura una instantánea
+  completa de la computadora, puede volver a usar el archivo dentro de sus 24 horas; solo vuelve a poner la hora en el
+  mismo `issued_at`.
+- **L2-D14 · Fase F**: se usaron identidades nuevas (`prueba` y `mensual`) en lugar de copias de las instancias de la
+  L1, que quedaron intactas (una copia tendría el mismo `server_id` y la misma llave); la instancia `mensual` (con la
+  Mensual activada para la lista del propietario) se conservó en `~/.adel-pos-dev/instancias-l2/` (0700) con su
+  binario y sus ayudantes, para que un reinicio de la Mac no la pierda. `Load` no rellena `app.license_used_unlocks`
+  desde `estado.json` en una base nueva: vale la unión de las dos copias (L2-D13), así que el `.unlock` sigue gastado.
+
 ## Fase 0 · Verificación y diferencias con la L1
 
 Árbol `$SP/wt/l2-0` (rama `etapa-l2-0`, desde `d4a6310`), `ISO_TAG=Z`. Fase de solo lectura: **sin cambios de código ni
@@ -1457,6 +1481,334 @@ especificación antes y después: `0ab8633ab14a76c149337b83c97fe880`.
   `CLAUDE.md` (`:125`, `:144`, `:180`, `:209`, `:222`, `:224`, `:363`, `:613`, `:894`, `:948`: entre otros, la §948 dice
   todavía que producción no compila sin `soporte-production.pub.json`) y la comprobación del `.pkg` con el guion.
 
+## Fase B · Importar el archivo de desbloqueo `.unlock`
+
+Árbol `$SP/wt/l2-b`, rama `etapa-l2-b`, `ISO_TAG=B`, puertos 8321–8326. Por aviso del coordinador, la rama avanzó primero
+(avance rápido, sin commits propios todavía) a `etapa-l2-merge` (`da31145c`: A + R + C); cuando `etapa-l2` llegue ahí,
+`git merge etapa-l2` no trae nada nuevo. En paralelo con la Fase E. Las rutas son relativas a la raíz del repositorio.
+
+### Qué se hizo
+
+1. **El gestor acepta el `.unlock`** (`backend/internal/licensing/unlockaccept.go`, nuevo):
+   - `CheckUnlock` (`:237`, sin cambiar nada) y `AcceptUnlock` (`:250`) con `VerifyUnlock` de la Fase A, la licencia
+     aceptada más reciente (`manager.license`), la hora local del reloj del gestor (no el ahora efectivo) y los
+     `unlock_id` usados = **unión** de `estado.json` y `app.license_used_unlocks` (D-4), leída de la base **en cada
+     importación** (sin la base no se acepta nada: `ErrStateNotSaved`).
+   - D-14: sin identidad, instalación copiada o sin huella → `ErrIdentityUnavailable`, `ErrCopiedInstallation`,
+     `ErrMachineUnverified` (`unlockInstallationProblemLocked`, `:276`), antes de mirar el archivo.
+   - Al aceptarlo: la última hora confiable pasa a su `issued_at` aunque sea menor, en sus dos copias, con la fuente
+     `support_unlock` (D-3; la usa ya `replaceTrustedTimeLocked` y la permite la CHECK de la 0028); el bloqueo se vuelve
+     a calcular solo (Clock/Status); la licencia no cambia.
+   - **Orden de escritura** (comentario de `unlockaccept.go:12-46`): (1) la copia de la hora en la base baja;
+     (2) `estado.json` se reemplaza de forma atómica **con la hora nueva y el `unlock_id` usado en la misma escritura**
+     (punto de confirmación); (3) la fila de `app.license_used_unlocks`. Falla en 1 → nada cambia; falla en 2 → la copia
+     de la base vuelve a subir y, como vale la mayor, nada cambió y el archivo no se gastó; falla en 3 → ya aplicado y
+     gastado (estado.json), la fila queda pendiente y `Flush` (cada minuto) o `Load` la completan. Un corte de luz en
+     medio deja lo mismo. `timeMutex` se toma durante toda la importación (lectura de la base incluida): dos
+     importaciones del mismo archivo no se cruzan.
+   - Rechazos: `*UnlockError{Code, Reason, Unlock}` (`:74`). `Code` es el motivo exacto del verificador; `Reason`, el
+     grupo de L2-D8 (`unlockReason`, `:181`): `altered` (firma inválida, formato o contenido), `untrusted_key`
+     (`unknown_kid`, `environment_mismatch`), `other_installation`, `other_license` (`other_activation` con licencia),
+     `not_activated` (`other_activation` sin licencia), `not_yet_valid`, `expired`, `used`. `Unlock` lleva el contenido
+     solo si la firma es de confianza (`readSignedUnlock`, `:219`), para la auditoría.
+   - Texto del archivo: sin BOM ni espacios en los extremos, hasta 16 KiB (`unlockFileContent`, `:205`).
+   - `estado.json`: `used_unlocks` (`store.go:77-81`), un mapa por `unlock_id` con licencia, activación, `issued_at`,
+     `expires_at`, `accepted_at` y la hora confiable anterior; `clone` y `validate` (uno mal formado aparta el estado como
+     dañado, como cualquier otro campo; la base lo repone).
+   - Las dos copias se reconcilian: `Load` lee la base y completa `estado.json` con lo que le falte
+     (`loadDatabaseUnlocksLocked`, `manager.go:290`); `Flush` (`manager.go:978`, `syncUnlockCopies`) reintenta la lectura
+     si no se pudo y copia a la base lo que solo está en `estado.json`.
+   - `DatabaseProbe` suma `UsedUnlocks` y `RecordUsedUnlock` (`manager.go:42-46`); `PoolProbe` los implementa al final
+     de `datapresence.go` (`:234`, `:275`: transacción corta con `lock_timeout`, `ON CONFLICT DO NOTHING`, nunca cambia
+     ni borra una fila).
+2. **Migración `0032_licencias_v1_1.sql`** (nueva, una para la etapa; sección «Fase B»; solo agrega):
+   `app.license_used_unlocks` (`unlock_id` PK, `license_id`, `activation_id`, `issued_at`, `expires_at`, `accepted_at`
+   NOT NULL, `previous_trusted_time` NULL, `recorded_at`, CHECK `expires_at > issued_at`). Esquema **32** en
+   `config/product.json` con `sync` (`backend/internal/product/metadata.json`, `desktop/src/generated/product.json`).
+   `stage9h_upgrade_test.go` excluye la tabla nueva; `stagel2_upgrade_test.go` (nuevo) prueba la 0032 sobre el esquema 31.
+3. **Ruta `POST license/time-unlock`** (`backend/internal/administration/license_unlock.go`, nuevo):
+   - `licenseClockRoute` la reconoce (`license_clock.go`), así que va antes del 404 de las `license/*` desconocidas de R.
+     Solo por la escucha local (`409 LICENSE_LOCAL_ONLY`, «El archivo de desbloqueo se importa en la computadora
+     principal.»), con cualquier sesión, en todos los estados (license/* es `RowLicense` sin fecha). Cuerpo
+     `{"unlock": "<texto>"}` sin campos de más.
+   - Patrón R2-1 de la L1: corre en `completeDeferred` (`reports.go`); `CheckUnlock` → auditoría
+     `license.time_unlocked` (datos del archivo, `kid`, `sha256`, hora local, hora confiable anterior y nueva) confirmada
+     en su transacción → `AcceptUnlock`; si falla después, `auditNotApplied` (misma acción, `success=false`,
+     `applied=false`, `reason`) y el error. Rechazo → `license.time_unlock_rejected` con `reason`, `code`, hora local y
+     los datos del archivo si la firma vale. `service.timeUnlockMutex` (`service.go`) las hace de una en una para que la
+     auditoría quede en orden. Después, `notifyLicense` (clock_unblocked y `license.changed` en el momento).
+   - `400 LICENSE_UNLOCK_INVALID` con `details.reason` y su mensaje (`timeUnlockMessages`); `409
+LICENSE_INSTALLATION_COPIED` con un texto del archivo; `503 IDENTITY_UNAVAILABLE` / `LICENSE_STATE_NOT_SAVED` con
+     `supportInstallationFault` (lo dejó R para D-14).
+   - Respuesta 200: `accepted`, `unlock_id`, `issued_at`, `previous_last_activity_time`, `last_activity_time`, `clock`.
+   - Capacidad **`license-unlock-v1`** en `httpapi/router.go:74` (justo después de `license-v1`).
+   - `docs/API_V1.md`: subsección «Importar el archivo de desbloqueo (`.unlock`) desde la etapa L2», al final de la
+     sección de la hora (antes de «Códigos de error más frecuentes»).
+4. **Rust** (`desktop/src-tauri/src/license_files.rs`): vuelve `license_import_unlock_file` (mismo nombre, pedido del
+   coordinador y D-6), con `UNLOCK_EXTENSION = "unlock"`, `MAX_UNLOCK_FILE_BYTES = 16 KiB` y `UNLOCK_FILE`; envía
+   `{"unlock": …}` a `license/time-unlock`; React recibe solo la respuesta de Go. Registrado en `build.rs`, `main.rs` y
+   `permissions/diagnostics.toml` (mismo permiso `allow-diagnostics`). Prueba nueva
+   `unlock_files_are_checked_before_reaching_go`.
+5. **Escritorio**:
+   - `desktop/src/pages/license/UnlockFileImport.tsx` (nuevo): el botón «Importar archivo de desbloqueo», escondido sin
+     `license-unlock-v1`; el rechazo queda escrito junto al botón (`role="alert"`), el éxito como aviso
+     («Se aplicó el archivo de desbloqueo: el sistema ya funciona con normalidad.») y vuelve a leer la sesión.
+   - `ClockBlockPage.tsx`: en el **paso 3** de «Cómo resolverlo», debajo de «Si la hora de la computadora es correcta y
+     el problema sigue, comunícate con soporte.»: «Soporte te enviará un archivo de desbloqueo. Primero corrige la fecha y
+     hora de la computadora; después importa el archivo.» y el botón.
+   - `LicensePage.tsx`: sección «Desbloqueo de la fecha y hora» solo en la computadora principal, con una licencia y con
+     la capacidad; con cualquier sesión (no pide «Administrar la licencia»).
+   - `services/license.ts`: `licenseUnlockCapability`, los textos y `unlockFileProblem` (texto de cada motivo; uno
+     desconocido es «alterado»); `LICENSE_UNLOCK_INVALID` en `licenseErrorText`. `licenseOperations.ts`:
+     `importUnlockFile`. `auditActions.ts`: «Archivo de desbloqueo aplicado» y «Archivo de desbloqueo rechazado».
+6. **Playwright**: `desktop/e2e/workflow-stagez-l2-unlock.spec.ts` y, en `native-driver.ts`, `issueTestUnlock`
+   (`license-test unlock` de la Fase A), `license.issueUnlock`, `license.nextUnlockFile` y la simulación de
+   `license_import_unlock_file`. Con el reloj del Go temporal 3 horas atrás (solo hacia atrás, como la de la Fase C):
+   el paso 3 con su texto; un archivo emitido a la hora real → «primero corrige…»; uno de otra computadora; el válido
+   (emitido 3 h atrás) desbloquea; en Configuración › Licencia el mismo archivo → «ya se usó»; la auditoría tiene el
+   aplicado y los rechazos.
+7. **Documentación**: `docs/licencias/DESBLOQUEO_SOPORTE.md` (la de R) ajustada a lo que hace la pantalla: dónde está el
+   botón, la sección de Configuración › Licencia, los mensajes, la auditoría y la tabla de rechazos con los grupos de
+   L2-D8.
+8. **Seguimiento de la unión R + C** (`3fc5db55`): `workflow-stagel1-clock.spec.ts` quedó con una importación sin uso
+   (`notice`) y `tsc --noEmit` (y por tanto `build`) fallaba en `da31145c`. Se quitó la línea.
+
+### Decisiones propuestas
+
+- **El punto de confirmación es `estado.json`, que lleva a la vez la hora nueva y el `unlock_id`**, y la fila de la base
+  va después (paso 3, reintentable). Si la fila de la base fuera en la misma transacción que la baja de la copia de la
+  hora (paso 1), una falla de `estado.json` dejaría el archivo gastado (unión) sin bajar la hora (máximo). Si fuera
+  antes, igual. Con este orden ninguna falla ni corte deja una cosa sin la otra.
+- **La copia de la base de los usados se lee en cada importación y, si no responde, no se acepta** (503
+  `LICENSE_STATE_NOT_SAVED`): sin ella no se puede saber si el archivo ya se usó (por ejemplo, con `estado.json` borrado).
+- **`Load` completa `estado.json` con los de la base, y `Flush` copia a la base los que solo están en `estado.json`**: así
+  borrar `estado.json` y después restaurar un respaldo viejo de la base tampoco vuelve a habilitar un archivo.
+- **`used_unlocks` en `estado.json` guarda también los datos del archivo** (no solo el id), para poder reponer la fila de
+  la base. Uno mal formado aparta `estado.json` como dañado, como cualquier campo inválido.
+- **La tabla no tiene `new_trusted_time`** (la propuesta de la Fase 0): siempre es `issued_at`. Sí `previous_trusted_time`
+  y `recorded_at`; CHECK `expires_at > issued_at`; sin llave foránea (las licencias no viven en la base).
+- **Motivos agrupados**: los de L2-D8 más `other_license` (otra licencia u otra activación: el panel lo genera para la
+  activación vigente; después de transferir hay que generar otro) y `not_activated` (sin licencia, la puerta deja pasar
+  la ruta en «Sin activar» y el verificador responde `other_activation`). `untrusted_key` incluye `environment_mismatch`
+  (un archivo de pruebas en una versión de producción). D-12 de la Fase 0 proponía `signature`; se siguió L2-D8.
+- **Acciones de la auditoría**: `license.time_unlocked` y `license.time_unlock_rejected` (D13 de la Fase 0); además de
+  los datos de L2-D4 llevan `kid`, `sha256`, la hora local y, en el rechazo, el motivo exacto (`code`).
+- **Una importación a la vez en la ruta** (`timeUnlockMutex`): el gestor ya garantiza el uso único por sí solo, pero así la
+  segunda de dos importaciones simultáneas queda como rechazo «ya usado» y no como un desbloqueo auditado que no se aplicó.
+- **El botón va dentro del paso 3** de la pantalla de la hora (no un paso 4), justo debajo de «comunícate con soporte»,
+  como lo escribe la especificación §2.1; en Configuración › Licencia es una sección aparte, con cualquier sesión, solo
+  en la computadora principal y con una licencia (sin licencia no hay a qué aplicarlo).
+- **`LICENSE_LOCAL_ONLY` de esta ruta** dice «El archivo de desbloqueo se importa en la computadora principal.»; el
+  escritorio sigue mostrando su texto fijo de ese código (no cambia: el botón solo aparece en la computadora principal).
+- **Capacidad en `router.go` justo después de `license-v1`** (y no al final), para no chocar con la línea de la Fase E.
+
+### Para el revisor independiente (seguridad: §2 y §3)
+
+- `unlockaccept.go` completo, en especial `prepareUnlockLocked` (la unión, la licencia aceptada más reciente y el reloj
+  usado), `AcceptUnlock` (orden 1-2-3 con `replaceTrustedTimeLocked` de la L1) y `syncUnlockCopies`/`applyDatabaseUnlocksLocked`
+  (que nunca quiten un usado y que no puedan bajar la hora).
+- Que ningún camino deje la hora baja sin el `unlock_id` en `estado.json`, ni el `unlock_id` en alguna copia sin la hora
+  baja: pruebas `TestAcceptUnlockIsNotSpentWhenNotSaved`, `TestAcceptUnlockNotSavedKeepsTheFileUnused` (unix) y la
+  subprueba de la ruta con `identity/licencia` de solo lectura.
+- Carreras: dos importaciones a la vez (`TestAcceptUnlockTwiceAtTheSameTime`, y por la API en
+  `TestStageL2LicenseTimeUnlock`); una licencia aceptada entre `CheckUnlock` y `AcceptUnlock` (se vuelve a verificar; se
+  audita «no se aplicó» con el motivo).
+- Reinicios y copias: `estado.json` borrado, respaldo viejo de la base, `estado.json` con un usado mal formado
+  (`TestAcceptUnlockReplacesTheTrustedTimeOnce`, `TestUsedUnlocksInTheStateAreValidated`, `TestAcceptUnlockWithTheDatabase`).
+- Límite que sigue (§12 del contrato, como R2-3 de la L1): quien borra `estado.json` **y** vacía `app.license_used_unlocks`
+  (o restaura una instantánea completa de la computadora) puede volver a usar un archivo dentro de sus 24 horas; con eso
+  solo vuelve a bajar la hora al mismo `issued_at`.
+- `license_unlock.go`: auditoría antes de aplicar, rechazos auditados, `LICENSE_LOCAL_ONLY` sin `access.denied`.
+
+### Archivos
+
+- Go: `backend/internal/licensing/unlockaccept.go` (nuevo), `store.go`, `manager.go`, `datapresence.go`;
+  `backend/internal/administration/license_unlock.go` (nuevo), `license_clock.go`, `reports.go`, `service.go`;
+  `backend/internal/httpapi/router.go`; `backend/migrations/0032_licencias_v1_1.sql` (nuevo).
+- Pruebas Go: `licensing/unlockaccept_test.go`, `unlockaccept_unix_test.go`, `unlockaccept_integration_test.go`,
+  `manager_test.go` (campos del falso); `administration/license_unlock_acceptance_test.go`, `license_gate_test.go`
+  (ruta local); `httpapi/capability_l2_unlock_test.go`; `database/stagel2_upgrade_test.go`, `stage9h_upgrade_test.go`.
+- Rust: `desktop/src-tauri/src/license_files.rs`, `main.rs`, `build.rs`, `permissions/diagnostics.toml`.
+- Escritorio: `desktop/src/pages/license/UnlockFileImport.tsx` (nuevo), `ClockBlockPage.tsx`, `LicensePage.tsx`,
+  `desktop/src/services/license.ts`, `licenseOperations.ts`, `auditActions.ts`, `desktop/src/pages/stageL2Unlock.test.tsx`
+  (nuevo); `desktop/e2e/native-driver.ts`, `workflow-stagez-l2-unlock.spec.ts` (nuevo).
+- Documentación: `docs/API_V1.md`, `docs/licencias/DESBLOQUEO_SOPORTE.md`.
+- Metadatos: `config/product.json` (esquema 32), `backend/internal/product/metadata.json`,
+  `desktop/src/generated/product.json`.
+
+### Pruebas
+
+| Prueba                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Resultado                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| `go test -race -run Unlock ./internal/licensing/` (nuevas: válido y una sola vez —reinicio, `estado.json` borrado, base restaurada—, 15 rechazos con su motivo y sin cambios —otra computadora, otra licencia/activación, alterado, llave no confiable, de más, de menos, otro entorno, una licencia, texto, vacío, grande, código y respuesta de la L1—, antes/después de la ventana y su extremo, sin licencia, copiada/sin huella/sin identidad, base caída, copia de la hora que falla, segunda copia que falla y Flush, 8 a la vez, `estado.json` inválido, grupos) | Pasan                                                                                      |
+| `ISO_TAG=B iso.sh go-unit` (vet normal e integración, `test -race` de todo el backend, Windows)                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Estado 0, 40 paquetes `ok` (incluye `support_retired_test` de R con el servidor compilado) |
+| `go-int ./internal/administration` (completo, con `TestStageL2LicenseTimeUnlock`), `./internal/licensing` (completo, con `TestDatabaseUsedUnlocksCopy` y `TestAcceptUnlockWithTheDatabase`), `./internal/database` (completo, con `TestStageL2Upgrade`)                                                                                                                                                                                                                                                                                                                  | Estado 0 (327 s, 17 s, 20 s)                                                               |
+| `go-int ./internal/operations` con `ISO_RUN='TestStageL1LicenseGate                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | TestReviewR2                                                                               | TestStageK1KitchenDisplay'` | Estado 0 |
+| Vitest completo (`iso.sh vitest`, con `stageL2Unlock.test.tsx`: 18 casos)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | 114 archivos, 1098 pruebas, todas pasan                                                    |
+| `iso.sh cargo` (con `unlock_files_are_checked_before_reaching_go`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | 124 pasan, 4 ignoradas                                                                     |
+| `iso.sh build` (`tsc --noEmit` y Vite)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Estado 0 (después de `3fc5db55`)                                                           |
+| Playwright `workflow-stagez-l2-unlock` Chromium y WebKit (simulador 8324, Go 8321, vista previa 8323, sin activar 8325)                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 1/1 y 1/1                                                                                  |
+| Playwright Chromium `workflow-stagel1-` + `workflow-stagez-l2-` juntas                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 7/7 (activación ×2, hora L1, avisos, cupos, hora L2, desbloqueo)                           |
+| `format`, `fmt-check`, `sync-check`; `md5` de la especificación antes y después                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Sin diferencias; «Metadatos coherentes»; `0ab8633a…`                                       |
+| `git merge-tree` de `etapa-l2-b` con `etapa-l2-e` (`1636be1d`) y `etapa-l2-d` (`53d17f1a`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Sin conflictos                                                                             |
+
+Capturas (tema claro) en `$SP/l2/capturas-B/`: `{chromium,webkit}-desbloqueo-l2-pantalla-de-la-hora.png`,
+`-antes-de-corregir-la-hora.png` y `-configuracion-licencia-ya-usado.png`.
+
+**No verificado**: `go-int ./cmd/ad-el-pos-server` (no se tocó el arranque: el gestor carga la copia nueva dentro de
+`Load`), el resto de `go-int ./internal/operations`, WebKit de las especificaciones de la L1, Android (no cambia nada que
+llegue a las aplicaciones) y la regresión completa (Fase G). No se llamó a `licensing.sicrat.com` ni se leyó el archivo de
+códigos.
+
+### Para el coordinador
+
+- **Posibles choques con la Fase E** al unir: `httpapi/router.go` (mi línea va después de `license-v1`),
+  `desktop/src/services/license.ts` (mi bloque va después de `licenseErrorText`, más el caso `LICENSE_UNLOCK_INVALID`),
+  `LicensePage.tsx` (mi sección va después del bloque de «Administrar la licencia», más dos importaciones) y
+  `docs/API_V1.md` (subsección nueva al final de la sección de la hora). Con la E de ahora, `merge-tree` no da conflictos.
+- **Fase G**: la lista de capacidades de `docs/API_V1.md` (cerca de la línea 62) y `CLAUDE.md` / `INTEGRACION.md` no
+  mencionan todavía `license-unlock-v1`, la 0032 ni la pantalla: se dejaron para la documentación de la etapa.
+- El texto de escritorio de `LICENSE_STATE_NOT_SAVED` dice «No se pudo guardar la licencia…»; con el desbloqueo se
+  entiende, pero dice «licencia». No lo cambié (es de la L1).
+
+## Fase E · La función `cloud` («Reportes en línea»)
+
+Árbol `$SP/wt/l2-e`, rama `etapa-l2-e` (desde `141f7267`, con la Fase A), `ISO_TAG=E`, puertos 8331–8336. En paralelo con
+la Fase B. Las rutas son relativas a la raíz del repositorio y las líneas, de `1636be1d`.
+
+### Qué se hizo
+
+1. **El backend lee la función** (`e84f850c`).
+   - `backend/internal/licensing/features.go:141` `FeatureStatus` (`Active`, `Reason`, `Term`) y `:152`
+     `EvaluateFeatureStatus`: usa el `EvaluateFeature` de la Fase A y agrega la condición firmada solo si la clave está
+     en `features` y su condición está bien formada (L2-D7: de una condición mal formada no se muestra nada). Con la
+     licencia revocada o vencida la condición se conserva (informativa; la función está inactiva).
+   - `licensing/status.go:96` `Status.Cloud`, y `manager.go:773` la calcula en `statusLocked` con el mismo
+     `EffectiveNow` que el estado (§5.6): atrasar el reloj no la prolonga. Sin licencia válida, en una instalación
+     copiada o sin huella queda en cero (inactiva). Todavía no se usa para nada más.
+2. **API v1** (`d6def4b9`).
+   - `administration/license.go:115` `license.cloud` (`licenseCloudView`, `:124`; `cloudView`, `:134`) en
+     `GET license/status` con sesión y en las respuestas de las rutas de la licencia que devuelven el estado:
+     `{active, reason, source, until, grace_days, grace_ends_at}`. `reason` es el motivo de `EvaluateFeature`;
+     `grace_ends_at` = `until` + `grace_days` × 86 400 s; los cuatro de la condición son `null` sin la función o con una
+     condición mal formada. Fechas en UTC con el formato de las demás de la licencia.
+   - Capacidad **`license-cloud-v1`** (`httpapi/router.go:92`, y `clientversion_test.go`).
+   - OpenAPI: `LicenseStatus.license.cloud` (obligatorio) → `#/components/schemas/LicenseCloud`
+     (`apicontract/openapi.json:8061`, `additionalProperties: false`), la descripción de `features` (D-10: solo
+     `cloud.active` decide) y la de `getLicenseStatus`. `docs/API_V1.md:1243`, sección «Reportes en línea»: la función
+     `cloud` de la licencia (etapa L2, Fase E)», y una línea en la de `getLicenseStatus`.
+   - **Vista coherente** (revisión pedida): `license.cloud` va **solo** en `license/status`. `LicenseSummary` (`auth/me`,
+     `restaurant/state`, la pantalla de cocina) y `LicenseDeviceSummary` (sin sesión) no cambian. El vigilante sí la
+     considera: `licenseSnapshot.CloudReason` (`administration/license_monitor.go:60` y `:73`) hace que un cambio de la
+     función **sin revisión nueva** (el agregado pasa su `until` y entra en su tolerancia, o la termina) publique
+     `license.changed`, como cualquier cambio de la licencia; un cambio con revisión nueva ya avisaba (por `Revision`).
+     No se audita como `license.state_changed`: no es un estado de la licencia.
+3. **Escritorio** (`387a1430`).
+   - `desktop/src/services/license.ts:240` `licenseCloudCapability`, `LicenseCloud` y `:261` `cloudText` (L2-D3):
+     inactiva por cualquier motivo → «No incluido»; activa con `source: plan` → «Incluido en el plan» (también en su
+     tolerancia); activa con otro `source` (agregado, o un origen desconocido, que se trata como agregado) → «Agregado
+     activo hasta el <until>» o, con `reason: grace`, «… hasta el <grace_ends_at>»; sin fecha, «Agregado activo». La
+     fecha usa `licenseDate`, el formato de «Vencimiento» y «Fin de la tolerancia» en la misma pantalla.
+   - `desktop/src/pages/license/LicensePage.tsx:171`: la línea «Reportes en línea» en los datos de la licencia, después
+     de «Fin de la tolerancia», solo con la capacidad y con `license.cloud` (escondida con un servidor anterior y sin
+     licencia).
+4. **Android no cambia** (comprobado en el código):
+   - todo el JSON de la API v1 se lee con `ApiJson`, que ignora los campos desconocidos
+     (`android-core/network/src/main/kotlin/com/adelpos/core/network/api/ApiJson.kt:11`; lo usan `ServerApi.kt:62` y
+     `android/core/data/.../waiter/WaiterApi.kt:395`);
+   - `LicenseSummaryDto` solo lee `state`, `grace_days_remaining` y `clock`
+     (`android-core/network/.../license/LicenseStatusRepository.kt:20-25`), en `auth/me`, `restaurant/state`
+     (`android/core/data/.../waiter/WaiterDtos.kt:154`, `PrecheckRepository.kt:41`) y la pantalla de cocina
+     (`cocina/app/.../board/KitchenDisplayDtos.kt:46`, `:114`); de todos modos esos objetos no cambian;
+   - un `license.changed` de más (solo cuando la función cambia con el tiempo) solo hace volver a leer el estado.
+5. **Pruebas** (`e84f850c`, `d6def4b9`, `387a1430`, `1636be1d`): ver la tabla.
+
+### Decisiones propuestas
+
+- **Forma de `license.cloud`**: `{active, reason, source, until, grace_days, grace_ends_at}` dentro de `license` (que es
+  `null` sin licencia válida), siempre presente con licencia. `reason` expone el motivo estable de la referencia
+  (`active`, `grace`, `license_revoked`, `license_expired`, `not_in_features`, `without_terms`, `malformed_terms`,
+  `expired`) para la etapa de la nube y para elegir la fecha del agregado en su tolerancia. `grace_ends_at` lo calcula
+  Go (como `license.grace_ends_at`): el escritorio no suma días. _Porqué_: Go es la única autoridad de las fechas; el
+  contrato no fija la forma y es lo mínimo para los textos de L2-D3.
+- **Solo en `license/status`**: ni en `LicenseSummary` (`auth/me`, `restaurant/state`, cocina) ni en el resumen sin
+  sesión. _Porqué_: la especificación lo pide en `license/status`; ninguna terminal lo muestra y agregarlo a respuestas
+  que se leen cada 5 s no sirve a nadie. Una terminal que quiera mostrarlo lee `license/status` con sesión (no pide
+  permiso).
+- **`license.changed` también cuando la función cambia con el tiempo** (`CloudReason` en el vigilante), para que
+  Configuración › Licencia no quede con un texto viejo; no es un `license.state_changed`.
+- **La «hora no confiable» no apaga la función**: la condición 2 de la §4.1 es el estado temporal de la §5.6 (vigente o
+  tolerancia), no el estado de la §6; el ahora efectivo ya impide prolongarla atrasando el reloj. No cambia nada hoy
+  (la función no se usa); la etapa de la nube puede decidir no enviar mientras la hora esté en duda.
+- **«Incluido en el plan» sin fecha**, también cuando la función por plan está en su tolerancia o tiene un `until`
+  anterior al vencimiento (catálogo que quitó `cloud` del plan, §11.5): es el texto de la especificación; la fecha solo
+  la lleva el agregado (L2-D3). **«Agregado activo» sin fecha** queda solo como defensa: Go siempre informa `until` de
+  una función activa (el contrato nunca firma `until` nulo).
+- **Licencia «cerrada»** (L2-D3) se tomó como revocada por `deactivated` (liberada) o `transferred`: las tres dan
+  `license_revoked` y «No incluido» (probadas).
+
+### Archivos
+
+- Backend: `backend/internal/licensing/features.go`, `status.go`, `manager.go`, `cloud_status_test.go` (nuevo);
+  `backend/internal/administration/license.go`, `license_monitor.go`, `license_cloud_test.go` y
+  `license_cloud_acceptance_test.go` (nuevos); `backend/internal/httpapi/router.go`, `clientversion_test.go`;
+  `backend/internal/apicontract/openapi.json`, `contract_license_integration_test.go`.
+- Documentación: `docs/API_V1.md`.
+- Escritorio: `desktop/src/services/license.ts`, `desktop/src/pages/license/LicensePage.tsx`,
+  `desktop/src/pages/stageL2Cloud.test.tsx` (nuevo), `desktop/e2e/workflow-stagez-l2-cloud.spec.ts` (nuevo).
+- **Archivos compartidos con la Fase B** (bloques propios, para la fusión): `licensing/status.go` (un campo después de
+  `Features`), `manager.go` (tres líneas en `statusLocked` después de copiar `Features`), `features.go` (bloque al
+  final), `administration/license.go` (campo de `licenseView`, tipo nuevo y una línea), `router.go` (al final de la
+  lista), `openapi.json` (`license.cloud` y `LicenseCloud` después de `LicenseStatus`), `docs/API_V1.md` (sección
+  nueva antes de «Licencia: estado, hora del equipo y rechazos»), `license.ts` (un campo de `LicenseDetails` y un bloque
+  después de `environmentLabel`), `LicensePage.tsx` (importaciones y la línea en los datos de la licencia).
+- No se tocó la hora, el `.unlock`, la herramienta de soporte, la migración, las versiones ni las herramientas de
+  prueba de la Fase A.
+
+### Pruebas
+
+| Prueba                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Resultado                                                                                          |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `TestStatusCloud` (`licensing`, 15 casos): por plan; por plan con la licencia en tolerancia; agregado vigente, en su tolerancia y vencido (límite exclusivo); licencia vencida (con la tolerancia de la función sin agotar); revocada, liberada y transferida; condición mal formada (`source` vacía y tolerancia 31); `source` desconocida; 1.1 sin la función; 1.0 sin funciones; 1.0 con `features.cloud`                                                     | Pasa                                                                                               |
+| `TestStatusCloudFollowsTheEffectiveNowAndNewRevisions`: sin licencia, revisión nueva, reloj atrasado (no la prolonga) e instalación copiada                                                                                                                                                                                                                                                                                                                      | Pasa                                                                                               |
+| `TestLicenseStatusViewCloud` y `TestLicenseSnapshotFollowsTheCloudFeature` (`administration`, unidad): el JSON exacto de `license.cloud` y el aviso con la misma revisión y el mismo estado                                                                                                                                                                                                                                                                      | Pasan                                                                                              |
+| `TestStageL2CloudFeatureFromTheLicensePanel` (`administration`, integración, simulador con TLS): sin la función → el panel agrega el agregado → «Buscar actualización» (`license/refresh`) lo muestra y publica `license.changed`; el panel lo quita → la consulta diaria (`Client.RunBackground`) trae la revisión y el vigilante avisa; agregado por un día → entra en su tolerancia y la termina, cada vez con `license.changed`, sin `license.state_changed` | Pasa                                                                                               |
+| `TestContractV1License` (`apicontract`): `license/status` con la licencia vencida, por plan, agregado en su tolerancia y mal formada, contra `getLicenseStatus`, `LicenseStatus` y `LicenseCloud` exactos                                                                                                                                                                                                                                                        | Pasa                                                                                               |
+| `TestClientMinimumVersionByKind` (`httpapi`, anuncia `license-cloud-v1`), `TestDocumentStructure` y `TestDocumentedInAPIV1` (`apicontract`)                                                                                                                                                                                                                                                                                                                      | Pasan                                                                                              |
+| `ISO_TAG=E iso.sh go-unit` (vet normal e integración, `test -race` de todo el backend, compilación y vet para Windows)                                                                                                                                                                                                                                                                                                                                           | Aprobado (41 paquetes `ok`)                                                                        |
+| `go-int ./internal/licensing ./internal/apicontract ./internal/administration` (completos)                                                                                                                                                                                                                                                                                                                                                                       | Estado 0 (15 s, 55 s y 323 s), incluidos `TestContractV1` y todas las pruebas de la licencia de L1 |
+| `go-int ./internal/operations` con las tres pruebas que usan `licensingtest` (`TestReviewR2DefectClockLoweringIsNotAtomicWithItsAudit`, `TestStageL1LicenseGate`, `TestStageK1KitchenDisplay`)                                                                                                                                                                                                                                                                   | Estado 0 (74 s)                                                                                    |
+| Vitest completo (`iso.sh vitest`: `tsc --noEmit` y 113 archivos), con `stageL2Cloud.test.tsx` (los textos de L2-D3 y la línea con y sin la capacidad)                                                                                                                                                                                                                                                                                                            | 1083 de 1083 pasan                                                                                 |
+| Playwright `workflow-stagez-l2-cloud.spec.ts` sola, Chromium y WebKit (`ISO_LICENSE_SIM=1`, simulador 8334, sin activar 8335, Go 8331, vista previa 8333)                                                                                                                                                                                                                                                                                                        | Pasa en los dos                                                                                    |
+| La misma junto con `workflow-stagel1-` (activación ×2, hora, avisos, cupos), Chromium y WebKit                                                                                                                                                                                                                                                                                                                                                                   | 6 de 6 en cada motor                                                                               |
+| `format`, `fmt-check`; `md5` de la especificación antes y después                                                                                                                                                                                                                                                                                                                                                                                                | Sin diferencias; «All matched files use Prettier code style!»; `0ab8633ab14a76c149337b83c97fe880`  |
+
+La especificación de Playwright: 1) por plan, «Incluido en el plan»; 2) agregado vigente, «Agregado activo hasta el
+<until>» con la fecha formateada en el navegador igual que la pantalla; 3) agregado en su tolerancia, con el fin de la
+tolerancia; 4) sin la función y con la licencia vencida (firmada por plan), «No incluido»; 5) con el simulador,
+`/_prueba/nube` y «Buscar actualización» lo agregan y lo quitan. Capturas en tema claro (solo la pantalla cambiada):
+`$SP/l2/capturas-E/{chromium,webkit}-reportes-en-linea-{plan,agregado,no-incluido}.png`.
+
+No verificado aquí: `go-int ./cmd/ad-el-pos-server` (no cambió nada que use), el resto de `go-int ./internal/operations`,
+`cargo` (sin cambios en Rust), la suite completa de Playwright y Android (sin cambios). No se llamó a
+`licensing.sicrat.com` ni se leyó el archivo de códigos.
+
+### Observación sobre el arnés (no se cambió)
+
+`iso.sh <árbol> browser` necesita la ruta **absoluta** del árbol con `ISO_LICENSE_SIM=1`: con `wt/l2-e` relativa,
+`go build -o "$TREE/bin/license-test"` corre dentro de `backend/` y deja el binario en `backend/wt/l2-e/bin/`, y el
+simulador no arranca («el servidor de licencias simulado no arrancó»). Con `$SP/wt/l2-e` funciona. Se borró la carpeta
+que quedó por error.
+
+### Commits
+
+| Commit     | Título                                                                                                             |
+| ---------- | ------------------------------------------------------------------------------------------------------------------ |
+| `e84f850c` | la función cloud en el estado de la licencia (Status.Cloud con el ahora efectivo)                                  |
+| `d6def4b9` | license.cloud en license/status, capacidad license-cloud-v1 y aviso license.changed de la función                  |
+| `387a1430` | línea «Reportes en línea» en Configuración › Licencia con los textos de L2-D3                                      |
+| `1636be1d` | prueba de Playwright de «Reportes en línea» (license-test issue con cloud y Buscar actualización con el simulador) |
+
 ## Uniones del coordinador (A, R, C y D)
 
 - **Fase A**: avance rápido de `etapa-l2` (`141f7267`, con su avance).
@@ -1482,3 +1834,252 @@ especificación antes y después: `0ab8633ab14a76c149337b83c97fe880`.
 | `cargo`                                                                                                       | 123 aprobadas                                                                                                                         | No se repitió (D no toca Rust)                                                                                                                                                                              |
 | Playwright Chromium (`workflow-stagel1-*`, `workflow-stagez-l2-*` y, con D, `workflow-stage9g-two-terminals`) | No arrancó (`import`)                                                                                                                 | 8 de 9: falló `workflow-stage9g-two-terminals` (esperaba «2 × Caldo 9G-C» tras resolver el conflicto); sola, con el simulador, aprobó 2 de 2. Queda para la regresión de la Fase G                          |
 | Playwright WebKit (lo mismo)                                                                                  | No arrancó (`import`)                                                                                                                 | 9 de 9                                                                                                                                                                                                      |
+
+## Fase F · Pruebas contra `licensing.sicrat.com` y lista del propietario (03/12/2026)
+
+Lo hizo el agente de la Fase F, sin árbol de trabajo propio y **sin commits**: todo vive en `$SP/l2/f/`. Autorizado
+por el propietario para esta fase (especificación §0 y §6), solo con instancias de desarrollo separadas del servicio
+instalado.
+
+### Reglas de la fase (cumplidas)
+
+- **Los códigos** solo los leyó `g.py` dentro de su proceso (como en la L1): nunca se abrieron, imprimieron, copiaron ni
+  escribieron. Aquí se nombran «la Mensual» y «la Prueba». **La Perpetua no se usó** (`g.py` la rechaza).
+- **Nunca se tocó** el servicio instalado (8181, 8443, 55432, `/Library/Application Support/AD-EL POS`), la hora de la
+  Mac ni el panel de licencias. El reloj de cada instancia es el simulado (`ADEL_TEST_CLOCK_FILE=<instancia>/reloj`).
+- **Instancias**: Go temporales en `test_mode`, con `ADEL_LICENSE_ALLOW_REMOTE=1`, una base `adel_pos_test_f_…` del
+  clúster 55499 por cada encendido (se borra al apagar) y su `identity/` propia. Puertos de `ISO_TAG=F` (8381–8388).
+- **Binario**: `$SP/l2/f/bin/ad-el-pos-server`, compilado con el entorno de `iso.sh` (Go de `.tools`,
+  `GOFLAGS=-mod=readonly`, `GOPROXY=off`) desde `$SP/wt/l2-merge`, rama `etapa-l2-merge`, commit
+  **`ad3609802176851c0d6a1af9b87308151216510d`** (A, B, C, D, E y R unidas). SHA-256
+  `741ec23cf75773ae7af69be6511ccf614614aa7d6378508cfef4c514ccb117ce`. Dice versión 0.18.0 (la sube la Fase G).
+
+### Instancias
+
+| Nombre    | Carpeta                       | `ISO_TAG` · puertos | `server_id`  | Licencia                                 | Estado final                                                                                                                                                                                                                                                                            |
+| --------- | ----------------------------- | ------------------- | ------------ | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prueba`  | `$SP/l2/f/instancias/prueba`  | F · 8381 / 8382     | `924f7b56-…` | La Prueba, `activation_id` `131b7176-…`  | La Prueba **liberada**: rev. 8, `revoked` / `deactivated`. Apagada, base borrada                                                                                                                                                                                                        |
+| `mensual` | `$SP/l2/f/instancias/mensual` | F · 8383 / 8384     | `eba11c89-…` | La Mensual, `activation_id` `e75a4afe-…` | La Mensual **activada** (rev. 4, con el agregado `cloud`); el `.unlock` del propietario (`c1c1fc1b-…`) ya importado: hora confiable en el `issued_at` (06:11:20Z) y luego la real, sin bloqueo. Queda **para los pasos 3 y 4 de la lista**. Apagada, base borrada, reloj simulado vacío |
+
+- Las dos son **identidades nuevas** (decisión propuesta F-1). Las de la L1 (`~/.adel-pos-dev/instancias-l1/`) no se
+  tocaron.
+- La Mensual se activó primero, por prioridad del coordinador (el propietario esperaba para el panel), y se avisó en
+  `$SP/l2/f/mensual-activada.txt`.
+- Antes de activar se esperó a que pasara el primer turno de la consulta automática (1 a 5 min después de arrancar),
+  como en la L1: en ninguna hubo consultas automáticas (`server.log` solo tiene las operaciones de abajo).
+
+### Lo que se ejecutó contra `licensing.sicrat.com` (redactado)
+
+Todas las horas son UTC del 03/12/2026.
+
+| Hora        | Instancia | Operación                                                                                      | Respuesta                                                                                                                                                                                                                                                                                                                                                     |
+| ----------- | --------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 06:05:59    | `mensual` | Activar la Mensual (`license/activate`)                                                        | 200, «Vigente», **rev. 3**, `subscription`/`monthly`, Plan premium (5 / 10 / 5), `period_starts_at` 23/11/2026 21:26:46Z, vence 23/12/2026 21:26:46Z, tolerancia 5 días (28/12), `features: {}`                                                                                                                                                               |
+| 06:06:35    | `prueba`  | Activar la Prueba                                                                              | 200, «Vigente», **rev. 7**, `trial`, Plan elemental (3 / 3 / 3), vence 23/02/2027 21:24:07Z, `features: {}`                                                                                                                                                                                                                                                   |
+| 06:06:42    | `prueba`  | «Buscar actualización» (`license/refresh`)                                                     | 200, la misma rev. 7, aceptada                                                                                                                                                                                                                                                                                                                                |
+| 06:06:48    | `prueba`  | «Comprobar la hora con internet», reloj en la hora real                                        | 200 `matches: true`, `unlock_required: false`, `replaced: false`; `server_time` del desafío 06:06:48.29Z; la última hora confiable **se quedó** en 06:06:42.27Z (antes y después, en memoria y en `estado.json`)                                                                                                                                              |
+| 06:07:13    | —         | (el propietario agregó `cloud` en el panel)                                                    | El servidor firmó la rev. 4 de la Mensual                                                                                                                                                                                                                                                                                                                     |
+| 06:07:14    | `prueba`  | Lo mismo con el reloj simulado **−2 h** (prueba 15 de la guía)                                 | 409 `LICENSE_TIME_MISMATCH`, «Corrígela a jueves 3 dic 2026, 00:07…», `difference_minutes: -119`; detenida antes y después, la hora confiable **sin cambio** (06:06:49.58Z). Con el reloj de regreso, el bloqueo se quitó solo (`license.clock_unblocked`)                                                                                                    |
+| 06:07:39–41 | `prueba`  | Programa propio `raw serie` y `raw desafio` (abajo)                                            | Todo como dice la §8.7                                                                                                                                                                                                                                                                                                                                        |
+| 06:07:58    | `prueba`  | «Liberar» (`license/deactivate`, con `propietario.sh liberar`)                                 | 200, «Revocada» `deactivated`, **rev. 8** (cierre firmado)                                                                                                                                                                                                                                                                                                    |
+| 06:08:17    | `mensual` | «Buscar actualización» (`propietario.sh nube`)                                                 | 200, **rev. 4**, `features: {cloud: true}`, `feature_terms.cloud: {source: addon, until: 2026-12-23T21:26:46.934800Z, grace_days: 5}`; `license.cloud.active: true`                                                                                                                                                                                           |
+| 06:09:58    | `mensual` | «Comprobar la hora con internet» bloqueada (`propietario.sh bloquear 20m`, prueba sin archivo) | 200 `matches: true`, **`unlock_required: true`**, la hora confiable sin cambio                                                                                                                                                                                                                                                                                |
+| 06:11:20    | —         | (el propietario generó el `.unlock` en el panel y lo dejó en `~/.adel-pos-dev/unlock/`)        | `adelpos-desbloqueo-eba11c89-20261203-0011.unlock`: `typ` `adelpos-unlock+jws`, `kid` `adelpos-test-202611-1`, `schema_version` 1.1, `environment` test, los 10 campos de la §9.3; `unlock_id` `c1c1fc1b-…`, la licencia `1ffc30d7-…`, la activación `e75a4afe-…` y el `server_id` `eba11c89-…` de la instancia; `issued_at` 06:11:20.73Z, `expires_at` +24 h |
+| 06:13:46    | `mensual` | `propietario.sh bloquear` (reloj +24 h, de regreso a la real) y «Comprobar la hora»            | Hora confiable 04/12 06:13:41Z, `clock.blocked: true`; 200 `matches: true`, `unlock_required: true`                                                                                                                                                                                                                                                           |
+
+Además, sin servidor de licencias (en la instancia):
+
+- un `.lic` importado como `.unlock` → 400 `LICENSE_UNLOCK_INVALID`, motivo `altered` (auditoría: `code:
+invalid_header`, el `typ` cruzado), en `prueba` y en `mensual` (bloqueada). No gasta nada;
+- **el `.unlock` real del propietario** (`propietario.sh desbloquear`, 06:13:54Z), con la instancia detenida y su reloj
+  en la hora real:
+  - **aceptado** (200, `accepted: true`): la hora confiable pasó de 04/12 06:13:41Z (adelantada) a **03/12
+    06:11:20.73Z**, el `issued_at` del archivo, aunque es menor (§9.3); `clock.blocked: false` al instante; fuente
+    `support_unlock`; `used_unlocks: [c1c1fc1b-…]`;
+  - **el mismo archivo otra vez** → 400 `LICENSE_UNLOCK_INVALID`, motivo `used` («Este archivo de desbloqueo ya se usó
+    en esta computadora…»; auditoría `code: unlock_reused`);
+  - **el mismo archivo como `.lic`** (`license/import`) → 400 `LICENSE_FILE_INVALID` (`invalid_header`), «Tu licencia
+    actual no cambió»: sigue la rev. 4;
+  - auditoría: `license.clock_blocked`, **`license.time_unlocked`** (antes `last_activity_time` 04/12 06:13:41Z;
+    después `unlock_id`, `license_id`, `activation_id`, `issued_at`, `expires_at`, `kid`, `sha256` del archivo,
+    `local_time` y la hora nueva; **sin motivo**, L2-D4), `license.clock_unblocked`,
+    `license.time_unlock_rejected` (`used`) y `license.import_rejected`;
+  - **después de apagar y volver a levantar** (base nueva, solo queda `estado.json`): importarlo otra vez sigue
+    rechazado como `used` (06:14:07Z);
+  - **`estado.json`**: `last_trusted_time` 06:11:20.73Z con fuente `support_unlock` justo después de aceptarlo, y
+    `used_unlocks` con `c1c1fc1b-…` (licencia, activación, `issued_at`, `expires_at`, `accepted_at` 06:13:54.52Z y
+    `previous_trusted_time` 04/12 06:13:41Z);
+  - **`app.license_used_unlocks`** (la segunda copia, en la base): **no se consultó** en la base de esa corrida, que
+    `propietario.sh` borró al apagar antes de que el coordinador lo pidiera. En una base nueva la tabla está vacía:
+    `Load` no la rellena desde `estado.json` (solo completa una fila que quedó pendiente), lo que es lo esperado en
+    estas instancias que estrenan base en cada encendido (en una instalación real la base no se cambia). El rechazo
+    `used` tras reiniciar sale de `estado.json`. Ahora `propietario.sh desbloquear` y `estado` muestran las dos copias
+    (orden `desbloqueos` de `g.py`), así que un `.unlock` nuevo lo dejaría comprobado (ver «Lo no verificado»).
+
+#### La licencia 1.1 recibida y verificada
+
+- `identity/licencia/vigente.lic`: encabezado `{"alg":"EdDSA","typ":"adelpos-lic+jws","kid":"adelpos-test-202611-1"}`,
+  `schema_version: "1.1"`, `environment: test`, con `features` y `feature_terms` (vacíos en la rev. 3 y la 7; con
+  `cloud` en la rev. 4). Firma de 64 bytes.
+- `estado.json`: la revisión aceptada de cada `license_id` con su SHA-256 (Mensual rev. 4, Prueba rev. 8), la última
+  hora confiable y su fuente.
+- `license/status`: `state: active`, la licencia completa y `license.cloud`:
+  - sin la función: `{active: false, reason: not_in_features, source/until/grace_days/grace_ends_at: null}` → «No
+    incluido»;
+  - con el agregado: `{active: true, reason: active, source: addon, until: 2026-12-23T21:26:46Z, grace_days: 5,
+grace_ends_at: 2026-12-28T21:26:46Z}` → **«Agregado activo hasta el 23 de diciembre de 2026 a las 3:26 p.m.»**;
+  - la Prueba liberada: `{active: false, reason: license_revoked}` → «No incluido».
+    El texto se calculó con la regla de `cloudText` (`desktop/src/services/license.ts`, L2-D3) y el mismo
+    `Intl.DateTimeFormat('es-MX', {dateStyle: 'long', timeStyle: 'short'})` en la zona del restaurante
+    (`America/Monterrey`), con el Node de `.tools`; no se vio en la pantalla del escritorio.
+- `server.log`: `license_server_ok` con la acción, el estado y la revisión de cada operación (5 en total).
+- Copias redactables (sin códigos) en `$SP/l2/f/lic/`: `mensual-rev3.lic`, `mensual-rev4-cloud.lic`,
+  `prueba-rev7.lic` y `prueba-rev8-cierre.lic` (0600).
+
+#### Un `request_id` nuevo por desafío (§8.7)
+
+La instancia no deja el `request_id` en la auditoría ni en la bitácora (`licenseAuditDetails` solo guarda estado,
+licencia y revisión), así que se comprobó con el programa propio `$SP/l2/f/raw/main.go` (solo la biblioteca estándar;
+binario `$SP/l2/f/bin/raw`), que repite el flujo de `refresh` con la llave de licencias de la instancia `prueba`
+(`identity/license-key.pem`) sin instalar nada. Resultado (`$SP/l2/f/raw-resultados.jsonl`):
+
+| Paso | Envío                                                            | Respuesta                                                          |
+| ---- | ---------------------------------------------------------------- | ------------------------------------------------------------------ |
+| 1    | Desafío 1 + `refresh` con R1                                     | 200, `request_id` R1, rev. 7                                       |
+| 2    | Desafío 2 + `refresh` con R2 (nuevo)                             | 200, `request_id` R2, rev. 7 (desafíos y `request_id` distintos)   |
+| 3    | El cuerpo de R1 otra vez, byte por byte (el desafío 1 ya se usó) | 200, **exactamente la misma respuesta** (mismo SHA-256 del cuerpo) |
+| 4    | Desafío 3 con R1 (otro contenido)                                | **409 `REQUEST_CONFLICT`**, `error.request_id` = R1                |
+| 5    | Desafío 3 con R4 (nuevo)                                         | 200, R4: el conflicto **no consumió** el desafío 3                 |
+
+`raw desafio`: el desafío trae `server_time` (a −0.18 s del reloj de la Mac) y dura 300 s. **El defecto G-1 de la L1
+(L1-D40: `INVALID_PROOF` en vez de `REQUEST_CONFLICT`) ya está corregido en el servidor v1.1.1.** Que AD-EL POS use un
+`request_id` nuevo en cada operación (con su desafío) y el mismo en los reintentos lo cubren el código
+(`newRequestID` en cada `activateOrTransfer` y `existingActivationRequest`) y las pruebas de la Fase D; contra el
+servidor real no se observó desde dentro de la instancia (ver «Lo no verificado»).
+
+#### La hora
+
+- «Comprobar la hora con internet» compara con el `server_time` del desafío y **no** cambia la última hora confiable:
+  con el reloj real, el `server_time` (06:06:48.29Z) era **posterior** a la hora confiable (06:06:42.27Z) y esta no
+  subió; con el reloj −2 h, avisó con la hora del servidor, siguió detenida y no cambió nada; detenida con el reloj ya
+  correcto, respondió `unlock_required: true`.
+- El `server_time` de las **respuestas** con licencia aceptada sí sube la hora confiable (L2-D1): tras la activación y
+  el `refresh` la fuente quedó `server_time`.
+- «Hora no confiable» con el reloj simulado (`propietario.sh bloquear 20m`): reloj +20 min, la actividad subió la hora
+  confiable a 06:29:53Z en 1 min, reloj de regreso → `clock.blocked: true` y `license.clock_blocked` en la auditoría.
+  Ese bloqueo de prueba **se quita solo** a las 06:19:53Z (hora confiable − 10 min); no hace falta hacer nada.
+
+### Scripts (en `$SP/l2/f/`)
+
+| Archivo                                            | Qué hace                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `propietario.sh`                                   | **La parte de la instancia de la lista del propietario**, cada paso con una orden: `estado`, `nube`, `bloquear [desfase]`, `desbloquear [archivo]`, `liberar` y `apagar`. Cada orden enciende la Mensual (8383/8384, en línea, base nueva), hace lo suyo, muestra un resumen redactado y la apaga (la base se borra; la identidad y la licencia se quedan). Variables `INSTANCIA`, `PUERTO` y `PUERTO_RED` para usarlo con otra instancia (así se liberó la Prueba) |
+| `herramientas/levantar.sh`                         | Copia adaptada de la L1: `nueva <carpeta>`, `up <carpeta> <puerto> <puerto de red> [--en-linea] [--reloj …] [--bin …]` y `down`. Solo puertos 8381–8388, binario de la fase, bases `adel_pos_test_f_*`, reloj simulado siempre (`<carpeta>/reloj`)                                                                                                                                                                                                                  |
+| `herramientas/g.py`                                | Copia adaptada de la L1: `setup`, `status` (con `license.cloud`, el texto de «Reportes en línea», `license.clock` de `auth/me` y la hora confiable de `estado.json`), `licinfo`, `activate`, `refresh`, `deactivate`, **`timecheck`**, **`unlock <archivo>`**, `import`, `auditoria`, `esperar-arranque`, `esperar-actividad` y `raw`. Lee los códigos dentro del proceso, redacta toda salida y **termina con error** si encontrara uno. Rechaza la Perpetua       |
+| `herramientas/resumen.py`                          | El resumen en español de cada línea de `g.py` para `propietario.sh`                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `herramientas/scan.py`                             | Busca los códigos sin mostrarlos en archivos, carpetas y bases (`pg_dump` en memoria); solo dice «encontrado / no encontrado»                                                                                                                                                                                                                                                                                                                                       |
+| `raw/main.go` (`bin/raw`)                          | El programa de la §8.7 (`serie`, `desafio`)                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `resultados.jsonl`, `raw-resultados.jsonl`, `lic/` | Lo obtenido, redactado, y las copias de los `.lic`                                                                                                                                                                                                                                                                                                                                                                                                                  |
+
+Las herramientas originales de la L1 (`~/.adel-pos-dev/instancias-l1/herramientas/`) no se modificaron. La única
+carpeta nueva fuera del scratchpad es `~/.adel-pos-dev/unlock/` (0700), para el `.unlock` del propietario.
+
+### Lista para el propietario (en este orden)
+
+Se ejecuta con `P=$SP/l2/f/propietario.sh`. Cada orden tarda menos de un minuto, salvo `bloquear` (unos 2 min). Nunca
+toca el servicio instalado ni la hora de la Mac.
+
+**Hecho ya:** la Mensual está activada en la instancia `mensual` (`server_id` `eba11c89-…`, activación
+`e75a4afe-…`), con el agregado `cloud` y con el `.unlock` del propietario ya importado. **Pasos 1 y 2: hechos y
+comprobados.** Quedan el 2.4 (ver el panel), el 3 (si se pide) y el 4.
+
+1. **La función `cloud` — HECHO y comprobado.** El propietario agregó el agregado en el panel (06:07Z) y `$P nube`
+   trajo la rev. 4: `license.cloud.active: true`, `source: addon`, `until` 23/12/2026 21:26:46Z (el corte de la
+   licencia, que es también su `expires_at`), «Reportes en línea»: «Agregado activo hasta el 23 de diciembre de 2026 a
+   las 3:26 p.m.». Para volver a verlo: `$P nube`.
+2. **El `.unlock` — HECHO y comprobado** (el archivo llegó mientras trabajaba y lo importé con el script; resultado
+   arriba). Para otro desbloqueo haría falta **un archivo nuevo** del panel: este ya se usó. Los pasos, por si se
+   repite:
+   1. _(agente)_ `$P bloquear` — adelanta el reloj simulado 24 h, espera a que suba la hora confiable, lo regresa a la
+      hora real y comprueba que queda «Hora no confiable» (`clock.blocked: true`) y que «Comprobar la hora con
+      internet» responde `unlock_required: true`. Deja la instancia detenida y apagada. (Se probó con `$P bloquear 20m`.)
+   2. _(propietario, en el panel)_ Detalle de la Mensual → «Desbloqueo de hora»: escribir un **motivo**, volver a
+      autenticarse y descargar el archivo (`adelpos-desbloqueo-eba11c89-<AAAAMMDD-HHMM>.unlock`). Guardarlo en
+      **`~/.adel-pos-dev/unlock/`**. Vale **24 horas** desde que se emite. Puede generarse antes o después del paso 2.1
+      (no depende del reloj de la instancia), pero se importa dentro de esas 24 horas.
+   3. _(agente)_ `$P desbloquear` (toma el `.unlock` más reciente de esa carpeta; o `$P desbloquear <archivo>`). Con
+      el reloj de la instancia en la hora real (condición 4 de la §9.3: entre `issued_at − 10 min` y `expires_at`), se
+      espera:
+      - **aceptado**: `unlock_id`, la hora confiable baja de la adelantada al `issued_at` del archivo y
+        `clock.blocked: false`;
+      - **el mismo archivo otra vez**: 400 `LICENSE_UNLOCK_INVALID`, motivo `used` («Este archivo de desbloqueo ya se
+        usó…»);
+      - **el mismo archivo como `.lic`**: rechazado por `license/import` (sigue la rev. 4);
+      - auditoría: `license.time_unlocked` (con `unlock_id`, licencia, activación, `issued_at`, `expires_at`, `kid`,
+        `sha256` y las dos horas; **sin motivo**, L2-D4), `license.clock_unblocked` y `license.time_unlock_rejected`
+        (`used`).
+   4. _(propietario, en el panel)_ La sección «Desbloqueos de hora» de la Mensual muestra el desbloqueo con su motivo
+      (se cruza por el `unlock_id`).
+3. **Quitar `cloud`, si el propietario lo pide:** en el panel, retirar el agregado (firma una revisión sin la función);
+   después `$P nube`: se espera la **rev. 5** (o mayor), `features: {}`, `license.cloud.active: false` (`reason:
+not_in_features`) y «No incluido».
+4. **Liberar la Mensual, cuando lo diga el coordinador:** `$P liberar` → «Revocada» `deactivated` con su cierre
+   firmado; la Mensual queda libre en el servidor de licencias.
+
+Si algo se corta: `$P apagar`. Si una orden dice «el reloj simulado tenía el desfase…», es que un `bloquear` se cortó:
+la orden lo regresa sola a la hora real.
+
+### Para el coordinador
+
+- **El `.unlock` ya se usó** (lo pidió el coordinador y llegó mientras trabajaba): para repetir el paso 2, el
+  propietario tiene que generar otro en el panel. Resumen en `$SP/l2/f/desbloqueo-resultado.txt`.
+- **Observación (no es decisión):** la segunda copia de los `.unlock` usados (`app.license_used_unlocks`) no se
+  reconstruye desde `estado.json` en una base nueva. Con la regla de L2-D13 (vale la unión de las dos copias) no cambia
+  nada mientras exista `estado.json`; si se quisiera que la base también lo recupere (como la copia de la hora
+  confiable), sería un ajuste del `Load`, a decidir.
+
+### Decisiones propuestas
+
+- **F-1 · Identidades nuevas para las dos instancias** (el encargo permitía una copia de `mensual/` de la L1). Una
+  copia tendría el mismo `server_id` y la misma llave que la original, y dos carpetas con la misma identidad confunden
+  el panel y el `.unlock` (que se liga al `server_id`). Las de la L1 se quedan como estaban.
+- **F-2 · Dónde vive la Mensual preparada.** Como dice el encargo, en `$SP/l2/f/instancias/mensual` (el scratchpad, en
+  `/private/tmp`). **Riesgo**: si la Mac se reinicia o se limpia `/private/tmp` antes de terminar la lista, se pierden
+  su identidad (y con ella la activación de la Mensual, que tendría que recuperar el propietario desde el panel), el
+  clúster 55499 y el binario. Si la lista se va a alargar, el coordinador puede conservarla como en la L1: copiar la
+  carpeta apagada (con `identity/`) a `~/.adel-pos-dev/instancias-l2/mensual` (0700), el binario a
+  `~/.adel-pos-dev/instancias-l2/bin/` y usar `INSTANCIA=…`; ojo, `levantar.sh` usa el clúster de `$SP/pg`. No lo hice
+  porque el encargo pide dejarla en `$SP/l2/f/`.
+
+### Pruebas (lo que realmente se ejecutó)
+
+| Prueba                                                                                                                                                                                                                                                                                    | Resultado                                                                            |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Activar la Prueba y la Mensual en instancias nuevas (contrato 1.1)                                                                                                                                                                                                                        | Aprobada: 200, rev. 7 y rev. 3, «Vigente»                                            |
+| Licencia 1.1 recibida y verificada (`vigente.lic`, `estado.json`, `license/status` con `license.cloud`)                                                                                                                                                                                   | Aprobada                                                                             |
+| «Buscar actualización»                                                                                                                                                                                                                                                                    | Aprobada (Prueba: misma rev. 7; Mensual: rev. 4 con `cloud`)                         |
+| «Comprobar la hora con internet» con el reloj real, −2 h y detenida                                                                                                                                                                                                                       | Aprobada: compara con el `server_time` del desafío y nunca cambia la hora confiable  |
+| §8.7: dos desafíos → dos `request_id`; reintento idéntico; `REQUEST_CONFLICT` sin consumir el desafío                                                                                                                                                                                     | Aprobada (programa propio)                                                           |
+| `cloud` agregado en el panel → `license.cloud` y «Reportes en línea»                                                                                                                                                                                                                      | Aprobada: «Agregado activo hasta el 23 de diciembre de 2026 a las 3:26 p.m.»         |
+| «Hora no confiable» con el reloj simulado (`bloquear 20m`)                                                                                                                                                                                                                                | Aprobada: `clock.blocked: true`, `unlock_required: true`                             |
+| Un `.lic` como `.unlock` (en `prueba` y en `mensual` bloqueada)                                                                                                                                                                                                                           | Aprobada: 400 `LICENSE_UNLOCK_INVALID` `altered` (`invalid_header`), sin gastar nada |
+| Liberar la Prueba (`propietario.sh liberar` con `INSTANCIA`)                                                                                                                                                                                                                              | Aprobada: rev. 8 `revoked`/`deactivated`                                             |
+| `propietario.sh estado`, `nube`, `bloquear 20m`, `bloquear` (24 h), `desbloquear` (con un `.lic` y con el real) y `liberar`                                                                                                                                                               | Probadas                                                                             |
+| **El `.unlock` real del propietario** (pruebas 19, 20 y 21 de la guía): «hora no confiable» con el reloj simulado, importar → se desbloquea y la hora confiable pasa al `issued_at`; el mismo otra vez → `used`; como `.lic` → rechazado; otra vez tras reiniciar con base nueva → `used` | **Aprobada**                                                                         |
+| Búsqueda de códigos (`scan.py`): las dos bases con activación (antes de borrarlas), `$SP/l2/f` completo (instancias, bitácoras, identidades, `lic/`, resultados), `doc-F.md`, `estado-F.md` y las salidas de las tareas                                                                   | **No encontrado** en ninguno                                                         |
+| Puertos 8381–8388 y bases `adel_pos_test_f_*` al terminar                                                                                                                                                                                                                                 | Ninguno encendido, ninguna base                                                      |
+
+### Lo no verificado
+
+- **La sección «Desbloqueos de hora» del panel** (paso 2.4): la ve el propietario (`unlock_id` `c1c1fc1b-…`, con su
+  motivo).
+- **La fila de `app.license_used_unlocks`** del desbloqueo real: la base de esa corrida se borró sin consultarla (ver
+  arriba). La cubren las pruebas de integración de la Fase B; para verla con el servidor real hace falta un `.unlock`
+  nuevo y `propietario.sh bloquear` + `desbloquear`.
+- **Quitar `cloud`** (paso 3) y **liberar la Mensual** (paso 4): esperan al propietario y al coordinador.
+- **El `request_id` que manda AD-EL POS** contra el servidor real no se vio desde dentro (la instancia no lo registra);
+  lo cubren el código y las pruebas de la Fase D, y el servidor se comprobó con el programa propio.
+- **Los textos en la pantalla del escritorio** (Configuración › Licencia, la pantalla de la hora): solo se calcularon
+  con la misma regla; no se abrió el escritorio.
+- **El panel** (la computadora en «Computadoras y transferencias», la auditoría del agregado): lo ve el propietario.
+- La consulta automática diaria no se esperó.
