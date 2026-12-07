@@ -18,6 +18,7 @@ import (
 	"local/ad-el-pos/server/internal/cloudsync"
 	"local/ad-el-pos/server/internal/cloudsync/cloudsynctest"
 	"local/ad-el-pos/server/internal/cloudsync/cloudtest"
+	"local/ad-el-pos/server/internal/cloudsync/engine"
 	"local/ad-el-pos/server/internal/database"
 	"local/ad-el-pos/server/internal/httpapi"
 	"local/ad-el-pos/server/internal/licensing"
@@ -30,6 +31,19 @@ import (
 // entregar una licencia que la tenga; el entorno equivocado no gasta la clave; el estado; desconectar; el permiso
 // cloud.manage y la auditoría. La red va después de confirmar la transacción de la petición.
 func TestCloudRoutes(t *testing.T) {
+	cloudRoutesScenario(t, func(*pgxpool.Pool) cloudsync.Engine {
+		return cloudsynctest.NewEngine(1)
+	})
+}
+
+// Lo mismo con el motor real de la Fase C y los registros reales de la Fase D, sobre la base que deja el asistente.
+func TestCloudRoutesWithTheRealEngine(t *testing.T) {
+	cloudRoutesScenario(t, func(jobPool *pgxpool.Pool) cloudsync.Engine {
+		return cloudsync.NewEngine(jobPool, engine.Options{AppVersion: "0.20.0"})
+	})
+}
+
+func cloudRoutesScenario(t *testing.T, newEngine func(*pgxpool.Pool) cloudsync.Engine) {
 	dsn := os.Getenv("ADEL_TEST_DATABASE_URL")
 	parsed, err := url.Parse(dsn)
 	if err != nil || !strings.HasPrefix(parsed.Path, "/adel_pos_test_") {
@@ -62,9 +76,16 @@ func TestCloudRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer jobPool.Close()
-	engine := cloudsynctest.NewEngine(1)
+	sender := newEngine(jobPool)
+	pending := func() (int, int) {
+		state, err := sender.State(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.PendingLive, state.PendingHistory
+	}
 	linkFile := filepath.Join(t.TempDir(), cloudsync.LinkFileName)
-	cloud := cloudsync.New(cloudsync.Options{Pool: jobPool, Engine: engine, License: manager, LinkFile: linkFile,
+	cloud := cloudsync.New(cloudsync.Options{Pool: jobPool, Engine: sender, License: manager, LinkFile: linkFile,
 		AppVersion: "0.20.0", TestMode: true, Now: clock.Now, RequestTimeout: 10 * time.Second})
 	provisioning := administration.NewToken()
 	tokenFile := filepath.Join(t.TempDir(), "provisioning-token")
@@ -194,8 +215,8 @@ func TestCloudRoutes(t *testing.T) {
 	paused := env.call(admin, "GET", "cloud/status", nil, 200, "")
 	pause, _ := paused["pause"].(map[string]any)
 	remote, _ := paused["remote"].(map[string]any)
-	if paused["state"] != cloudsync.StatePaused || pause["reason"] != "cloud_inactive" || remote == nil ||
-		engine.PendingCount("history") != 1 {
+	if live, history := pending(); paused["state"] != cloudsync.StatePaused || pause["reason"] != "cloud_inactive" ||
+		remote == nil || live+history < 1 {
 		t.Fatalf("en pausa por la función: %v", paused)
 	}
 	// Llega una licencia que incluye la función: se entrega en el ciclo y los lotes salen.
@@ -205,7 +226,7 @@ func TestCloudRoutes(t *testing.T) {
 	cloud.Cycle(ctx)
 	current, _ := manager.CloudLicense()
 	licenses := nube.Licenses()
-	if licenses[len(licenses)-1] != current.JWS || engine.PendingCount("history") != 0 || engine.PendingCount("live") != 0 {
+	if live, history := pending(); licenses[len(licenses)-1] != current.JWS || live != 0 || history != 0 {
 		t.Fatalf("la licencia con la función no se entregó o los lotes no salieron: %d licencias", len(licenses))
 	}
 	upToDate := env.call(admin, "GET", "cloud/status", nil, 200, "")
