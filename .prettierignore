@@ -37,3 +37,6 @@ docs/licencias/INTEGRACION_ADEL_POS.md
 # (etiqueta v1.0.0). Nunca se formatean: contracts/nube/ORIGEN.md guarda su SHA-256. ORIGEN.md sí sigue con Prettier.
 contracts/nube/v1/
 docs/nube/INTEGRACION.md
+# Etapa N1 (Fase A): la copia de record-types.json que embebe el servidor (scripts/sync-metadata.mjs). Es byte por byte
+# la de contracts/nube/v1/schemas/ y una prueba de Go lo comprueba: nunca se formatea.
+backend/internal/cloudsync/contract/record-types.json
