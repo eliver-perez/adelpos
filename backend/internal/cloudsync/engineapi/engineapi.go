@@ -65,9 +65,15 @@ type State struct {
 	PendingHistory int
 	// LastCheckpointAt es el último corte de control (cero si nunca).
 	LastCheckpointAt time.Time
-	// OldestTransactionAt es el inicio de la transacción abierta más vieja de la base (cero si no hay ninguna): una
-	// transacción larga retrasa sus propios renglones de salida, y el estado lo avisa.
+	// OldestTransactionAt es el inicio de la transacción abierta más vieja de la base que escribe (cero si no hay
+	// ninguna): una transacción larga retrasa sus propios renglones de salida, y el estado lo avisa.
 	OldestTransactionAt time.Time
+	// LastAcceptedAt es el último 200 de un lote según el motor; OutboxRows, los renglones de la tabla de salida que
+	// esperan; EpochStartedAt y EpochReason, cuándo y por qué empezó la época vigente.
+	LastAcceptedAt time.Time
+	OutboxRows     int64
+	EpochStartedAt time.Time
+	EpochReason    string
 }
 
 // LinkInfo es la vinculación que devolvió la nube (engine.LinkInfo).

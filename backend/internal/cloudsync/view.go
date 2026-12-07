@@ -197,6 +197,9 @@ func (service *Service) fillLocal(view *StatusView, engineState EngineState, sto
 		LinkedAt:    contract.FormatInstant(engineState.Link.LinkedAt),
 	}
 	view.LastSyncAt = optionalInstant(stored.LastSyncAt)
+	if view.LastSyncAt == nil && !engineState.LastAcceptedAt.IsZero() {
+		view.LastSyncAt = optionalInstant(&engineState.LastAcceptedAt)
+	}
 	view.LastContactAt = optionalInstant(stored.LastContactAt)
 	view.History = HistoryView{
 		Started:      engineState.HistoryStarted,

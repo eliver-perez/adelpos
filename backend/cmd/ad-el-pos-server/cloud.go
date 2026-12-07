@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"local/ad-el-pos/server/internal/cloudsync"
+	"local/ad-el-pos/server/internal/cloudsync/engine"
 	"local/ad-el-pos/server/internal/licensing"
 	"local/ad-el-pos/server/internal/product"
 )
@@ -19,19 +20,20 @@ import (
 //   - La dirección de la vinculación también fuera de la base, junto a la configuración (cloud-link.json en la carpeta de
 //     datos del servicio; .local en desarrollo), para recuperarla después de restaurar un respaldo anterior a ella.
 //   - En test_mode solo habla con loopback (client.Options.TestMode): ninguna prueba llega a cloud.sicrat.com.
-//
-// El motor (internal/cloudsync/engine, Fase C) todavía no está conectado: sin él, el trabajo termina enseguida y las rutas
-// cloud/* responden CLOUD_NOT_AVAILABLE. Al fusionar las fases C y D, aquí va Engine con el motor real sobre cloudPool
-// (por la interfaz engineapi.Engine).
+//   - El motor real (internal/cloudsync/engine, Fase C) sobre el mismo pool, con los registros propios de la Fase D
+//     (Records nil), por la interfaz engineapi.Engine (cloudsync.NewEngine). El motor no toma candados consultivos y usa
+//     una conexión a la vez: con la del candado del ciclo, dos bastan.
 
-// newCloudSync prepara el envío con el pool propio, el gestor de la licencia y el archivo de la vinculación.
+// newCloudSync prepara el envío con el pool propio, el motor real, el gestor de la licencia y el archivo de la
+// vinculación.
 func newCloudSync(logger *slog.Logger, cloudPool *pgxpool.Pool, manager *licensing.Manager, identityDir string, testMode bool) *cloudsync.Service {
+	version := product.Read().Version
 	return cloudsync.New(cloudsync.Options{
 		Pool:       cloudPool,
-		Engine:     nil,
+		Engine:     cloudsync.NewEngine(cloudPool, engine.Options{AppVersion: version, Logger: logger}),
 		License:    manager,
 		LinkFile:   filepath.Join(filepath.Dir(identityDir), cloudsync.LinkFileName),
-		AppVersion: product.Read().Version,
+		AppVersion: version,
 		TestMode:   testMode,
 		Logger:     logger,
 	})
