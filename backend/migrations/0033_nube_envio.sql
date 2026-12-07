@@ -561,3 +561,43 @@ CREATE TABLE app.cancellation_lines (
 CREATE INDEX cancellation_lines_version_idx ON app.cancellation_lines (version_id);
 COMMENT ON TABLE app.cancellation_lines IS
     'Historia de las cancelaciones de unidades (etapa N1): una fila por evento y versión, con la mesa de ese momento';
+
+-- =====================================================================================================================
+-- Fase C · Lectura por diferencia de instantáneas, carga inicial por partes y época (§4 de la especificación; guía 4.2,
+--          4.7, 5, 6, 11 y 12.2; contrato 8, 11 y 12.3; decisiones N1-C-D1 en adelante)
+-- =====================================================================================================================
+
+-- 7. Lo que el motor del envío (internal/cloudsync/engine) guarda además en el estado. Ninguna columna toma un candado ni
+--    la toca una venta: solo el motor y, la semilla, la importación del historial.
+ALTER TABLE app.cloud_state
+    -- data.legacy_batches_complete de la última respuesta de la nube (guía 5, paso 6): las filas legacy_* de esos lotes
+    -- no se vuelven a mandar en la carga inicial. Texto, tal como lo da la nube.
+    ADD COLUMN legacy_batches_complete text[] NOT NULL DEFAULT '{}',
+    -- Cuándo y por qué empezó la época vigente (vincular, una restauración, sequence_gap…), para el estado.
+    ADD COLUMN epoch_started_at timestamptz,
+    ADD COLUMN epoch_reason text,
+    -- El total aproximado de la carga inicial (contrato 8.2, total_records), calculado una vez al empezarla.
+    ADD COLUMN history_total_records bigint CHECK (history_total_records >= 0),
+    -- Los tipos que la carga leyó en más de una transacción (regla 5 de la respuesta a la candidata 2): su conteo va en
+    -- el corte posterior a la carga.
+    ADD COLUMN history_multi_page text[] NOT NULL DEFAULT '{}',
+    -- Cuándo se armó el último lote de la carga (el de complete: true); history_completed_at es su 200.
+    ADD COLUMN history_last_page_at timestamptz,
+    -- El corte posterior a la carga (contrato 12.3) queda pendiente con el 200 del lote complete: true y sale en el
+    -- siguiente envío live, en una instantánea posterior a la última página.
+    ADD COLUMN checkpoint_after_history boolean NOT NULL DEFAULT false,
+    -- La hora (taken_at) del último corte armado: para el diario y el de arranque.
+    ADD COLUMN last_checkpoint_at timestamptz,
+    -- open_accounts (contrato 10.2, guía 12.2): su versión crece con cada foto (no tiene renglón de salida del que
+    -- tomarla) y la huella de la última foto dice si cambió algo.
+    ADD COLUMN open_accounts_version bigint NOT NULL DEFAULT 0 CHECK (open_accounts_version >= 0),
+    ADD COLUMN open_accounts_hash text,
+    -- La hora del último 200 de un lote («Última sincronización», guía 1.3).
+    ADD COLUMN last_accepted_at timestamptz;
+
+-- 8. Lo que el motor guarda además de cada lote: un id propio del renglón (el lote se reconoce por él al confirmar o
+--    dividir), cuántos registros trae y si es el último de la carga inicial (complete: true).
+ALTER TABLE app.cloud_batches
+    ADD COLUMN id bigint GENERATED ALWAYS AS IDENTITY CONSTRAINT cloud_batches_id_key UNIQUE,
+    ADD COLUMN record_count integer NOT NULL DEFAULT 0 CHECK (record_count BETWEEN 0 AND 5000),
+    ADD COLUMN complete boolean NOT NULL DEFAULT false CHECK (NOT complete OR stream = 'history');
