@@ -58,7 +58,10 @@ func (manager *Manager) CloudIdentity() (Installation, error) {
 	return installation, nil
 }
 
-// SignCloud firma un mensaje de ADEL POS Cloud con la llave de licencias de la instalación.
+// SignCloud firma un mensaje de ADEL POS Cloud (cloudsync/contract.LinkMessage o RequestMessage) con la llave de
+// licencias de la instalación y devuelve la firma con el par que la hizo. Se niega con ErrNotCloudMessage si no es uno
+// de los dos mensajes de la nube, con ErrCloudPairMismatch si el par del mensaje no es el de la identidad vigente, y
+// con ErrIdentityUnavailable, ErrCopiedInstallation o ErrMachineUnverified si la identidad no puede firmar.
 func (manager *Manager) SignCloud(message []byte) (CloudSignature, error) {
 	serverID, publicKey, err := cloudMessagePair(message)
 	if err != nil {
