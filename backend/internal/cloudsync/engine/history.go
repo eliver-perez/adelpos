@@ -39,6 +39,9 @@ const (
 	// largeTableEstimate es el número de renglones (según las estadísticas) desde el que el total de la carga usa la
 	// estimación en lugar de contar.
 	largeTableEstimate = 200000
+	// historyReserveBytes es lo que un lote history deja libre para el corte del historial anterior, que va al final
+	// del último sin saber de antemano cuál es.
+	historyReserveBytes = 16 << 10
 )
 
 // tailTypes son los tipos de una sola fila, que van al final de la carga: payment_settings y inventory_settings tienen
@@ -284,8 +287,8 @@ func (e *Engine) readHistory(ctx context.Context, tx pgx.Tx, total int64) (*hist
 			index, cursor = index+1, nil
 			continue
 		}
-		page, err := e.readSourcePage(ctx, tx, src, cursor, e.limits.historyRecords-len(records), e.limits.maxBytes-size,
-			len(records) == 0, complete)
+		page, err := e.readSourcePage(ctx, tx, src, cursor, e.limits.historyRecords-len(records),
+			e.limits.maxBytes-historyReserveBytes-size, len(records) == 0, complete)
 		if err != nil {
 			return nil, err
 		}
@@ -299,6 +302,16 @@ func (e *Engine) readHistory(ctx context.Context, tx pgx.Tx, total int64) (*hist
 			cursor = page.next
 		}
 		full = page.full || len(records) >= e.limits.historyRecords
+	}
+	if index < len(sources) && len(records) > 0 {
+		// El lote se llenó: si lo que falta está vacío, este es el último (así el siguiente nunca queda vacío).
+		remaining, err := e.remains(ctx, tx, sources, index, cursor, needed, complete)
+		if err != nil {
+			return nil, err
+		}
+		if !remaining {
+			index, cursor = len(sources), nil
+		}
 	}
 	finished := index >= len(sources)
 	if !finished {
@@ -362,6 +375,36 @@ func (e *Engine) readHistory(ctx context.Context, tx pgx.Tx, total int64) (*hist
 	}
 	plan.batch = &batch
 	return plan, nil
+}
+
+// remains dice si queda algún registro desde la fuente index (después de cursor) hasta el final, leyendo de a uno en la
+// misma instantánea. Casi siempre basta una lectura: la fuente en curso todavía tiene renglones. Con filas omitidas
+// del historial anterior se rinde pronto y responde que sí (el lote siguiente lo resuelve).
+func (e *Engine) remains(ctx context.Context, tx pgx.Tx, sources []source, index int, cursor []string, needed []string,
+	complete map[string]bool) (bool, error) {
+	for reads := 0; index < len(sources); reads++ {
+		if reads >= e.limits.pagesPerTransaction {
+			return true, nil
+		}
+		src := sources[index]
+		if src.legacy && len(needed) == 0 {
+			index, cursor = index+1, nil
+			continue
+		}
+		page, err := e.fetch(ctx, tx, src, cursor, 1, complete)
+		if err != nil {
+			return false, err
+		}
+		if len(page.records) > 0 {
+			return true, nil
+		}
+		if page.done {
+			index, cursor = index+1, nil
+		} else {
+			cursor = page.next
+		}
+	}
+	return false, nil
 }
 
 // sourcePage es lo leído de una fuente en una transacción.
