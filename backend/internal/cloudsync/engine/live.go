@@ -128,7 +128,8 @@ func (e *Engine) readLive(ctx context.Context, tx pgx.Tx, serverID string) (*liv
 		return nil, nil
 	}
 	var pending bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM app.cloud_batches WHERE stream = 'live')").Scan(&pending); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM app.cloud_batches WHERE stream = 'live' AND epoch = $1)",
+		*row.epoch).Scan(&pending); err != nil {
 		return nil, err
 	}
 	if pending {
@@ -432,6 +433,9 @@ func (e *Engine) saveLive(ctx context.Context, plan *livePlan) (bool, error) {
 			e.logger.Info("envío a la nube: el estado cambió mientras se armaba live; se vuelve a leer")
 			return nil
 		}
+		if err := dropStaleBatches(ctx, tx, plan.epoch); err != nil {
+			return err
+		}
 		for _, batch := range plan.batches {
 			if err := insertBatch(ctx, tx, contract.StreamLive, plan.epoch, batch); err != nil {
 				return err
@@ -461,6 +465,13 @@ func (e *Engine) saveLive(ctx context.Context, plan *livePlan) (bool, error) {
 		return nil
 	})
 	return saved && err == nil, err
+}
+
+// dropStaleBatches borra los lotes de otra época que hubieran quedado (startEpoch los descarta todos; esto solo cubre un
+// lote guardado por otro proceso justo al cambiar la época), para que sus secuencias no choquen con las de la vigente.
+func dropStaleBatches(ctx context.Context, tx pgx.Tx, epochValue string) error {
+	_, err := tx.Exec(ctx, "DELETE FROM app.cloud_batches WHERE epoch <> $1", epochValue)
+	return err
 }
 
 // insertBatch guarda un lote armado en la cola.

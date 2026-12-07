@@ -230,7 +230,8 @@ func (e *Engine) readHistory(ctx context.Context, tx pgx.Tx, total int64) (*hist
 		return nil, nil
 	}
 	var pending bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM app.cloud_batches WHERE stream = 'history')").Scan(&pending); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM app.cloud_batches WHERE stream = 'history' AND epoch = $1)",
+		*row.epoch).Scan(&pending); err != nil {
 		return nil, err
 	}
 	if pending {
@@ -544,6 +545,9 @@ func (e *Engine) saveHistory(ctx context.Context, plan *historyPlan) (bool, erro
 			text(row.historyTable) != text(plan.fromSource) || !sameJSON(row.historyAfter, plan.fromAfter) {
 			e.logger.Info("envío a la nube: el estado cambió mientras se armaba la carga inicial; se vuelve a leer")
 			return nil
+		}
+		if err := dropStaleBatches(ctx, tx, plan.epoch); err != nil {
+			return err
 		}
 		next := plan.sequence
 		if plan.batch != nil {
