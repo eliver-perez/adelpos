@@ -604,7 +604,7 @@ ALTER TABLE app.cloud_batches
 
 -- =====================================================================================================================
 -- Fase E · Estado del trabajo de envío y permiso «Administrar Reportes en línea» (§7 y §8 de la especificación; guía
---          1.3, 2, 9 y 10; contrato 7.2, 14 y 15; decisiones N1-E-D1 a N1-E-D12)
+--          1.3, 2, 9 y 10; contrato 7.2, 14 y 15; decisiones N1-E-D1 a N1-E-D13)
 -- =====================================================================================================================
 
 -- 1. El estado propio del trabajo de envío (internal/cloudsync/store.go), en la fila única de cloud_state. El resto de la
