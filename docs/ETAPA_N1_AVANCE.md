@@ -697,3 +697,166 @@ Con `iso.sh` (clúster aislado 55499, base desechable, `-race`) salvo donde se d
   la Fase D.
 - Reinstalar PostgreSQL (otro `system_identifier`): solo se probó la restauración en el mismo clúster.
 - Todo contra la nube local (Fase F).
+
+---
+
+## Fase E: trabajo de envío, entrega de la licencia y rutas de la API (§7 y §8)
+
+Rama `etapa-n1-e` (desde `f7f812c8`, A + B fusionadas). La Fase C (motor) y la D (registros) corrían a la vez: todo se
+programó contra la interfaz del motor de `interfaces.md` y se probó con un **motor simulado**. Después se fusionó
+`etapa-n1` con C y D (`16103c85`) y se conectó **el motor real** (`cloudsync.NewEngine`, con los registros reales de D):
+las pruebas del trabajo y de las rutas se repitieron con él.
+
+### Qué se hizo (archivos)
+
+| Archivo                                                                                           | Qué                                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backend/internal/licensing/cloudlicense.go` (+ `manager.go`, dos renglones)                      | `(*Manager).CloudLicense()`: la licencia vigente del gestor (JWS de `estado.json`, nunca `vigente.lic`), con `license_id`, revisión, SHA-256 y entorno; `(*Manager).OnLicenseAccepted(func())`: aviso, dentro de `Accept`, de cada revisión nueva (en línea o `.lic`)      |
+| `backend/internal/cloudsync/client/`                                                              | El cliente HTTP del contrato: salud (`/api/health`), desafío, vincular, estado, `PUT /license`, lotes con gzip y desvincular; firma con `SignCloud`; errores del contrato y respuestas sin su forma (guía 9); guarda de loopback en `test_mode`; dirección por compilación |
+| `backend/internal/cloudsync/cloudtest/`                                                           | Nube simulada para las pruebas (httptest en loopback) que verifica cada desafío y cada firma Ed25519 como la nube                                                                                                                                                          |
+| `backend/internal/cloudsync/engineapi/`                                                           | La interfaz del motor (`Engine`, `State`, `LinkInfo`, `Batch`) con las firmas de `interfaces.md`                                                                                                                                                                           |
+| `backend/internal/cloudsync/cloudsynctest/`                                                       | El motor simulado (cola en memoria con lotes reales de `contract.EncodeBatch`)                                                                                                                                                                                             |
+| `backend/internal/cloudsync/{service,worker,react,store,linkfile,operations,view,engine}.go`      | El trabajo de envío, la tabla de respuestas, el estado propio, el candado, el archivo de la vinculación, vincular, desconectar, el estado para la pantalla y la recuperación de la vinculación                                                                             |
+| `backend/migrations/0033_nube_envio.sql`, sección «Fase E»                                        | 18 columnas del estado del envío en `app.cloud_state` (con sus CHECK) y el permiso `cloud.manage` concedido al rol `administrator`                                                                                                                                         |
+| `backend/internal/administration/cloud.go` (+ `routes.go`, `http.go`, `reports.go`, `service.go`) | Rutas `GET cloud/status`, `POST cloud/link`, `POST cloud/unlink`; la red en `completeDeferred`; auditoría aparte                                                                                                                                                           |
+| `administration/permissions.go`, `permission_catalog_entries.go`, `setup.go`                      | El permiso en Go y en el catálogo (grupo «Terminales y sistema»)                                                                                                                                                                                                           |
+| `backend/internal/licensing/operations.go`                                                        | Clase de `cloud/*` en la tabla de la §6                                                                                                                                                                                                                                    |
+| `backend/internal/httpapi/router.go`                                                              | Capacidad `cloud-link-v1`                                                                                                                                                                                                                                                  |
+| `backend/cmd/ad-el-pos-server/cloud.go` (+ `main.go`)                                             | El pool propio, el motor real sobre él y el trabajo en `serveHTTP` (se espera al apagar)                                                                                                                                                                                   |
+| `backend/internal/cloudsync/realengine.go`                                                        | El adaptador del motor real (`engine.Engine`) a la interfaz del envío: `NewEngine(pool, engine.Options)` y `FromEngine`                                                                                                                                                    |
+| `docs/API_V1.md`                                                                                  | Sección «Reportes en línea»: vincular, estado del envío y desconectar                                                                                                                                                                                                      |
+| `scripts/database.py`, `scripts/windows/dev.mjs`                                                  | `./internal/cloudsync` en las listas de integración                                                                                                                                                                                                                        |
+| Pruebas de `internal/database`                                                                    | `checkStageN1PhaseE` en `TestStageN1Upgrade`; `cloud.manage` en los filtros de permisos de las pruebas de subida anteriores                                                                                                                                                |
+
+### Decisiones
+
+- **N1-E-D1 · La interfaz del motor en su propio paquete, y el adaptador del real.** `internal/cloudsync/engineapi` tiene `Engine` (las 12
+  firmas de `interfaces.md`) y sus tipos `State`, `LinkInfo` y `Batch` (mismos campos que `engine.*`); `cloudsync` usa
+  alias. Motivo: el trabajo y las rutas se prueban con el motor simulado (`cloudsynctest`) sin ciclos de importación, y
+  conectar el real es un adaptador pequeño (o que el motor use estos tipos). `State` (que `interfaces.md` dejó abierto)
+  quedó con: `Linked`, `CloudURL`, `Link`, `Epoch`, `LiveNextSequence`, `HistoryNextSequence`, `HistoryStarted`,
+  `HistorySent`, `HistoryTotal`, `HistoryComplete`, `PendingLive`, `PendingHistory`, `LastCheckpointAt` y
+  `OldestTransactionAt`, más `LastAcceptedAt`, `OutboxRows`, `EpochStartedAt` y `EpochReason` del real.
+  `BuildHistory` devuelve verdadero si armó un lote. `realengine.go` traduce `engine.State` (`History.*`,
+  `Transactions.OldestWriterStartedAt`: solo una transacción que escribe retrasa sus renglones de salida) y los lotes.
+- **N1-E-D13 · Candados.** Ninguna ruta `cloud/*` toma un candado consultivo (no tienen efecto de cupo) y su
+  transacción no escribe `app.cloud_state`: todo lo que escribe el envío va por el pool propio, fuera de la petición. El
+  estado propio se escribe en una transacción corta con `SET LOCAL lock_timeout = '5s'` y sin candados consultivos (la
+  importación del historial toma esa fila y después pide 7820148305 → 7820148304 → 7820148308). Mientras dura un ciclo
+  el envío tiene 7820148312 en otra conexión, pero nadie espera ese candado (solo `pg_try_advisory_lock`), así que no
+  puede formar un ciclo de espera con nadie.
+- **N1-E-D2 · Un turno local y el candado 7820148312.** Dentro del proceso, un «turno» (un canal) deja una sola cosa a la
+  vez sobre el estado local: un ciclo, vincular o desconectar. Entre procesos, solo el ciclo toma 7820148312
+  (`pg_try_advisory_lock` de sesión en su pool propio, sin esperar; ocupado, el ciclo no envía; si `pg_advisory_unlock`
+  falla, se cierra la conexión). Las rutas nunca lo piden (N1-D1). Un ciclo deja de empezar envíos a los 30 s
+  (`cycleBudget`); con trabajo pendiente, el siguiente empieza enseguida: vincular o desconectar nunca esperan una carga
+  inicial larga.
+- **N1-E-D3 · La entrega de la licencia.** «Encolada» es durable sin escribir nada dentro de la aceptación: el aviso de
+  `OnLicenseAccepted` solo despierta al trabajo, y cada ciclo compara el SHA-256 de la licencia vigente del gestor con
+  `license_delivered_sha256` (la que la nube ya tiene: la presentada al vincular o un `200` de `PUT /license`). Al
+  arrancar, `GET /status`: si `cloud.license_revision` es menor, nula o de otro `license_id`, se entrega otra vez. Con
+  `license_rejected` se guardan su SHA-256 y su motivo, esa no se reintenta y la licencia del restaurante no cambia.
+  Durante la pausa de `cloud_inactive` una licencia nueva se entrega igual, y si la nube responde `cloud.active` la pausa
+  se quita y los lotes salen en el mismo ciclo.
+- **N1-E-D4 · El permiso `cloud.manage`** («Administrar Reportes en línea»): solo el rol Administrador de fábrica (0033 y
+  el asistente), en «Terminales y sistema», en ningún conjunto de fábrica ni capacidad de la vista sencilla. Lo piden las
+  tres rutas, también el estado (es la pantalla del administrador y consulta la nube).
+- **N1-E-D5 · La capacidad `cloud-link-v1`** en `GET version`.
+- **N1-E-D6 · Las rutas.** `GET cloud/status`; `POST cloud/link {address?, link_code, notice_accepted: true}` (el aviso
+  de la guía 1.4 es obligatorio: `CLOUD_NOTICE_REQUIRED`; sin `address`, la de la compilación); `POST cloud/unlink
+{confirmed: true, force?}` (con `force`, si la nube no responde se desconecta solo aquí). En la tabla de la licencia,
+  el estado es una lectura (F6) y vincular y desconectar son administración con fecha (F7). Códigos `CLOUD_*` con los
+  textos de la nube en sus rechazos (`details.cloud_code`); la firma negada responde los mismos códigos de la licencia.
+  No van en `openapi.json` (son del escritorio, como la gestión de la licencia): van en `docs/API_V1.md` y en
+  `localRoutes` de `license_gate_test.go`.
+- **N1-E-D7 · Vincular otra vez.** Solo sin vinculación local o si la nube ya la cerró (`CLOUD_ALREADY_LINKED`). Si la
+  respuesta trae `data.epoch` igual a la época de la base (el mismo par vuelve a su sucursal, que conserva época y
+  secuencias, contrato 5.5), se empieza una época nueva (`relink_same_epoch`): la salida segura del contrato 5.7.
+- **N1-E-D8 · `sequence_gap`.** La cola siempre envía primero el pendiente más antiguo de su flujo, así que si la nube
+  espera una secuencia anterior a la del lote, ese lote ya no está: época nueva (`sequence_gap`). Si espera una posterior
+  (no debería pasar), error del programa en ese flujo.
+- **N1-E-D9 · Paradas.** Persistentes: `stopped_code` (`installation_not_linked`, `installation_unlinked`,
+  `epoch_superseded`) hasta vincular otra vez o desconectar; `live_stopped_code` / `history_stopped_code`
+  (`sequence_conflict`, `batch_id_conflict`) hasta una época nueva, y el otro flujo sigue. La época de la parada queda en
+  `streams_stopped_epoch`: con cualquier otra época (la empiece el ciclo, el motor al armar, la importación del
+  historial o vincular) la parada ya no aplica. Un lote de un solo registro con `payload_too_large` no se puede dividir:
+  error del programa en su flujo. Los errores del programa
+  (`invalid_request`, `invalid_batch` —solo su flujo—, `unsupported_media_type`, `method_not_allowed`, `not_found`,
+  `signature_invalid`, una respuesta sin la forma del contrato que no es 5xx ni 413, un código desconocido sin
+  `retryable`) solo en la memoria del proceso: al reiniciar se intenta otra vez. `challenge_invalid`: el cliente pide
+  otro desafío y reintenta una vez; si vuelve, espera creciente.
+- **N1-E-D10 · Esperas.** Espera creciente guardada (`retry_attempts`, `paused_until`, `pause_reason`): 30 s y al doble
+  hasta 30 min, o `Retry-After` si es mayor (sin red, plazo agotado, TLS, 200 ilegible, `internal_error`, `unavailable`,
+  5xx sin forma). `rate_limited`: solo `Retry-After` (60 s si no vino), sin subir la espera creciente. `cloud_inactive` y
+  `account_suspended`: una hora. Un `200` lo reinicia todo. El trabajo despierta al menos cada 5 minutos aunque la espera
+  sea mayor (y no hace nada mientras no venza).
+- **N1-E-D11 · La dirección fuera de la base.** `cloud-link.json` junto a la configuración (la carpeta de datos del
+  servicio; `.local` en desarrollo), 0600, con `cloud_url`, `link_id` y `server_id` (nunca la clave ni la licencia). Se
+  escribe **antes** de `Engine.Link` (si la parte local falla, el trabajo la recupera: `CLOUD_LOCAL_SAVE_FAILED`), se
+  mantiene igual a la base en cada ciclo, y se borra al desconectar o cuando la nube dice que el par ya no está
+  vinculado. Sin vinculación en la base y con el archivo de este mismo `server_id`, el ciclo llama a `GET /status`: con
+  `200` adopta la vinculación (`Engine.Link`, época nueva si hace falta, la licencia se entrega otra vez); con
+  `installation_not_linked`/`unlinked` lo borra; uno de otra identidad se borra sin llamar a la nube.
+- **N1-E-D12 · El cliente.** Gzip siempre en los lotes (firmado tal como viaja); un lote de más de 32 MiB, o de más de
+  4 MiB ya comprimido, no se envía: `payload_too_large` local y se divide. 75 s por petición (el contrato recomienda al
+  menos 60); las rutas `cloud/*`, 150 s. Sin proxy ni redirecciones. `http` solo a loopback y solo en la compilación de
+  desarrollo (la nube local); `DefaultAddress` por etiqueta (`https://cloud.sicrat.com` / vacía en `adelpos_production`).
+
+### Pruebas (resultados reales)
+
+Con el motor real (después de fusionar C y D):
+
+- `iso.sh … fe ./internal/cloudsync -run TestRealEngine`: `TestRealEngineEndToEnd` ok (vincular, la carga inicial
+  completa y el corte posterior por live, un cambio por live con versión mayor, la nube caída y de vuelta, live detenido
+  por `sequence_conflict` hasta una época nueva, un lote real dividido por `payload_too_large`, `sequence_gap` que
+  empieza la época «sequence_gap», la vinculación cerrada en la nube y desconectar; 19 lotes y 220 registros de 17 tipos,
+  ninguno iría a cuarentena ni trae columnas excluidas, ninguna firma falló) y `TestRealEngineSlowCloudNeverDelaysASale`
+  ok.
+- `iso.sh … fe ./internal/administration -run TestCloudRoutes`: `TestCloudRoutes` (simulado),
+  `TestCloudRoutesWithTheRealEngine` y `TestCloudRoutesWithoutTheEngine` ok.
+
+- Después de la fusión, con `iso.sh … fe`: `./internal/cloudsync` (21 pruebas), `./internal/database`,
+  `./internal/cloudsync/engine`, `./internal/cloudsync/records`, `./internal/apicontract`, `./cmd/ad-el-pos-server` (sus
+  pruebas del host arrancan el trabajo con el motor real) y `./internal/legacyimport`: ok. `./internal/licensing`: ok
+  corrido solo (en la corrida en serie falló una vez `TestClientBackgroundRefresh`, que depende de tiempos de 10 ms y
+  coincidió con otras pruebas en la misma computadora; corrido solo, tres veces aparte y el paquete completo, pasa).
+  `TestAcceptUnlockWithTheDatabase`, que fallaba antes de fusionar por la fecha, ya pasa con lo fusionado.
+  `./internal/administration` (paquete completo, con las rutas `cloud/*` con los dos motores): ok (318 s).
+
+Con el motor simulado (antes de fusionar):
+
+- `go test -race ./internal/cloudsync/...`: ok (cliente 6 pruebas; trabajo y operaciones 17, una con 21 casos de la
+  tabla de respuestas: ningún error borra un lote; espera creciente 30 s → 30 min; `sequence_gap` y `payload_too_large`;
+  candado ocupado; sin vincular vacía la salida; firma negada; `cloud_inactive` y la licencia nueva entregada fuera de su
+  aceptación; `license_rejected`; la revisión menor al arrancar; `Run` se detiene al apagar; vincular con el entorno
+  primero sin gastar la clave; la misma época; la recuperación con el archivo; desconectar; el estado).
+- `iso.sh … fe ./internal/cloudsync`: 19 pruebas ok, con `TestPostgresStoreAndLock` (estado en `cloud_state`, el
+  candado de sesión en el pool de 2) y `TestSlowCloudNeverDelaysASale` (con la nube colgada y el envío con su candado,
+  una escritura con 7820148305 y un disparador de la salida confirma en menos de 2 s; el lote sigue en la cola).
+- `iso.sh … fe ./internal/administration -run TestCloudRoutes`: `TestCloudRoutes` y `TestCloudRoutesWithoutTheEngine` ok
+  (permiso y auditoría de la denegación, otro entorno sin presentar la clave, rechazo de la nube con su texto, vincular
+  sin la función y después entregar la licencia con ella, ninguna transacción abierta mientras se habla con la nube,
+  estado, desconectar, la auditoría nunca lleva la clave).
+- `iso.sh … fe ./internal/database` (paquete completo, con `TestStageN1Upgrade` y su `checkStageN1PhaseE`): ok.
+- `iso.sh … fe ./internal/apicontract` (`TestContractV1`): ok. `iso.sh … fe ./cmd/ad-el-pos-server`: ok.
+- `iso.sh … fe ./internal/licensing` (antes de fusionar): falló `TestAcceptUnlockWithTheDatabase`, que no es de esta
+  fase: dependía de la fecha (`unlockFuture` es 2026-12-05 12:00 y hoy es posterior). Fallaba igual con el `manager.go`
+  de la base (`f7f812c8`) y sin `cloudlicense.go`; con `etapa-n1` fusionada pasa.
+- `iso.sh … fe ./internal/administration` (paquete completo, antes de fusionar): ok (324 s).
+- Unitarias: `./cmd/...`, `./internal/administration`, `./internal/licensing/...`, `./internal/httpapi`,
+  `./internal/apicontract`: ok.
+- `go vet ./...`, `go vet -tags=integration` de los paquetes tocados, `GOOS=windows GOARCH=amd64 go build ./...` y
+  `go vet` (también `-tags=integration`) para Windows de los paquetes tocados: ok. `./scripts/dev.sh format` y
+  `format-check`: ok.
+
+### No comprobado
+
+- El motor real se probó con datos sembrados y los del asistente, no con el historial del primer restaurante ni con
+  operación real (eso es de la Fase F).
+- Nada contra la nube local de la Fase F ni contra `cloud.sicrat.com` (ninguna prueba la llama).
+- La compilación de producción (`adelpos_production`) no compila a propósito (faltan las llaves de licencias), así que
+  `client/address_production.go` no se compiló.
+- Windows solo se compiló y se revisó con `vet`; no se ejecutó.
+- No hay una ruta para «época nueva por indicación de soporte» (`sequence_conflict` después de restaurar la carpeta de
+  datos): hoy la salida es desconectar y vincular con otra clave (que empieza otra época). Si soporte la necesita, es un
+  `POST cloud/new-epoch` pequeño sobre `Engine.NewEpoch`.
