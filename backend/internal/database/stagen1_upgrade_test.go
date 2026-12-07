@@ -87,6 +87,7 @@ func TestStageN1Upgrade(t *testing.T) {
 	checkStageN1State(ctx, t, pool)
 	checkStageN1Batches(ctx, t, pool)
 	checkStageN1CancellationLines(ctx, t, pool)
+	checkStageN1PhaseC(ctx, t, pool)
 	checkStageN1PhaseE(ctx, t, pool)
 }
 

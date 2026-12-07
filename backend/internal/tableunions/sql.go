@@ -32,6 +32,21 @@ func UnionNameAtSQL(tableExpression, atExpression string) string {
         ORDER BY tue.sequence DESC LIMIT 1)`
 }
 
+// UnionIDAtSQL es el identificador de la unión de la mesa en un instante (atExpression), con la misma regla que
+// UnionNameAtSQL (y sus mismos límites): la unión de la que la mesa era miembro en ese instante y que ya tenía un cambio
+// hasta entonces. NULL si la mesa no estaba unida.
+//
+// Etapa N1: lo usa el envío a la nube junto con UnionNameAtSQL (unit_cancellation de las cancelaciones anteriores a la
+// etapa, sin fila en app.cancellation_lines), para que el identificador y el nombre digan la misma unión que muestra
+// «Modificaciones de cantidades».
+func UnionIDAtSQL(tableExpression, atExpression string) string {
+	return `(SELECT tum.union_id FROM app.table_union_members tum
+        JOIN app.table_union_events tue ON tue.union_id=tum.union_id AND tue.created_at<=` + atExpression + `
+        WHERE tum.table_id=` + tableExpression + ` AND tum.joined_at<=` + atExpression + `
+            AND (tum.left_at IS NULL OR tum.left_at>=` + atExpression + `)
+        ORDER BY tue.sequence DESC LIMIT 1)`
+}
+
 // GroupIDSQL es el grupo activo del que la mesa es sección (NULL si no es sección de ninguno).
 func GroupIDSQL(tableExpression string) string {
 	return `(SELECT tgs.group_id FROM app.table_group_sections tgs JOIN app.table_groups tg ON tg.id=tgs.group_id
