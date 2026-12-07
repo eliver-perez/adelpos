@@ -108,3 +108,261 @@ corrida. Nunca 55432, 8181 ni 8443, ni `cloud.sicrat.com` ni `licensing.sicrat.c
 **N1-D5. La nube local va en otro puerto.** El clúster de la nube local del propietario (su proyecto de la nube, en
 otra carpeta) ya escucha en 127.0.0.1:55710, el puerto fijo de `scripts/dev-db.sh`. La de esta etapa se levanta desde
 el clon temporal con su propio clúster en otro puerto, sin tocar la del propietario.
+
+---
+
+## Fase A: contrato en el repositorio, firma y serializador (§1 y §2)
+
+Rama `etapa-n1-a` (último commit `4728c52c`). Sin datos reales: solo las bases desechables del clúster aislado y las
+instalaciones de prueba públicas de los vectores.
+
+### Qué se hizo
+
+| Archivo                                                                          | Qué                                                                                                                                                                                                                                                                                                                                                                                              |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `scripts/sync-metadata.mjs`                                                      | Copia `contracts/nube/v1/schemas/record-types.json` **byte por byte** (sin Prettier) a `backend/internal/cloudsync/contract/record-types.json`; `--check` falla si la copia falta o difiere (comprobado: sale con 1 en los dos casos)                                                                                                                                                            |
+| `.prettierignore`, `.editorconfig`                                               | La copia embebida nunca se formatea                                                                                                                                                                                                                                                                                                                                                              |
+| `backend/internal/cloudsync/contract/recordtypes.go`                             | Los 55 tipos desde el JSON embebido (`go:embed`): nombre, tabla, cambia o solo se agrega, `columns` (tipo, precisión, escala, nulo, campos de las listas), `excluded`, la regla del `id` y las columnas prohibidas (§9.2). Al cargar comprueba la forma del archivo (ninguna columna prohibida ni excluida entre las que viajan, nombres que son identificadores simples)                        |
+| `…/contract/values.go`                                                           | El único código que escribe `data` (§2.4): `EncodeData` para los tres tipos propios y el mismo camino para las tablas                                                                                                                                                                                                                                                                            |
+| `…/contract/serializer.go`                                                       | El serializador de lista blanca: `ReadByID` (para `live`, en la instantánea del envío) y `ReadPage` (por la llave primaria comparada como fila, o por `sequence` en los dos libros de ventas). Cada consulta nombra solo las columnas del tipo; nunca `SELECT *`, `to_jsonb` ni `row_to_json`. `users.support` y `roles.reserved` solo filtran: la identidad de soporte no viaja ni como borrada |
+| `…/contract/batch.go`                                                            | El sobre (§8.1): `EncodeBatch` determinista y `ParseBatch` con las reglas de la nube                                                                                                                                                                                                                                                                                                             |
+| `…/contract/check.go`                                                            | `CheckRecord`: la revisión de un registro como la hace la nube (motivos de cuarentena, columnas excluidas descartadas, forma canónica)                                                                                                                                                                                                                                                           |
+| `…/contract/messages.go`, `linkcode.go`, `clock.go`, `encoding.go`, `decimal.go` | Los dos mensajes firmados (§5.3 y §6.2), la clave de conexión (§5.1), el host y la dirección de salud (§3.3 y §6.4), la hora (§14) y los formatos básicos (§2.2 y §2.3)                                                                                                                                                                                                                          |
+| `backend/internal/licensing/cloudsign.go`                                        | `(*Manager).SignCloud` y `(*Manager).CloudIdentity` (guía §3, C15)                                                                                                                                                                                                                                                                                                                               |
+| `scripts/database.py`, `scripts/windows/dev.mjs`                                 | `./internal/cloudsync/contract` en las listas de paquetes de integración                                                                                                                                                                                                                                                                                                                         |
+
+### Decisiones
+
+- **N1-A-D1. `SignCloud` exige que el par del mensaje sea el de la identidad que firma.** Además del primer renglón
+  exacto con su número de renglones (LINK con 10, REQ con 12; sin salto final, sin renglones vacíos ni `\r`), compara
+  `server_id` y la llave pública del mensaje (renglones 6–7 de LINK, 9–10 de REQ) con los de `signingIdentity()`; si no
+  coinciden, `ErrCloudPairMismatch`. Motivo: la identidad puede cambiar en caliente (`SwitchInstallation`, «crear una
+  identidad nueva»); así la firma, el par devuelto y el par dentro del mensaje son siempre de la misma identidad, y
+  nunca se gasta un desafío en una firma que la nube rechazaría. `CloudIdentity()` da ese par (también por
+  `signingIdentity()`) para pedir el desafío y armar el mensaje.
+- **N1-A-D2. `licensing` no importa `cloudsync`.** Repite los dos prefijos y los números de renglones: decide solo qué
+  firma, sin depender del código del envío. Las pruebas de los dos lados usan los mismos vectores.
+- **N1-A-D3. Un valor de la base se escribe tal como es.** Si PostgreSQL guardara algo que el contrato no admite
+  (`NaN` en un `numeric`, `infinity` en un instante o una fecha, `24:00:00`, un `bigint` mayor que 2^53 − 1), viaja
+  así y la nube manda ese registro a cuarentena (§8.6) sin detener el envío. El serializador solo devuelve error por
+  fallas del programa (una columna de más o de menos, un tipo de Go que no corresponde, un `id` mal formado) o de la
+  base. `CheckRecord` permite al envío registrar el registro que iría a cuarentena.
+- **N1-A-D4. Cómo se lee cada tipo.** `uuid` y `numeric` con `::text` en la consulta (minúsculas; siempre los `s`
+  decimales de la columna, sin exponente, `-0.00` sale `0.00`); lo demás con su tipo en `pgx` y el formato en Go:
+  instantes con `FormatInstant` (UTC, seis decimales y `Z`, aunque `pgx` los entregue en la zona del proceso), fechas
+  `AAAA-MM-DD`, horas `hh:mm:ss` (sin la fracción, que el contrato no admite), `jsonb` compactado con `json.Compact`
+  (no cambia claves, orden ni números), `text[]` como lista.
+- **N1-A-D5. `data` lleva siempre todas las columnas del tipo, en el orden del contrato**, con `null` donde la base
+  tiene NULL (el contrato admite las dos formas). Es determinista y es la prueba de la lista blanca: las claves son
+  exactamente las de `columns`.
+- **N1-A-D6. `EncodeBatch` revisa cada lote con `ParseBatch` (las reglas del sobre de la nube) antes de devolverlo:** un
+  sobre inválido no se guarda ni se envía (error con el mismo `details.field` que daría la nube). También rechaza,
+  como error del programa, un borrado con `data`, un registro sin borrar sin `data` y un `data` que no es un objeto
+  JSON. Escribe `"history": null` en `live`, `"deleted": true` solo en los borrados y nunca `data` en ellos.
+- **N1-A-D7. Las llaves de las páginas.** La llave primaria en todos; en las tres tablas de una fila es `singleton`
+  (una columna excluida que solo ordena); en `legacy_sales_recognitions` es `sequence`, no las columnas de su `id`
+  (`batch_id:sequence`). `OrderSequence` solo en `sales_recognitions` (llave única) y `legacy_sales_recognitions`. La
+  prueba de integración las compara con `pg_index`.
+- **N1-A-D8. `ReadByID` separa lo borrado de lo que no viaja**: `Rows`, `Missing` (sin renglón: viaja como borrado si
+  el tipo cambia) y `Withheld` (la identidad de soporte: no viaja nunca, ni como borrado). Un `id` que no tiene la
+  forma exacta que escribe el serializador es `ErrInvalidRecordID`, nunca un borrado.
+- **N1-A-D9. Un texto con UTF-8 inválido se escribe con U+FFFD**, como `encoding/json`: un cuerpo con UTF-8 inválido
+  rechazaría el lote completo (§8.1).
+- **N1-A-D10. La prueba de integración exige que `columns` más `excluded` sean exactamente las columnas de cada
+  tabla**, con su tipo y su obligatoriedad. Si una migración posterior (también la 0033) agrega una columna a una tabla
+  del contrato, la prueba falla y obliga a decidir: hoy no viajaría (lista blanca), pero tampoco estaría en `excluded`.
+- **N1-A-D11.** `HostFromBaseURL` y `HealthURL` (§3.3 y §6.4) quedan en `contract` para la Fase E.
+
+### Pruebas (resultados reales)
+
+| Prueba                                                                                                                                                        | Resultado                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `go test -race -count=1 ./internal/cloudsync/... ./internal/licensing/`                                                                                       | `ok` los dos paquetes                                                                                                                                                                                                                                                                                                                                                           |
+| `iso.sh … fa ./internal/cloudsync/contract -count=1 -v` (con `-tags=integration`, 32 migraciones, clúster aislado 55499)                                      | `ok`: 27 pruebas, incluidas las 4 de integración                                                                                                                                                                                                                                                                                                                                |
+| `link_code_normalization`                                                                                                                                     | 17 de 17                                                                                                                                                                                                                                                                                                                                                                        |
+| `link_proofs`: mensaje byte por byte y firma con `licensing.SignProof` y las llaves de los vectores                                                           | 6 mensajes iguales; 3 de 3 firmas válidas iguales byte por byte, las 3 inválidas no coinciden                                                                                                                                                                                                                                                                                   |
+| `request_signatures` (estado, lote sin y con gzip, licencia, desvinculación)                                                                                  | 5 de 5 mensajes y firmas iguales byte por byte; el lote descomprimido pasa `ParseBatch`                                                                                                                                                                                                                                                                                         |
+| `SignCloud` con los mensajes de los vectores                                                                                                                  | 8 de 8 firmas iguales byte por byte, con el par devuelto y verificadas con su llave pública                                                                                                                                                                                                                                                                                     |
+| `signature_negative`                                                                                                                                          | 14 de 14: el mensaje que arma AD-EL POS cambia con cada campo alterado (o la firmó otra llave) y no verifica                                                                                                                                                                                                                                                                    |
+| `decimal_cases`                                                                                                                                               | 29 de 29; el serializador nunca escribe un importe desde un número                                                                                                                                                                                                                                                                                                              |
+| `batch_envelopes`                                                                                                                                             | 42 de 42 con `ParseBatch`; los 7 válidos, vueltos a armar con `EncodeBatch`, siguen válidos y son deterministas; 22 inválidos hacen fallar `EncodeBatch` con el mismo campo; 13 no se pueden expresar con los tipos de Go de `Batch` (texto donde va un número, registro que no es objeto, cuerpo que no es JSON, `schema_version` faltante que `EncodeBatch` siempre escribe…) |
+| `record_cases` con `CheckRecord`                                                                                                                              | 100 de 100: mismo resultado, motivo, columna, columnas descartadas y forma canónica que la nube                                                                                                                                                                                                                                                                                 |
+| `record_cases` con el serializador (incluidos los 6 de columnas excluidas)                                                                                    | Cada registro válido de un tipo conocido, vuelto a armar: mismo `id`, claves = `columns`, sin cuarentena ni columnas descartadas, y la forma canónica del vector sin lo que no viaja (en los de columnas excluidas, la del registro sin ellas)                                                                                                                                  |
+| `clock_cases`                                                                                                                                                 | 11 de 11                                                                                                                                                                                                                                                                                                                                                                        |
+| Lista blanca sin base: consultas de los 52 tipos                                                                                                              | Solo nombran sus columnas (más `singleton`, `support` o `reserved`), en el orden del contrato; sin `*`, `to_jsonb` ni `row_to_json`                                                                                                                                                                                                                                             |
+| Integración: columnas contra el esquema                                                                                                                       | 52 tablas: `columns` + `excluded` = columnas reales, con tipo y obligatoriedad                                                                                                                                                                                                                                                                                                  |
+| Integración: llaves                                                                                                                                           | La llave de `ReadPage` = la llave primaria de `pg_index` en las 52; `sequence` única en los dos libros                                                                                                                                                                                                                                                                          |
+| Integración: cada columna se convierte                                                                                                                        | 104 copias (`CREATE TEMP TABLE … LIKE`, llenas y con nulos, con las excluidas y prohibidas también llenas): 1350 columnas comprobadas una por una con su formato; por página, por `sequence` y por `id` (incluido `Missing` y la identidad de soporte en `Withheld`)                                                                                                            |
+| Integración: instalación de prueba                                                                                                                            | 45 registros de 18 tipos, por páginas de 2 y por `id`, iguales; ningún secreto (contraseña, PIN, secreto de la terminal) en `data`; el usuario y el rol de soporte no viajan                                                                                                                                                                                                    |
+| `SignCloud`: rechazos                                                                                                                                         | 24 mensajes que no son de la nube (22 armados y los 2 de licencias de los vectores negativos) → `ErrNotCloudMessage`; par de otra instalación → `ErrCloudPairMismatch`; copiada, sin huella, sin llave y sin identidad → sus tres errores; después de `SwitchInstallation`, firma con la identidad nueva y rechaza el mensaje de la anterior                                    |
+| `gofmt`, `go vet ./...`, `go vet -tags=integration` (paquetes tocados), `GOOS=windows GOARCH=amd64 go build ./...` y `go vet` (con y sin `-tags=integration`) | Sin hallazgos                                                                                                                                                                                                                                                                                                                                                                   |
+| `./scripts/dev.sh format` y `format-check`; `node scripts/sync-metadata.mjs --check`                                                                          | Sin cambios; salida 0                                                                                                                                                                                                                                                                                                                                                           |
+
+### No comprobado
+
+- El serializador contra datos de operación reales (ventas, cobros, cortes, historial importado): la prueba usa
+  copias de cada tabla con valores de ejemplo y una instalación de prueba. Lo cubren las fases C y F.
+- El costo de `ReadByID` y `ReadPage` en tablas grandes y en una computadora de restaurante.
+- Los valores fuera del contrato (N1-A-D3) no existen en la base de prueba: su forma se probó en memoria.
+
+---
+
+## Fase B: tabla de salida, disparadores, estado, cola de lotes e historia de las cancelaciones (§3 y §5)
+
+Rama `etapa-n1-b`. Sin datos reales: todo corre en bases desechables.
+
+### Qué se hizo
+
+**Migración `backend/migrations/0033_nube_envio.sql`, sección «Fase B»** (las demás fases agregan la suya al final):
+
+| Objeto                             | Qué es                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `app.cloud_outbox`                 | La tabla de salida (guía 4.2, C1): `position bigint GENERATED ALWAYS AS IDENTITY` (llave), `xid xid8 NOT NULL DEFAULT pg_current_xact_id()`, `record_type text`, `record_id text`, `deleted boolean NOT NULL DEFAULT false`; índice `cloud_outbox_xid_idx (xid)`. Sin candado y sin CHECK                                                                                                                                                  |
+| 7 funciones `app.cloud_outbox_*()` | Una por regla de id de `record-types.json`: `cloud_outbox_fixed_id(tipo, id)`, `cloud_outbox_by_id(tipo)` (`NEW.id::text`), `cloud_outbox_by_code`, `cloud_outbox_by_account_id`, `cloud_outbox_by_adjustment_id`, `cloud_outbox_by_shift_id` y `cloud_outbox_by_item_warehouse` (`item_id::text                                                                                                                                           |     | ':' |     | warehouse_id::text`). Solo un INSERT en la tabla de salida, con el id del renglón viejo al borrar |
+| 97 disparadores en 42 tablas       | `cloud_outbox_insert`, `cloud_outbox_update` y `cloud_outbox_delete`, todos `AFTER … FOR EACH ROW`. 27 tablas que cambian × 3; 14 que solo se agregan × 1 (solo INSERT); `restaurant_item_units` × 2 (`unit_cancellation`). Ninguno en las once `legacy_*` que solo se agregan                                                                                                                                                             |
+| `app.cloud_state`                  | Una fila (`singleton`): `cloud_url`, `link_id`, `branch_name`, `account_name`, `linked_at`, `seed uuid NOT NULL DEFAULT gen_random_uuid()`, `epoch` (CHECK con la forma del contrato), `previous_snapshot pg_snapshot`, `history_started_at`, `history_table`, `history_after jsonb`, `history_sent_records`, `history_completed_at`, `live_next_sequence` y `history_next_sequence` (desde 1), `updated_at`. La migración inserta la fila |
+| `app.cloud_batches`                | La cola de lotes: `stream` (`live`/`history`), `sequence` (llave con `stream`), `batch_id uuid` único, `epoch`, `body bytea` (los bytes exactos sin comprimir), `outbox_positions bigint[]`, `created_at`                                                                                                                                                                                                                                  |
+| `app.cancellation_lines`           | La historia de las cancelaciones: una fila por cancelación y por versión. Ver el diseño abajo                                                                                                                                                                                                                                                                                                                                              |
+
+**Go:**
+
+- `operations/queries.go`: `recordEvent` (lo que hacía `event`, y devuelve el id del evento); `event` lo llama.
+- `operations/cancellation_lines.go` (nuevo): `recordCancellationLines(eventID, accountID, []cancelledVersion)`, un solo
+  INSERT con la mesa y la unión leídas en la misma transacción (`tableunions.UnionIDSQL`/`UnionNameSQL`).
+- `operations/cancellations.go` (`item.cancelled`), `amendments.go` (`item.modified`, solo si retiró unidades) y
+  `account_cancellation.go` (`account.cancelled`, una fila por versión de `before.lines`, antes de `SettleEmpty`).
+- `reports/cancellations.go`: «Modificaciones de cantidades» toma la mesa y la unión de la fila (`changedPlaceSQL`);
+  sin fila, la receta de siempre (`placeAt`).
+- Esquema 33 en `config/product.json`, `backend/internal/product/metadata.json` y `desktop/src/generated/product.json`.
+
+**Pruebas nuevas:**
+
+- `database/stagen1_upgrade_test.go` (`TestStageN1Upgrade`): de 32 a 33 con los datos de la K1.1, la M1 y la L2; nada
+  de lo anterior cambia, todo existe, las restricciones de las cuatro tablas, y un cambio después de migrar escribe su
+  renglón. `stage9h_upgrade_test.go` excluye las cuatro tablas nuevas de su conteo.
+- `database/cloud_outbox_test.go`: `TestCloudOutboxTriggersMatchRecordTypes` (introspección de `pg_trigger` contra
+  `record-types.json`) y `TestCloudOutboxTriggerBehavior` (14 casos con SQL directo).
+- `database/cloud_append_only_test.go` (sin base): `TestCloudAppendOnlyTablesNeverUpdated` y
+  `TestAppendOnlyWritesDetector`.
+- `operations/stagen1_cancellation_history_test.go` (`TestStageN1CancellationHistory`).
+- `operations/stagen1_trigger_cost_test.go` (`TestStageN1TriggerCost`, opt-in con `ADEL_N1_TRIGGER_COST=1`).
+
+### La historia de las cancelaciones (para las fases C y D)
+
+`app.cancellation_lines`, una fila por **(evento, versión)**:
+
+| Columna                                                                     | Qué es                                                                                           |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `event_id uuid` → `restaurant_events(id)`                                   | El evento que canceló (`item.cancelled`, `item.modified` o `account.cancelled`)                  |
+| `version_id uuid`, `item_id uuid` → `restaurant_item_versions(id, item_id)` | La versión con que se cancelaron las unidades (en `item.modified`, la **anterior**) y su partida |
+| `account_id uuid` → `restaurant_accounts(id)`                               | La cuenta                                                                                        |
+| `quantity_before integer`                                                   | Unidades activas **de esa versión** en la cuenta antes del cambio (corrección 1)                 |
+| `unit_ids uuid[]`                                                           | Las unidades canceladas de esa versión en ese evento (1 ≤ cuántas ≤ `quantity_before`)           |
+| `table_id`, `table_name`, `table_union_id`, `table_union_name`              | La mesa y la unión de ese momento, sin llave (NULL si no había)                                  |
+| `created_at`                                                                | La hora de la transacción                                                                        |
+
+Llave `(event_id, version_id)`; índice `cancellation_lines_version_idx (version_id)`.
+
+**De la unidad a su fila:** `JOIN app.cancellation_lines l ON l.version_id = u.version_id AND u.id = ANY(l.unit_ids)`.
+Una unidad cancelada conserva su `version_id` (no vuelve a cambiar), y una versión tiene pocas filas, así que basta el
+índice por versión; no hace falta un índice GIN ni tocar `restaurant_item_units`. Una unidad cancelada sin fila es
+anterior a la etapa: la Fase D usa la receta de la guía 12.1 (los eventos y `placeAt`).
+
+**El renglón de salida de la unidad:** `restaurant_item_units` escribe `('unit_cancellation', <id de la unidad>)` al
+pasar a `cancelled`, en la misma transacción que la fila de la historia: la misma instantánea del envío ve las dos.
+
+### Decisiones
+
+- **N1-B-D1. Una función por regla de id, con el tipo como argumento.** El id se arma con acceso directo a la columna
+  (`NEW.id::text`, `NEW.code`, `NEW.item_id::text || ':' || NEW.warehouse_id::text`): sin `to_jsonb(NEW)` ni SQL
+  dinámico, que costarían en cada venta y podrían fallar. `restaurant_item_units` reutiliza `cloud_outbox_by_id` con
+  el tipo `unit_cancellation`.
+- **N1-B-D2. El filtro de UPDATE es la cláusula WHEN, sin `UPDATE OF`.** `WHEN ((OLD.c1, …) IS DISTINCT FROM (NEW.c1,
+…))` con exactamente las `columns` del tipo: PostgreSQL la evalúa sin llamar a la función, sobre el renglón final.
+  `UPDATE OF` se descartó porque no dispara si un disparador BEFORE cambia una columna que viaja sin que esté en el
+  SET. La comparación es por valor: en `jsonb`, 1.0 y 1.00 son iguales (solo importaría en `legacy_import_batches.counts`,
+  que son enteros); los `numeric` del contrato tienen escala fija.
+- **N1-B-D3. La identidad de soporte** se filtra en el WHEN de los tres disparadores de `users` y `roles`
+  (`NOT NEW.support`, `NOT OLD.support` al borrar; `reserved` en `roles`): es una columna del propio renglón.
+- **N1-B-D4. `restaurant_item_units` lleva dos disparadores:** UPDATE con `OLD.state <> 'cancelled' AND NEW.state =
+'cancelled'` e INSERT con `NEW.state = 'cancelled'` (hoy ninguna unidad nace cancelada; así ningún camino futuro lo
+  olvida). Una unidad que ya estaba cancelada no vuelve a escribir.
+- **N1-B-D5. La tabla de salida no tiene CHECK** (ni de forma del id ni del tipo): un valor que la nube no aceptara se
+  resuelve al enviarlo, nunca haciendo fallar la venta.
+- **N1-B-D6. La historia, por evento y versión con `unit_ids`**, como pide el encargo: es el renglón de «Modificaciones
+  de cantidades» y el par que agrupa la nube (contrato 10.1). Se guardan `item_id` y `account_id` (deducibles, pero
+  baratos) para que la Fase D y el reporte no busquen. Llaves foráneas solo hacia el evento, la cuenta y la versión,
+  que nunca se borran: «Quitar datos de prueba» busca llaves hacia productos, variantes, categorías, estaciones e
+  impresoras, así que no la encuentra. Se escribe con un solo INSERT (`jsonb_array_elements` de las versiones) después
+  del evento (`recordEvent` devuelve su id); en `item.modified` solo si retiró unidades.
+- **N1-B-D7. El reporte toma de la fila solo la mesa y la unión.** Las cantidades siguen con la receta de siempre:
+  coinciden con `quantity_before` por construcción (la prueba lo comprueba: 3, 4, 3 y 2). La fila se busca por
+  `event_id` y la versión de las unidades retiradas: en `item.modified` es `before.version_id` (el `after.version_id`
+  del evento es la versión nueva).
+- **N1-B-D8. El esquema 33 se fija ya** en los tres metadatos, como la Fase B de la L2: las pruebas de subida exigen
+  que la última migración sea la del producto. La versión 0.20.0 queda para la Fase H.
+- **N1-B-D9. El estado y la cola, con lo mínimo y sus invariantes:** `epoch` y `cloud_batches.epoch` con la forma del
+  contrato (`[A-Za-z0-9._:-]{1,128}`), secuencias desde 1, `batch_id` único, una sola fila. La dirección y la
+  vinculación sin CHECK cruzados (la Fase E decide cómo guarda el estado «desvinculada»). Las fases C, D y E agregan
+  sus columnas.
+- **N1-B-D10. La guarda de los que solo se agregan revisa el código de `backend/` sin las pruebas** (que fechan hacia
+  atrás filas de su base desechable, por ejemplo `UPDATE app.payments SET created_at`) **y las migraciones desde la
+  0033**. Busca `UPDATE`/`MERGE INTO` y `INSERT … ON CONFLICT … DO UPDATE` sobre las 25 tablas, sin comentarios.
+- **N1-B-D11. La prueba de introspección también compara `columns` más `excluded` con las columnas reales** de cada
+  una de las 52 tablas: una columna nueva en una tabla del contrato obliga a decidir si viaja.
+- **N1-B-D12. El costo «sin la 0033» se mide con los disparadores desactivados** (`ALTER TABLE … DISABLE TRIGGER`),
+  alternando bloques en la misma base: una venta no toca la historia de las cancelaciones, lo único más de la 0033 en
+  su camino.
+
+### Pruebas (resultado real)
+
+Todas con `iso.sh` (clúster aislado 55499, base desechable, `-race`) salvo donde se dice.
+
+| Prueba                                                                                                                                                        | Resultado                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TestCloudAppendOnlyTablesNeverUpdated` y `TestAppendOnlyWritesDetector` (`go test`, sin base)                                                                | PASS (revisó más de 300 archivos de Go y las migraciones desde la 0033; ningún hallazgo)                                                                                                                                                 |
+| `TestStageN1Upgrade`, `TestCloudOutboxTriggersMatchRecordTypes`, `TestCloudOutboxTriggerBehavior` (14 casos) y `TestStage9HUpgrade`                           | PASS                                                                                                                                                                                                                                     |
+| La prueba de introspección contra una migración alterada a propósito (sin `short_name` en el filtro de `users`; un disparador en `legacy_sales`)              | Falla en los dos casos, con el mensaje de cada uno; la migración se restauró                                                                                                                                                             |
+| Paquete `internal/database` completo (todas las subidas desde esquemas viejos)                                                                                | `ok` 24.7 s                                                                                                                                                                                                                              |
+| `TestStageN1CancellationHistory` (operations)                                                                                                                 | PASS                                                                                                                                                                                                                                     |
+| Paquete `internal/operations` completo                                                                                                                        | `ok` 962.8 s                                                                                                                                                                                                                             |
+| Paquete `internal/reports`                                                                                                                                    | `ok` 152.4 s                                                                                                                                                                                                                             |
+| Paquete `internal/reports/operational`, solo                                                                                                                  | `ok` 43.5 s. Falló (503 en `devices/invitations`) solo cuando corrió con `./internal/reports/...`, a la vez que `reports` en la misma base: las dos borran el esquema                                                                    |
+| Paquete `internal/administration` (incluye «Quitar datos de prueba»)                                                                                          | `ok` 323.0 s                                                                                                                                                                                                                             |
+| Paquete `internal/legacyimport`                                                                                                                               | La primera corrida falló en `TestLegacyManagerAnalyzesAndImportsPackages` (`LEGACY_UPLOAD_BUSY` al cancelar una carga, con operations corriendo en paralelo); la segunda, `ok` 14.3 s. No se investigó más: no escribe nada de la Fase B |
+| Paquetes `internal/payments` y `internal/catalog`                                                                                                             | `ok` 2.1 s y 20.6 s                                                                                                                                                                                                                      |
+| `gofmt`, `go vet ./...`, `GOOS=windows GOARCH=amd64 go build ./...` y `GOOS=windows go vet` (con y sin `-tags=integration`) de operations, reports y database | Sin hallazgos                                                                                                                                                                                                                            |
+| `./scripts/dev.sh format` y `format-check`                                                                                                                    | Sin cambios; «All matched files use Prettier code style!»                                                                                                                                                                                |
+
+**El costo** (`TestStageN1TriggerCost`, sin `-race`, en un clúster propio en 127.0.0.1:55498 con `fsync`,
+`synchronous_commit` y `full_page_writes` encendidos, PostgreSQL 18.6, esta Mac; borrado al terminar). Una venta
+típica con la API real (abrir la cuenta en una mesa con 2 hamburguesas y 2 refrescos, enviarla a cocina y cobrarla
+completa), 240 ventas por modo en 12 bloques alternados, después de 20 de calentamiento. Deja **11 renglones de
+salida por venta**.
+
+| Corrida | Con disparadores (mediana / media) | Sin disparadores (mediana / media) | Diferencia de la mediana |
+| ------- | ---------------------------------- | ---------------------------------- | ------------------------ |
+| 1       | 26.24 / 26.57 ms                   | 26.23 / 26.55 ms                   | +10 µs (0.0 %)           |
+| 2       | 25.90 / 27.45 ms                   | 25.74 / 25.95 ms                   | +160 µs (0.6 %)          |
+| 3       | 26.08 / 25.79 ms                   | 26.19 / 26.13 ms                   | −110 µs (−0.4 %)         |
+
+La diferencia queda dentro del ruido de la medición. Por renglón, dentro de PostgreSQL (5000 renglones por sentencia,
+mediana de 7, igual en las tres corridas): **INSERT 3.9 µs, UPDATE de una columna que viaja 5.5 µs, UPDATE sin
+cambios 0.5 µs** (solo la cláusula WHEN). Unos 11 × 5 µs ≈ 55 µs por venta, contra unos 26 ms.
+
+### No comprobado
+
+- El costo en una computadora de restaurante (más lenta, o con disco mecánico) y con varias terminales escribiendo a
+  la vez: solo se midió en esta Mac, una venta a la vez.
+- La fila de la historia y el renglón de salida con un respaldo restaurado (`pg_dump`/`pg_restore` de la 0033): la
+  restauración crea los disparadores después de los datos, así que no deberían dispararse, pero no se probó aquí.
+- Las pruebas de integración en Windows (solo se compiló y se pasó `go vet` con `GOOS=windows`).
+- La falla intermitente de `TestLegacyManagerAnalyzesAndImportsPackages` no se reprodujo sobre `main`.
+- `cloud_state` y `cloud_batches` solo se probaron con SQL directo (sus restricciones): ningún código los usa todavía
+  (fases C, D y E).
+- La guarda de los que solo se agregan busca SQL literal: no ve una sentencia armada por partes en tiempo de ejecución.
+
+### Fusión de las fases A y B (coordinador)
+
+- `etapa-n1-a` (`4728c52c`) entró en `etapa-n1` por avance rápido y `etapa-n1-b` (`62b97bdf`) con la fusión `f7f812c8`. Después de fusionar: `sync-metadata --check` coherente, `go build ./...` y `go vet` de los paquetes tocados limpios, y con `iso.sh` `cloudsync/contract` y `database` pasan.
+- **N1-D6. Una prueba de la L2 con fecha fija.** `TestAcceptUnlockWithTheDatabase` (`internal/licensing`) falla también en `main` (`0b96cb53`), sin ningún cambio de la N1: usa una hora fija, el 5/12/2026, que ya pasó en el reloj real. Se corrige aparte en la Fase T (solo las pruebas, si el producto es correcto).
