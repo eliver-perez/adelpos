@@ -247,7 +247,20 @@ func (handler *service) cancelAccount(id string) (any, error) {
 		"cancelled_amount": amount, "authorized_by": authorizedBy, "authorized_by_username": authorizedUsername,
 		"authorized_by_name": authorizedName, "discarded_draft_items": len(draft),
 	}
-	if err := handler.event(id, nil, "account.cancelled", before, after); err != nil {
+	eventID, err := handler.recordEvent(id, nil, "account.cancelled", before, after)
+	if err != nil {
+		return nil, err
+	}
+	// Etapa N1: la historia de la cancelación, una fila por versión de before.lines (cancellation_lines.go): cancelar la
+	// cuenta retira todas las unidades activas de cada versión, así que antes había len(line.Units). Se escribe antes de
+	// que SettleEmpty deshaga la unión, igual que account_cancellations.
+	versions := make([]cancelledVersion, 0, len(lines))
+	for _, line := range lines {
+		versions = append(versions, cancelledVersion{
+			VersionID: line.VersionID, ItemID: line.ItemID, QuantityBefore: len(line.Units), UnitIDs: unitIDs(line.Units),
+		})
+	}
+	if err := handler.recordCancellationLines(eventID, id, versions); err != nil {
 		return nil, err
 	}
 	// La respuesta (y el resultado idempotente que guarda Handle) refleja la cuenta después de

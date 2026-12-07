@@ -310,13 +310,24 @@ func (handler *service) edit(id string) (any, error) {
 	if err := handler.requireAccountCovered(id); err != nil {
 		return nil, err
 	}
-	if err := handler.event(id, nil, "item.modified", map[string]any{
+	eventID, err := handler.recordEvent(id, nil, "item.modified", map[string]any{
 		"version_id": input.VersionID,
 		"request":    calculation.Previous.Request,
 		"quote_line": calculation.Previous.QuoteLine,
 		"units":      calculation.Units,
-	}, change); err != nil {
+	}, change)
+	if err != nil {
 		return nil, err
+	}
+	// Etapa N1: si la edición retiró unidades, la historia de esa cancelación (cancellation_lines.go). Las retiradas
+	// conservan la versión anterior (input.VersionID), que tenía len(calculation.Units) activas en la cuenta.
+	if cancelled, _ := change["cancelled_unit_ids"].([]string); len(cancelled) > 0 {
+		if err := handler.recordCancellationLines(eventID, id, []cancelledVersion{{
+			VersionID: input.VersionID, ItemID: calculation.Previous.ItemID, QuantityBefore: len(calculation.Units),
+			UnitIDs: cancelled,
+		}}); err != nil {
+			return nil, err
+		}
 	}
 	return handler.readBill(id)
 }
