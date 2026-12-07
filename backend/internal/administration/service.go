@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"local/ad-el-pos/server/internal/backupschedule"
+	"local/ad-el-pos/server/internal/cloudsync"
 	"local/ad-el-pos/server/internal/documents"
 	"local/ad-el-pos/server/internal/httpapi"
 	"local/ad-el-pos/server/internal/kitchen"
@@ -82,6 +83,10 @@ type Service struct {
 	// internet» (§6.3; lo implementa el cliente de la Fase B; sin valor, esa ruta responde 503). licenseMonitorState es
 	// el vigilante que audita los bloqueos y publica license.changed. (Etapa L2, Fase R: ya no hay llaves de soporte.)
 	LicenseServerClock  LicenseServerClock
+	// Cloud es el envío a ADEL POS Cloud del servidor principal (etapa N1, Fase E; internal/cloudsync): las rutas cloud/*
+	// (cloud.go) y su trabajo de fondo, que arranca main.go. Sin valor, o sin motor, «Reportes en línea» no está
+	// disponible (503 CLOUD_NOT_AVAILABLE).
+	Cloud *cloudsync.Service
 	licenseMonitorOnce  sync.Once
 	licenseMonitorState *licenseMonitor
 	// Logger recibe el detalle técnico de los fallos que la interfaz explica sin términos técnicos.

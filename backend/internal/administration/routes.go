@@ -175,6 +175,10 @@ func (service *Service) protected(ctx context.Context, tx pgx.Tx, request Reques
 	if strings.HasPrefix(route, "license/") {
 		return nil, &Fault{Status: 404, Code: "NOT_FOUND", Message: "Ruta no disponible."}
 	}
+	// «Reportes en línea» (etapa N1, Fase E; cloud.go): vincular con ADEL POS Cloud, el estado del envío y desconectar.
+	if route == "cloud" || strings.HasPrefix(route, "cloud/") {
+		return service.cloudRoutes(ctx, tx, request, principal, route)
+	}
 	// Estado y reinicio del servicio del servidor (etapa 9G, fase A; service_host.go).
 	if route == "maintenance/service" || strings.HasPrefix(route, "maintenance/service/") {
 		return service.serviceRoutes(ctx, tx, request, principal, route)

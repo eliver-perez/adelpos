@@ -99,6 +99,10 @@ func (service *Service) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	if isLicenseRoute(request.URL.Path) {
 		timeout = licenseTimeout
 	}
+	// Etapa N1, Fase E: las rutas de «Reportes en línea» hablan con ADEL POS Cloud después de confirmar (cloud.go).
+	if isCloudRoute(request.URL.Path) {
+		timeout = cloudTimeout
+	}
 	// El servidor HTTP corta toda respuesta a los 15 s (WriteTimeout): una ruta con más tiempo amplía
 	// su propio plazo de escritura. Sin soporte (pruebas con httptest) no hace falta.
 	if timeout > 10*time.Second {
