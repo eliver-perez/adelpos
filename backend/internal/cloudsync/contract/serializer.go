@@ -269,37 +269,8 @@ func (recordType *RecordType) readPage(ctx context.Context, querier Querier, rel
 	if len(after) != 0 && len(after) != len(key) {
 		return Page{}, fmt.Errorf("%s: la posición tiene %d valores y la llave %d columnas", recordType.Name, len(after), len(key))
 	}
-	keyNames := make([]string, len(key))
-	keyText := make([]string, len(key))
-	for position := range key {
-		keyNames[position] = `t."` + key[position].name + `"`
-		keyText[position] = keyNames[position] + "::text"
-	}
-	var sql strings.Builder
-	sql.WriteString("SELECT ")
-	sql.WriteString(recordType.query.selectList)
-	sql.WriteString(", ")
-	sql.WriteString(recordType.query.travel)
-	sql.WriteString(", ")
-	sql.WriteString(strings.Join(keyText, ", "))
-	sql.WriteString(" FROM ")
-	sql.WriteString(relation)
-	sql.WriteString(" AS t WHERE ")
-	sql.WriteString(recordType.query.travel)
-	args := make([]any, 0, len(key)+1)
-	if len(after) != 0 {
-		placeholders := make([]string, len(key))
-		for position := range key {
-			args = append(args, after[position])
-			placeholders[position] = "$" + strconv.Itoa(len(args)) + "::text::" + key[position].sqlType
-		}
-		sql.WriteString(" AND (" + strings.Join(keyNames, ", ") + ") > (" + strings.Join(placeholders, ", ") + ")")
-	}
-	args = append(args, limit)
-	sql.WriteString(" ORDER BY " + strings.Join(keyNames, ", "))
-	sql.WriteString(" LIMIT $" + strconv.Itoa(len(args)))
-
-	rows, err := querier.Query(ctx, sql.String(), args...)
+	sql, args := recordType.pageStatement(relation, key, after, limit)
+	rows, err := querier.Query(ctx, sql, args...)
 	if err != nil {
 		return Page{}, fmt.Errorf("%s: %w", recordType.Name, err)
 	}
@@ -358,33 +329,8 @@ func (recordType *RecordType) readByID(ctx context.Context, querier Querier, rel
 		return Lookup{}, nil
 	}
 
-	var sql strings.Builder
-	sql.WriteString("SELECT ")
-	sql.WriteString(recordType.query.selectList)
-	sql.WriteString(", ")
-	sql.WriteString(recordType.query.travel)
-	sql.WriteString(" FROM ")
-	sql.WriteString(relation)
-	sql.WriteString(" AS t")
-	args := make([]any, 0, len(parts))
-	if len(recordType.query.idColumns) > 0 {
-		columns := make([]string, len(recordType.query.idColumns))
-		converted := make([]string, len(recordType.query.idColumns))
-		arrays := make([]string, len(recordType.query.idColumns))
-		aliases := make([]string, len(recordType.query.idColumns))
-		for position, column := range recordType.query.idColumns {
-			args = append(args, parts[position])
-			alias := "c" + strconv.Itoa(position+1)
-			columns[position] = `t."` + column.name + `"`
-			converted[position] = "k." + alias + "::" + column.sqlType
-			arrays[position] = "$" + strconv.Itoa(len(args)) + "::text[]"
-			aliases[position] = alias
-		}
-		sql.WriteString(" WHERE (" + strings.Join(columns, ", ") + ") IN (SELECT " + strings.Join(converted, ", ") +
-			" FROM unnest(" + strings.Join(arrays, ", ") + ") AS k(" + strings.Join(aliases, ", ") + "))")
-	}
-
-	rows, err := querier.Query(ctx, sql.String(), args...)
+	sql, args := recordType.lookupStatement(relation, parts)
+	rows, err := querier.Query(ctx, sql, args...)
 	if err != nil {
 		return Lookup{}, fmt.Errorf("%s: %w", recordType.Name, err)
 	}
@@ -422,6 +368,73 @@ func (recordType *RecordType) readByID(ctx context.Context, querier Querier, rel
 		}
 	}
 	return lookup, nil
+}
+
+// pageStatement arma la consulta de una página: las columnas que viajan, la marca de si el renglón viaja y el texto
+// de la llave; los renglones después de after en el orden de la llave (comparada como fila), hasta limit.
+func (recordType *RecordType) pageStatement(relation string, key []keyColumn, after Cursor, limit int) (string, []any) {
+	keyNames := make([]string, len(key))
+	keyText := make([]string, len(key))
+	for position := range key {
+		keyNames[position] = `t."` + key[position].name + `"`
+		keyText[position] = keyNames[position] + "::text"
+	}
+	var sql strings.Builder
+	sql.WriteString("SELECT ")
+	sql.WriteString(recordType.query.selectList)
+	sql.WriteString(", ")
+	sql.WriteString(recordType.query.travel)
+	sql.WriteString(", ")
+	sql.WriteString(strings.Join(keyText, ", "))
+	sql.WriteString(" FROM ")
+	sql.WriteString(relation)
+	sql.WriteString(" AS t WHERE ")
+	sql.WriteString(recordType.query.travel)
+	args := make([]any, 0, len(key)+1)
+	if len(after) != 0 {
+		placeholders := make([]string, len(key))
+		for position := range key {
+			args = append(args, after[position])
+			placeholders[position] = "$" + strconv.Itoa(len(args)) + "::text::" + key[position].sqlType
+		}
+		sql.WriteString(" AND (" + strings.Join(keyNames, ", ") + ") > (" + strings.Join(placeholders, ", ") + ")")
+	}
+	args = append(args, limit)
+	sql.WriteString(" ORDER BY " + strings.Join(keyNames, ", "))
+	sql.WriteString(" LIMIT $" + strconv.Itoa(len(args)))
+	return sql.String(), args
+}
+
+// lookupStatement arma la consulta por «id»: las columnas que viajan y la marca de si el renglón viaja, de los
+// renglones cuyas columnas del «id» están en parts (una lista de textos por columna, convertidos a su tipo). Un tipo
+// con «id» fijo es una tabla de una sola fila: se lee sin filtro.
+func (recordType *RecordType) lookupStatement(relation string, parts [][]string) (string, []any) {
+	var sql strings.Builder
+	sql.WriteString("SELECT ")
+	sql.WriteString(recordType.query.selectList)
+	sql.WriteString(", ")
+	sql.WriteString(recordType.query.travel)
+	sql.WriteString(" FROM ")
+	sql.WriteString(relation)
+	sql.WriteString(" AS t")
+	args := make([]any, 0, len(parts))
+	if len(recordType.query.idColumns) > 0 {
+		columns := make([]string, len(recordType.query.idColumns))
+		converted := make([]string, len(recordType.query.idColumns))
+		arrays := make([]string, len(recordType.query.idColumns))
+		aliases := make([]string, len(recordType.query.idColumns))
+		for position, column := range recordType.query.idColumns {
+			args = append(args, parts[position])
+			alias := "c" + strconv.Itoa(position+1)
+			columns[position] = `t."` + column.name + `"`
+			converted[position] = "k." + alias + "::" + column.sqlType
+			arrays[position] = "$" + strconv.Itoa(len(args)) + "::text[]"
+			aliases[position] = alias
+		}
+		sql.WriteString(" WHERE (" + strings.Join(columns, ", ") + ") IN (SELECT " + strings.Join(converted, ", ") +
+			" FROM unnest(" + strings.Join(arrays, ", ") + ") AS k(" + strings.Join(aliases, ", ") + "))")
+	}
+	return sql.String(), args
 }
 
 // splitID separa un «id» en los valores de las columnas de su regla y comprueba que cada uno tenga la forma de su
