@@ -128,8 +128,8 @@ type limits struct {
 	historyRecords int
 	// lookupChunk es el máximo de «id» por consulta al leer los registros de la tabla de salida.
 	lookupChunk int
-	// pagesPerTransaction es el máximo de lecturas de una transacción de la carga inicial (solo importa si se
-	// omiten filas del historial anterior).
+	// pagesPerTransaction es el máximo de páginas sin ningún registro (filas omitidas del historial anterior) que lee
+	// una transacción de la carga inicial.
 	pagesPerTransaction int
 }
 

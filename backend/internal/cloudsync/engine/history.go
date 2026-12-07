@@ -281,7 +281,9 @@ func (e *Engine) readHistory(ctx context.Context, tx pgx.Tx, total int64) (*hist
 	var records []contract.Record
 	size := envelopeReserve
 	full := false
-	for reads := 0; index < len(sources) && !full && reads < e.limits.pagesPerTransaction; reads++ {
+	// wasted son las páginas que no dieron ningún registro sin terminar su fuente (filas omitidas del historial
+	// anterior): acotan lo que dura la transacción.
+	for wasted := 0; index < len(sources) && !full && wasted < e.limits.pagesPerTransaction; {
 		src := sources[index]
 		if src.legacy && len(needed) == 0 {
 			index, cursor = index+1, nil
@@ -300,6 +302,9 @@ func (e *Engine) readHistory(ctx context.Context, tx pgx.Tx, total int64) (*hist
 			index, cursor = index+1, nil
 		} else {
 			cursor = page.next
+			if len(page.records) == 0 {
+				wasted++
+			}
 		}
 		full = page.full || len(records) >= e.limits.historyRecords
 	}
@@ -383,8 +388,8 @@ func (e *Engine) readHistory(ctx context.Context, tx pgx.Tx, total int64) (*hist
 // del historial anterior se rinde pronto y responde que sí (el lote siguiente lo resuelve).
 func (e *Engine) remains(ctx context.Context, tx pgx.Tx, sources []source, index int, cursor []string, needed []string,
 	complete map[string]bool) (bool, error) {
-	for reads := 0; index < len(sources); reads++ {
-		if reads >= e.limits.pagesPerTransaction {
+	for wasted := 0; index < len(sources); {
+		if wasted >= e.limits.pagesPerTransaction {
 			return true, nil
 		}
 		src := sources[index]
@@ -403,6 +408,7 @@ func (e *Engine) remains(ctx context.Context, tx pgx.Tx, sources []source, index
 			index, cursor = index+1, nil
 		} else {
 			cursor = page.next
+			wasted++
 		}
 	}
 	return false, nil
