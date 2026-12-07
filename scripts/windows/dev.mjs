@@ -53,6 +53,7 @@ const INTEGRATION_PACKAGES = [
   './internal/designer',
   './internal/identity',
   './internal/cloudsync/contract',
+  './internal/cloudsync',
 ];
 
 class CommandError extends Error {}
