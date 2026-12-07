@@ -445,6 +445,35 @@ func TestStageN1UnitCancellations(t *testing.T) {
 		}
 		expectReports(t, fixture, withoutHistory)
 	})
+
+	// Una unidad cancelada sin ningún evento que la nombre (no la deja ningún camino: se fuerza en la base de la prueba)
+	// viaja igual, con los campos del evento en null, y la nube la pone en cuarentena: es la señal del defecto. El conteo
+	// sigue siendo el de las unidades canceladas (decisión N1-D-D3).
+	t.Run("una unidad cancelada sin evento viaja y la nube la marca", func(t *testing.T) {
+		orphan := fixture.scalar(t, `UPDATE app.restaurant_item_units SET state='cancelled',cancelled_at=now()
+            WHERE id=(SELECT id FROM app.restaurant_item_units WHERE state='active' ORDER BY id LIMIT 1) RETURNING id::text`)
+		fixture.readOnly(t, func(tx pgx.Tx) {
+			list, err := records.UnitCancellations(fixture.ctx, tx, []string{orphan})
+			if err != nil || len(list) != 1 {
+				t.Fatalf("la unidad sin evento debía armarse: %v %d", err, len(list))
+			}
+			checked := contract.CheckRecord(&list[0])
+			if checked.Problem == nil || checked.Problem.Code != contract.ProblemMissingColumn {
+				t.Fatalf("la nube debía ponerla en cuarentena por missing_column: %+v", checked.Problem)
+			}
+			var data unitCancellation
+			if err := json.Unmarshal(list[0].Data, &data); err != nil {
+				t.Fatal(err)
+			}
+			if data.EventID != nil || data.QuantityBefore != nil || data.Reason != nil || data.ItemID == nil {
+				t.Fatalf("sin evento, sus campos van en null (nunca inventados): %+v", data)
+			}
+			count, err := records.CountUnitCancellations(fixture.ctx, tx)
+			if err != nil || count != int64(len(withoutHistory)+1) {
+				t.Fatalf("el conteo debía incluirla: %d %v", count, err)
+			}
+		})
+	})
 }
 
 // expectReports compara los registros con los dos reportes de AD-EL POS (renglón por renglón, como multiconjuntos):
