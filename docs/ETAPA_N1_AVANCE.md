@@ -555,3 +555,145 @@ renglón de `before.lines` de su versión (`account.cancelled`) o `restaurant_op
 - El uso desde el motor (Fase C) y el trabajo de envío (Fase E), y la comparación real de la nube (resultado `match`):
   queda para la Fase F contra la nube local.
 - Windows: solo compilación y `vet` desde macOS.
+
+---
+
+## Fase C: lectura por diferencia de instantáneas, carga inicial por partes y época (§4)
+
+Rama `etapa-n1-c` (con `etapa-n1` fusionada después de la Fase D). Sin datos reales: todas las pruebas usan una
+instalación de prueba en bases desechables del clúster aislado 127.0.0.1:55499.
+
+### Qué se hizo
+
+| Archivo                                                                              | Qué                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backend/migrations/0033_nube_envio.sql`, sección «Fase C»                           | `cloud_state`: `legacy_batches_complete text[]`, `epoch_started_at`, `epoch_reason`, `history_total_records`, `history_multi_page text[]`, `history_last_page_at`, `checkpoint_after_history`, `last_checkpoint_at`, `open_accounts_version`, `open_accounts_hash`, `last_accepted_at`. `cloud_batches`: `id` (identidad, única), `record_count` (0 a 5000) y `complete` (solo en `history`) |
+| `internal/cloudsync/epoch`                                                           | `Compute` (la receta de `catalog.Epoch` con la semilla de `cloud_state`, sin tocar `catalog_epoch`) y `RenewSeed`                                                                                                                                                                                                                                                                            |
+| `internal/legacyimport/write.go`                                                     | `epoch.RenewSeed` en la transacción de la importación, antes de los locks de la operación (sugerencia 5)                                                                                                                                                                                                                                                                                     |
+| `internal/cloudsync/engine`                                                          | El motor: `State`, `Link`, `Unlink`, `SetLegacyComplete`, `CheckEpoch`, `NewEpoch`, `PurgeUnlinked`, `BuildLive`, `BuildHistory`, `Pending`, `Accepted`, `Split`. Usa por omisión los registros de la Fase D (`records_default.go`, un adaptador de `internal/cloudsync/records`)                                                                                                            |
+| `internal/database/stagen1_phase_c_test.go` y una línea en `stagen1_upgrade_test.go` | La subida de 32 a 33 comprueba la sección «Fase C» y que la época se calcula sobre la base actualizada                                                                                                                                                                                                                                                                                       |
+| `internal/legacyimport/cloud_epoch_integration_test.go`                              | La importación cambia la época; una que falla no                                                                                                                                                                                                                                                                                                                                             |
+| `scripts/database.py`, `scripts/windows/dev.mjs`                                     | `./internal/cloudsync/engine` en las listas de integración                                                                                                                                                                                                                                                                                                                                   |
+
+**Cómo funciona el motor** (guía 4.2, 5 y 6):
+
+- **live:** una transacción `REPEATABLE READ READ ONLY` lee el estado, comprueba la época **en su instantánea**, toma
+  `S = pg_current_snapshot()`, lee los renglones de salida visibles en `S` y no en la instantánea anterior (la consulta
+  de la guía), los junta por registro y arma cada uno en esa misma instantánea con el serializador de la Fase A
+  (`ReadByID`): versión = posición mayor + 1 en los tipos que cambian, 1 en los que solo se agregan; los que ya no
+  existen, `deleted: true` sin `data` (solo en los que cambian). `unit_cancellation` con `records.UnitCancellations`;
+  la foto de las cuentas abiertas si cambió su huella; el corte que toque al final. Se parte en lotes y, **en otra
+  transacción**, se guardan juntos los lotes y `S`, si el estado sigue como se leyó.
+- **history:** cada lote se arma en su propia transacción `REPEATABLE READ READ ONLY` corta, cuando no hay otro lote
+  `history` pendiente: páginas por llave (`ReadPage`) desde la posición guardada, de una o más fuentes, hasta 4999
+  registros de datos y 4 MiB. Versión 1 en todo. El lote y la posición nueva se guardan juntos en otra transacción.
+- **época:** `startEpoch` fija `S0` en una transacción `REPEATABLE READ` que en esa misma transacción calcula la época,
+  descarta los lotes, borra lo que `S0` ve de la tabla de salida, guarda `S0` como la instantánea anterior, regresa
+  las secuencias a 1 y reinicia la carga (sugerencia 4). La usan `Link`, `CheckEpoch` (solo si cambió), `NewEpoch`
+  (con semilla nueva) y los armados cuando notan otra época en su instantánea.
+- **cola:** `Accepted` borra el lote y **solo sus** renglones de salida (C14); con el lote `complete: true` cierra la
+  carga y deja pendiente el corte posterior. `Split` divide para `payload_too_large`.
+
+### Decisiones
+
+- **N1-C-D1. La época se comprueba en la instantánea del armado.** La semilla se lee en la misma instantánea con que
+  se leen los registros (live y cada página de la carga); si la época calculada no es la guardada, no se arma nada y
+  empieza la época nueva. Así ningún lote sale con la época anterior y datos de una importación que ya cambió la
+  semilla. `startEpoch` calcula la época en la misma transacción que fija `S0`.
+- **N1-C-D2. Guardar solo si el estado no cambió.** El paso de guardar (otra transacción, como pide la guía) toma la
+  fila del estado `FOR UPDATE` y compara la época, la instantánea anterior y la secuencia (live) o la posición de la
+  carga (history); si cambió (vincular, desvincular, otra época, otro proceso), descarta lo armado y el ciclo
+  siguiente vuelve a leer. Las transacciones que escriben llevan `lock_timeout = 5s`; un mutex ordena las operaciones
+  del motor dentro del proceso. Ninguna operación abre una segunda conexión con otra transacción abierta (el pool
+  del envío tiene dos y una la ocupa el candado de sesión del trabajo).
+- **N1-C-D3. La carga lee todo por su llave, nunca por `ctid`.** Las 27 que cambian por su llave primaria (obligatorio);
+  las 25 que solo se agregan también (los dos libros por `sequence`): es exacto, ya lo da el serializador de la Fase A
+  y las llaves del historial anterior (`batch_id`, `legacy_id`/`position`) siguen el orden de la importación. No se
+  midió el costo de leer por llave UUID una tabla que solo se agrega con millones de renglones (por ejemplo `payments`);
+  la guía midió de 28 a 46 ms por página con 400 000 renglones y unos 0.5 s con 5 millones (No comprobado).
+- **N1-C-D4. Lotes de hasta 4 MiB sin comprimir.** Un lote de más de un registro no pasa de 4 MiB **sin comprimir**
+  (el límite del contrato para el cuerpo tal como viaja): cabe aunque se mandara sin gzip, y un 413 solo puede venir de
+  un límite menor en el camino. Un registro que solo pasara de ese tamaño va solo en su lote (hasta 32 MiB). Con el
+  libro de ventas (~1.2 KB por registro) un lote `history` lleva unos 3400 registros en lugar de 5000.
+- **N1-C-D5. Un lote `history` por transacción corta, con una o más fuentes.** «Una página es un lote» se tomó como
+  un lote por transacción: las tablas pequeñas comparten lote (menos lotes con el límite de uno por segundo). «Leída en
+  más de una página» = su lectura cruzó de una transacción a otra; esos tipos van en el corte posterior a la carga
+  (sin los cuatro de dinero, que ya van con sus sumas).
+- **N1-C-D6. El último lote nunca queda vacío.** Orden de la carga: los tipos que copian una tabla en el orden del
+  contrato (sin los de una fila ni los once `legacy_*`), `unit_cancellation`, los once `legacy_*` y al final
+  `establishment`, `inventory_settings` y `payment_settings` (las dos últimas las crean las migraciones 0006 y 0010).
+  Cuando un lote se llena, el motor mira si queda algo (lecturas de un registro en la misma instantánea): si no queda,
+  ese lote es el último (`complete: true`). Si aun así el último quedara vacío (un borrado entre dos transacciones),
+  vuelve a llevar la fila de `payment_settings` (repetida con versión 1 y el mismo contenido, no cambia nada).
+- **N1-C-D7. El historial anterior.** Si todos los lotes de `legacy_import_batches` están en `legacy_batches_complete`,
+  las once tablas se saltan sin leerse; si no, se leen y se omiten fila por fila las de los lotes completos (con un
+  tope de 50 páginas sin registros por transacción). `legacy_import_batches` viaja siempre. El corte del historial
+  (`records.LegacyCheckpoint`) va al final del último lote `history`, con 16 KiB reservados para él.
+- **N1-C-D8. `total_records`:** se calcula una vez por carga en su propia transacción: conteo exacto, salvo las tablas
+  con más de 200 000 renglones según las estadísticas (`reltuples`); `users` y `roles` sin soporte; las `legacy_*` solo
+  de los lotes que hay que mandar. Nunca menor que lo enviado; en el último lote, igual a lo enviado (100 %).
+- **N1-C-D9. Posiciones de salida.** Cada lote live guarda las posiciones de los registros que lleva; las de cambios
+  sin registro (la identidad de soporte, un tipo que no se envía, un registro que solo se agrega y ya no está) van en el
+  último lote, o se borran al guardar si no hubo lote. `Split` deja todas las posiciones y `complete` en la segunda
+  mitad (se borran cuando las dos se aceptaron), recodifica los pendientes posteriores con su secuencia + 1 conservando
+  su `batch_id` (nunca se enviaron: los lotes de un flujo salen de uno en uno) y no divide un lote de un registro.
+- **N1-C-D10. `open_accounts`:** versión = contador propio + 1 en cada foto incluida; el contador nunca baja (tampoco
+  al cambiar la época, que en la nube reemplaza sin comparar); la huella se borra al empezar una época para que la
+  primera foto salga siempre.
+- **N1-C-D11. Cortes, uno por armado como máximo:** el posterior a la carga (pendiente desde el 200 del lote
+  `complete: true`, en un armado live posterior), el de arranque (`BuildLive(startup=true)` lo pide; se recuerda en
+  memoria hasta el primer armado que se guarda y se evalúa con `records.StartupCheckpointDue`) o el diario
+  (`records.DailyCheckpointDue` con el último corte de cualquier clase). Ninguno mientras la carga no termina. El corte
+  es siempre el último registro del último lote de su instantánea.
+- **N1-C-D12. La semilla de la importación va antes de los locks de la operación.** Si el motor tiene un momento la
+  fila del estado, la importación lo espera sin tener tomados 7820148305/04/08; desde ahí hasta confirmar, el motor (o
+  quien escriba en `cloud_state`) espera a la importación, con su `lock_timeout`, y reintenta.
+- **N1-C-D13. Sin vinculación:** `CheckEpoch` solo guarda la época calculada (devuelve `false`); `NewEpoch` cambia la
+  semilla y la guarda; `Unlink` borra la vinculación, los lotes y la salida y reinicia el avance, pero conserva la
+  dirección y la época; `PurgeUnlinked` borra con `DELETE` (nunca `TRUNCATE`) los renglones confirmados.
+- **N1-C-D14. Lo pendiente se mira en la época vigente:** `Pending` y los armados ignoran lotes de otra época, y al
+  guardar se borran (solo podrían quedar si otro proceso guardó justo al cambiar la época).
+- **N1-C-D15. `State.Transactions`:** el inicio de la transacción abierta más vieja de la base y el de la más vieja que
+  ya escribió (`pg_stat_activity`, sesiones del mismo usuario, sin permisos especiales); solo esta última puede tener
+  renglones de salida sin confirmar.
+
+### API para el coordinador y la Fase E (cambios respecto de `interfaces.md`)
+
+Las firmas de `interfaces.md` se respetan. Además: `Options.Records` (nil = el paquete `records`), la interfaz
+`Records`, `State` con `HistoryProgress` y `OpenTransactions`, las constantes `ReasonLink` y `ReasonRestore`, y
+`epoch.Querier` (`QueryRow`).
+
+### Pruebas (resultado real)
+
+Con `iso.sh` (clúster aislado 55499, base desechable, `-race`) salvo donde se dice.
+
+| Prueba                                                                                                                                                                                                                                                         | Resultado                                                                                                                                                                                                                                                                        |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TestHistorySources`, `TestPartition`, `TestNewUUID`, `TestSameJSON` (sin base)                                                                                                                                                                                | PASS                                                                                                                                                                                                                                                                             |
+| `TestEngineLinkLoadAndLive`: sin vincular no sale nada; carga en varias páginas, la identidad de soporte no viaja, el corte posterior a la carga cuenta los tipos leídos en varias páginas y cuadra; cambios con su versión; lo deshecho no viaja; desvincular | PASS                                                                                                                                                                                                                                                                             |
+| `TestOutboxExactWithConcurrentWriters`: 10 escritores 5 s (catálogo, terminales, inventario con llave compuesta, operaciones de caja), una transacción larga de 2 s, 10 % deshechas                                                                            | PASS: 1309 confirmadas, 139 deshechas, 1956 renglones de salida confirmados en 256 lotes; cada uno en exactamente un lote con su registro y la versión correcta; ninguno deshecho; la nube igual a la base; 2089 muestras del vigilante sin ninguna escritura esperando al motor |
+| `TestInitialLoadWhileOperating`: carga de 2053 registros en 56 lotes con 6 escritores, cambios que viajan y que no, bajas y `VACUUM` entre lotes                                                                                                               | PASS: ningún registro dos veces por history, la nube igual a la base, ninguna escritura esperó                                                                                                                                                                                   |
+| `TestCheckpointMatchesWhatWasSent`: un corte por armado con escritores concurrentes                                                                                                                                                                            | PASS: 414 cortes comparados, todos cuadran; ninguno antes de cerrar la carga                                                                                                                                                                                                     |
+| `TestKeyReadingSurvivesCtidMoves` (`devices`, 6000 renglones)                                                                                                                                                                                                  | PASS: por llave 0 perdidos y 0 leídos dos veces; por rangos de `ctid` 603 perdidos y 15 dos veces (586 en otra corrida)                                                                                                                                                          |
+| `TestEpochRestoreFromBackup` (`pg_dump` y `pg_restore` a una base nueva del clúster aislado)                                                                                                                                                                   | PASS: la época cambia; se descartan el lote pendiente y los renglones del respaldo; carga completa con la época nueva; la base original conserva la suya                                                                                                                         |
+| `TestNewEpochAndSeedChangedByOthers`                                                                                                                                                                                                                           | PASS: `NewEpoch`; una semilla cambiada por otra transacción la nota el armado sin sacar lotes con la época anterior; un 200 de un lote descartado no hace nada; una semilla deshecha no cambia nada; `catalog_epoch` intacta                                                     |
+| `TestHistoryLegacyBatches`                                                                                                                                                                                                                                     | PASS                                                                                                                                                                                                                                                                             |
+| `TestSplitPayloadTooLarge`, `TestEngineTakesNoLocks` (con los once candados tomados por otra sesión y una venta abierta), `TestOpenTransactionAcrossS0`                                                                                                        | PASS                                                                                                                                                                                                                                                                             |
+| `TestEngineWithRealRecords` (registros de la Fase D: revisión de la nube de todos los registros, corte posterior a la carga y de arranque)                                                                                                                     | PASS                                                                                                                                                                                                                                                                             |
+| Paquete `internal/cloudsync/engine` completo                                                                                                                                                                                                                   | `ok` 35.7 s                                                                                                                                                                                                                                                                      |
+| `TestLegacyImportRenewsCloudEpoch` y el paquete `internal/legacyimport` completo                                                                                                                                                                               | PASS; `ok` 15.0 s                                                                                                                                                                                                                                                                |
+| `TestStageN1Upgrade`, `TestCloudOutboxTriggerBehavior`; `TestCloudAppendOnlyTablesNeverUpdated` (sin base)                                                                                                                                                     | PASS                                                                                                                                                                                                                                                                             |
+| `gofmt`, `go vet ./...`, `GOOS=windows GOARCH=amd64 go build ./...`, `GOOS=windows go vet` (con y sin `-tags=integration`) de `cloudsync/...`, `legacyimport` y `database`; `./scripts/dev.sh format` y `format-check`                                         | Sin hallazgos ni cambios                                                                                                                                                                                                                                                         |
+
+### No comprobado
+
+- El costo de leer por llave UUID una tabla grande que solo se agrega (N1-C-D3).
+- La memoria de un armado live después de una caída larga de la nube: todos los registros de la diferencia se arman y
+  se guardan en una sola transacción (lo pide la guía); con cientos de miles de cambios pendientes puede ocupar cientos
+  de MiB.
+- `unit_cancellation` de verdad a través del motor (con unidades canceladas reales): el motor se probó con registros de
+  prueba; la Fase D probó los registros.
+- Las sumas de los cortes en la nube simulada: compara solo conteos (las pruebas no tienen dinero); las sumas las probó
+  la Fase D.
+- Reinstalar PostgreSQL (otro `system_identifier`): solo se probó la restauración en el mismo clúster.
+- Todo contra la nube local (Fase F).
