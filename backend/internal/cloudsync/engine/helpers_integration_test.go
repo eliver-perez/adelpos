@@ -364,8 +364,10 @@ type sentRecord struct {
 // registro como la nube (CheckRecord: sin cuarentena ni columnas descartadas) y compara cada corte con lo que tiene
 // aplicado hasta su posición en el lote (12.3 y 12.4).
 type cloudSim struct {
-	t           *testing.T
-	mu          sync.Mutex
+	t  *testing.T
+	mu sync.Mutex
+	// strict revisa también los registros que arma el punto de venta (con los registros propios de verdad).
+	strict      bool
 	epoch       string
 	last        map[string]int64
 	records     map[simKey]simRecord
@@ -429,10 +431,15 @@ func (s *cloudSim) apply(batch *Batch, positions []int64) {
 		key := simKey{record.Type, record.ID}
 		s.sent = append(s.sent, sentRecord{stream: parsed.Stream, sequence: parsed.Sequence, record: record, positions: positions})
 		if record.Type == contract.TypeLedgerCheckpoint {
+			if s.strict {
+				if checked := contract.CheckRecord(&record); checked.Problem != nil {
+					s.t.Fatalf("el corte iría a cuarentena: %+v", checked.Problem)
+				}
+			}
 			s.checkpoints = append(s.checkpoints, s.compare(parsed.Stream, record))
 			continue
 		}
-		if rt := contract.LookupRecordType(record.Type); rt != nil && rt.CopiesTable() {
+		if rt := contract.LookupRecordType(record.Type); rt != nil && (rt.CopiesTable() || s.strict) {
 			checked := contract.CheckRecord(&record)
 			if checked.Problem != nil || len(checked.Dropped) > 0 {
 				s.t.Fatalf("%s %s iría a cuarentena: %+v %v", record.Type, record.ID, checked.Problem, checked.Dropped)
