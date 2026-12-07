@@ -445,3 +445,113 @@ build ./...` y `GOOS=windows` vet de `licensing` (con y sin `-tags=integration`)
 ### No comprobado
 
 - No se corrió el resto de los paquetes de integración ni las pruebas de Windows (solo `GOOS=windows` build y vet).
+
+---
+
+## Fase D: registros propios (`unit_cancellation`, `open_accounts`, `ledger_checkpoint`) y cuándo toca cada corte
+
+Rama `etapa-n1-d` (sobre A + B fusionadas, `f7f812c8`), último commit `52f2eb62`. Sin sección en la migración 0033: el
+paquete solo lee.
+
+### Qué se hizo
+
+| Archivo                                          | Qué                                                                                                                                                                                                                           |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backend/internal/cloudsync/records/doc.go`      | Reglas del paquete: solo lee con la `pgx.Tx` que recibe (la `REPEATABLE READ READ ONLY` del envío), ningún candado, ninguna escritura, nada de red; «data» solo con `contract.EncodeData`; no importa `engine` ni `cloudsync` |
+| `records/cancellations.go`                       | `UnitCancellations`, `UnitCancellationPage`, `CountUnitCancellations`: un `unit_cancellation` por unidad cancelada, con los 28 campos del contrato §10.1                                                                      |
+| `records/open_accounts.go`                       | `OpenAccounts`: la foto de «En curso» con `payments.AccountStandingSQL` y su huella                                                                                                                                           |
+| `records/checkpoint.go`                          | `Checkpoint` (cuatro tablas de dinero más el conteo que pida el motor) y `LegacyCheckpoint` (lote vigente del historial)                                                                                                      |
+| `records/schedule.go`                            | `DailyOffset`, `DailyCheckpointDue`, `StartupCheckpointDue`                                                                                                                                                                   |
+| `backend/internal/tableunions/sql.go`            | `UnionIDAtSQL`: el id de la unión de una mesa en un instante, con la misma regla que `UnionNameAtSQL`                                                                                                                         |
+| `records/schedule_test.go`                       | Retraso fijo contra los tres ejemplos del simulador de la nube; la hora del corte diario (zona, inicio a las 23:30, adelanto de horario); el de arranque                                                                      |
+| `records/fixture_integration_test.go`            | Fixture propio: base desde cero y la API real (`administration.Service` por HTTP), como el de `reports`                                                                                                                       |
+| `records/cancellations_integration_test.go`      | Los tres caminos, dos versiones activas, uniones, la receta sin historia, los dos reportes y la unidad sin evento                                                                                                             |
+| `records/snapshot_integration_test.go`           | `open_accounts` contra «En curso» y el cajero, la huella, el corte contra conteos y sumas a mano, su instantánea, el historial y el corte diario desde la base                                                                |
+| `scripts/database.py`, `scripts/windows/dev.mjs` | `./internal/cloudsync/records` en las listas de integración                                                                                                                                                                   |
+
+**`unit_cancellation`.** Producto, código, variante y categoría con la receta del libro de ventas
+(`payments/recognition.go`: `quote_line` de la versión de la unidad y `pricing_snapshot` del pedido de esa versión, leído
+una vez por pedido y producto); importes, `cancelled_at` y `released_to_kitchen` de las tablas; motivo, autor, terminal,
+`authorized_by` y `event_kind` del evento. `event_id`, `quantity_before` (por versión), la mesa y la unión salen de
+`app.cancellation_lines` (Fase B, unida por `version_id` y la unidad en `unit_ids`); sin fila, de la receta de
+«Modificaciones de cantidades»: el último evento de la cuenta que nombra la unidad, `before.units` (`item.modified`), el
+renglón de `before.lines` de su versión (`account.cancelled`) o `restaurant_operations.response` más las retiradas
+(`item.cancelled`); la mesa actual de la cuenta y la unión de la hora del evento.
+
+### Decisiones
+
+- **N1-D-D1. Las firmas son las de `interfaces.md`, sin cambios.** Todas reciben `pgx.Tx`. `UnitCancellations`,
+  `Checkpoint` y `LegacyCheckpoint` devuelven registros con `Version: 1` (solo se agregan); `OpenAccounts`, con
+  `Version: 0` (la pone el motor).
+- **N1-D-D2. La unión de la hora del evento con un fragmento nuevo, `tableunions.UnionIDAtSQL`.** Para que el id y el
+  nombre de la unión de una cancelación anterior a la etapa digan la misma unión que `UnionNameAtSQL` (la que muestra el
+  reporte). Solo se agrega una función; nada existente cambia.
+- **N1-D-D3. Una unidad cancelada sin evento viaja igual, con los campos del evento en null.** No la deja ningún camino
+  (RC2 §3), pero si existiera, omitirla haría que el conteo del corte no cuadrara por una razón invisible, e inventar
+  los campos está prohibido. Así la nube la pone en cuarentena (`missing_column`), que es la señal del defecto, y el
+  conteo sigue siendo el de las unidades canceladas (barato y exacto).
+- **N1-D-D4. «Reabierta» y «Pagada sin entregar» se copian de `reports/sales_progress.go`** en lugar de importar el
+  paquete de reportes desde el envío. La prueba compara la foto con los filtros «Reabiertas» y «Pagadas sin entregar» del
+  reporte, así que una divergencia falla. `total`, `paid`, `balance` y `units` sí son `payments.AccountStandingSQL`.
+- **N1-D-D5. El corte lleva las sumas que sugiere la guía §11**: `sales_recognitions` `net` y `tax` con
+  `max_sequence` (0 con el libro vacío, como lo calcula la nube), `payments` `amount` y `tip`, `payment_refunds`
+  `amount` y `cash_movements` `net_amount`. Las sumas son la suma de PostgreSQL con `::text` (exactas, sin exponente).
+  `countTypes` son nombres de tipos del contrato: los repetidos y las cuatro de dinero cuentan una vez; se acepta
+  cualquier tipo que copie una tabla y `unit_cancellation`; `open_accounts`, `ledger_checkpoint` o un nombre
+  desconocido son un error del programa. `users` y `roles` sin la identidad de soporte (la regla del serializador del
+  contrato, copiada porque es interna de `contract`; la prueba la compara con `ReadPage`). Una tabla `legacy_*` con
+  `batch_id` se cuenta solo en el lote vigente (`status = 'completed'`), contra lo que la nube la compara.
+- **N1-D-D6. El corte del historial lleva el `batch_id` del lote vigente** (como el simulador de la nube): la nube
+  compara exactamente las filas de ese lote, aunque no se hayan reenviado en esta época. Sumas `net` y `tax`
+  (`legacy_sales_recognitions`) y `amount` (`legacy_payments`); sin `max_sequence`. `ok=false` si no hay lote vigente.
+- **N1-D-D7. El corte diario toca si el último corte (de cualquier clase) es anterior al momento diario más reciente
+  que ya pasó**: el inicio del día comercial de ahora (`businessday`, con los cambios de horario) más el retraso, o el
+  del día anterior si el de hoy no ha llegado. Así un corte de arranque o de carga después de esa hora cuenta como el
+  del día, y uno que no salió ayer sale en cuanto se puede. Sin ningún corte, los dos (`DailyCheckpointDue` y
+  `StartupCheckpointDue`) dicen que toca; el de arranque, solo con más de 24 horas exactas.
+- **N1-D-D8. La huella de `open_accounts`** es el SHA-256 de «data» con `taken_at` fijo en el instante cero; las cuentas
+  van por apertura y id, así que la misma foto da los mismos bytes.
+- **N1-D-D9. Ids y páginas de `unit_cancellation`.** Un id que no es un UUID en minúsculas es `ErrInvalidRecordID`
+  (como `ReadByID`); los repetidos cuentan una vez, en el orden pedido. La página sigue la llave primaria desde el
+  cursor (dos consultas, sin `$1 IS NULL OR`); cada unidad leída produce un registro, así que una página corta es la
+  última. Sin índice nuevo: el recorrido completo pasa una vez por la llave primaria.
+
+### Pruebas (resultados reales)
+
+- `go test -count=1 ./internal/cloudsync/records`: `ok` (`TestDailyOffsetMatchesTheCloudSimulator` con 14, 107 y 7
+  minutos del simulador, `TestDailyCheckpointDue`, `TestStartupCheckpointDue`). `./internal/tableunions` y
+  `./internal/cloudsync/contract`: `ok`.
+- `iso.sh … fd ./internal/cloudsync/records -count=1 -v` (con `-race`, clúster aislado 55499): **PASS**, 12.8 s.
+  - `TestStageN1UnitCancellations`: los tres caminos por las rutas reales (cancelar en una unión y mover la cuenta;
+    reducir hamburguesas con variante y mover la cuenta; cancelar una cuenta con la misma partida en dos versiones
+    activas, 3 y 2, en una unión); una cancelación sin fila de historia; una para llevar programada (sin liberar a
+    cocina). Todos los campos contra la base; por id (repetidas, inexistente, activa) y por páginas de 4 con el mismo
+    resultado; ninguno a cuarentena ni con columnas descartadas. Coinciden renglón por renglón con «Modificaciones de
+    cantidades» (un renglón por `event_id` y `version_id`: cantidad anterior, nueva, diferencia, importe, lugar,
+    motivo, quién, terminal, liberadas) y con «Productos cancelados». Sin ninguna fila de historia, la receta da el
+    mismo evento, versión y cantidad anterior en los tres caminos, la mesa actual y la unión de la hora del evento, y
+    sigue coincidiendo con el reporte. La unidad sin evento viaja con null y cae en `missing_column`.
+  - `TestStageN1OpenAccountsAndCheckpoint`: foto vacía (`"accounts":[]`); cinco cuentas abiertas (abonada, en una
+    unión, para llevar pagada sin entregar, reabierta por una devolución, para llevar sin cobro) y una cerrada fuera;
+    lugar, unidades, total, pagado y saldo iguales a «En curso» y a `payments/accounts/{id}`; los filtros «Reabiertas»
+    y «Pagadas sin entregar» dan las mismas cuentas. La huella no cambia con otra hora ni con cambios ajenos, sí con un
+    abono y al cerrar una cuenta. El corte cuadra con conteos y sumas hechos en Go renglón por renglón, `max_sequence`
+    y el conteo de `users`, `roles` y `restaurant_accounts` igual a lo que viaja por `ReadPage` (sin `sa`); en la misma
+    transacción no ve un pago ni una cancelación de otra terminal, y en una nueva sí. El historial: sin lote,
+    `ok=false`; con un lote reemplazado (sus filas dejadas a propósito) y uno vigente, cuenta y suma solo el vigente con
+    su `batch_id`. El corte diario lee la hora de inicio y la zona: 06:47 en Monterrey por omisión; 08:17 en Tijuana con
+    inicio a las 06:30. Ninguna llamada tomó candados consultivos (comprobado en `pg_locks` dentro de cada transacción).
+- `go vet ./...`, `GOOS=windows GOARCH=amd64 go build ./...`, `GOOS=windows go vet` de `records` y `tableunions` (con y
+  sin `-tags=integration`): sin errores. `./scripts/dev.sh format` y `format-check`: limpios; md5 de `docs/etapas/`
+  igual antes y después.
+
+### No comprobado
+
+- El rendimiento con volumen: una página de 5000 `unit_cancellation` lee el `pricing_snapshot` una vez por pedido
+  distinto; el corte recorre las cuatro tablas completas (la guía midió 0.25 a 0.64 s con 2.85 millones de renglones,
+  no aquí).
+- El atraso de horario (la hora repetida) en el corte diario: solo se probó el adelanto; la regla es la de
+  `businessday`.
+- El uso desde el motor (Fase C) y el trabajo de envío (Fase E), y la comparación real de la nube (resultado `match`):
+  queda para la Fase F contra la nube local.
+- Windows: solo compilación y `vet` desde macOS.
