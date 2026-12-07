@@ -170,7 +170,8 @@ func TestManagerWritesDoNotWaitForRequestConnections(t *testing.T) {
 	})
 
 	t.Run("importar un desbloqueo de hora (license/time-unlock)", func(t *testing.T) {
-		requests := requestPool(t, testDatabase(t))
+		// Sin la hora real en la base, para que la hora confiable adelantada sea unlockFuture (testDatabaseInHarnessTime).
+		requests := requestPool(t, testDatabaseInHarnessTime(t))
 		h := newHarness(t)
 		manager, signaling, probe := managerWithOwnPool(t, h, requests)
 		h.accept(manager, unlockLicenseName)
@@ -178,8 +179,8 @@ func TestManagerWritesDoNotWaitForRequestConnections(t *testing.T) {
 		h.clock.set(unlockFuture.Format(time.RFC3339))
 		manager.tick(context.Background())
 		h.clock.set("2026-11-30T18:05:00Z")
-		if !manager.Clock().Blocked {
-			t.Fatal("preparación: la hora confiable quedó adelantada")
+		if !manager.Clock().Blocked || !manager.TrustedTime().Equal(unlockFuture) {
+			t.Fatalf("preparación: la hora confiable quedó adelantada en unlockFuture: %s", manager.TrustedTime())
 		}
 		// Las peticiones esperan desde la primera escritura del desbloqueo (la copia de la hora, paso 1 de L2-D13). Su
 		// lectura de los unlock_id usados va antes, sin el mutex, y tampoco puede esperar a las peticiones.
