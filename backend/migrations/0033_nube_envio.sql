@@ -561,3 +561,56 @@ CREATE TABLE app.cancellation_lines (
 CREATE INDEX cancellation_lines_version_idx ON app.cancellation_lines (version_id);
 COMMENT ON TABLE app.cancellation_lines IS
     'Historia de las cancelaciones de unidades (etapa N1): una fila por evento y versión, con la mesa de ese momento';
+
+-- =====================================================================================================================
+-- Fase E · Estado del trabajo de envío y permiso «Administrar Reportes en línea» (§7 y §8 de la especificación; guía
+--          1.3, 2, 9 y 10; contrato 7.2, 14 y 15; decisiones N1-E-D1 a N1-E-D12)
+-- =====================================================================================================================
+
+-- 1. El estado propio del trabajo de envío (internal/cloudsync/store.go), en la fila única de cloud_state. El resto de la
+--    fila (la vinculación, la época, las secuencias y la carga inicial) es del motor. Vive en la base, como el del motor:
+--    al restaurar un respaldo vuelve el de entonces.
+--    - last_sync_at: el último lote con 200 («Última sincronización», guía 1.3); last_contact_at, la última respuesta 200
+--      de la nube a cualquier llamada.
+--    - last_error_*: el último error (su código, el texto que mandó la nube, ya para mostrarse, y cuándo).
+--    - paused_until y pause_reason: la espera vigente (espera creciente de 30 s a 30 min, Retry-After, una hora con
+--      cloud_inactive o account_suspended); retry_attempts cuenta las fallas seguidas de la espera creciente.
+--    - stopped_code: dejó de enviar del todo (installation_not_linked, installation_unlinked o epoch_superseded) hasta
+--      vincular otra vez o desconectar; live_stopped_code e history_stopped_code: ese flujo está detenido
+--      (sequence_conflict o batch_id_conflict) hasta una época nueva. Ningún error borra un lote: solo un 200.
+--    - cloud_status: el objeto «cloud» de la última respuesta (contrato 15.3), tal como llegó; clock_warning, su aviso
+--      de hora (contrato 14); quarantined_records, data.quarantined_records.
+--    - license_delivered_sha256: la licencia que la nube ya tiene (la presentada al vincular, o un 200 de PUT /license);
+--      la vigente del gestor se entrega cuando es otra. license_rejected_*: la última que la nube rechazó
+--      (license_rejected), que no se vuelve a intentar; la licencia del restaurante no cambia.
+ALTER TABLE app.cloud_state
+    ADD COLUMN last_sync_at timestamptz,
+    ADD COLUMN last_contact_at timestamptz,
+    ADD COLUMN last_error_code text,
+    ADD COLUMN last_error_message text,
+    ADD COLUMN last_error_at timestamptz,
+    ADD COLUMN paused_until timestamptz,
+    ADD COLUMN pause_reason text,
+    ADD COLUMN retry_attempts integer NOT NULL DEFAULT 0 CHECK (retry_attempts >= 0),
+    ADD COLUMN stopped_code text,
+    ADD COLUMN live_stopped_code text,
+    ADD COLUMN history_stopped_code text,
+    ADD COLUMN cloud_status jsonb CHECK (jsonb_typeof(cloud_status) = 'object'),
+    ADD COLUMN clock_warning boolean NOT NULL DEFAULT false,
+    ADD COLUMN quarantined_records bigint NOT NULL DEFAULT 0 CHECK (quarantined_records >= 0),
+    ADD COLUMN license_delivered_sha256 text CHECK (license_delivered_sha256 ~ '^[0-9a-f]{64}$'),
+    ADD COLUMN license_rejected_sha256 text CHECK (license_rejected_sha256 ~ '^[0-9a-f]{64}$'),
+    ADD COLUMN license_rejected_reason text,
+    ADD CONSTRAINT cloud_state_pause_check CHECK ((paused_until IS NULL) = (pause_reason IS NULL)),
+    ADD CONSTRAINT cloud_state_error_check CHECK ((last_error_at IS NULL) = (last_error_code IS NULL));
+
+-- 2. «Administrar Reportes en línea» (N1-E-D4): vincular la sucursal con ADEL POS Cloud, ver el estado del envío y
+--    desconectarla (rutas cloud/*, administration/cloud.go). Solo lo recibe el rol Administrador de fábrica
+--    (administrator), como license.manage: ningún otro rol de fábrica lo lleva, tampoco el alcance de mesero. En una
+--    instalación nueva los roles nacen en el asistente, después de las migraciones, y el asistente le da al
+--    administrador todos los permisos (setup.go). Se registra también en Go (administration.Permissions) con la misma
+--    descripción.
+INSERT INTO app.permissions(key, description) VALUES
+    ('cloud.manage', 'Administrar Reportes en línea');
+INSERT INTO app.role_permissions(role_id, permission_key)
+SELECT id, 'cloud.manage' FROM app.roles WHERE code = 'administrator';

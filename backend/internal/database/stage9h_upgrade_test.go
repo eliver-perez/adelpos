@@ -103,8 +103,8 @@ var stage9HLegacyTables = []string{"legacy_import_batches", "legacy_id_map", "le
 // comprueba en stagek1_upgrade_test.go, lo de la 0031 (etapa M1: las tablas de uniones y grupos y el permiso
 // restaurant.tables.join con sus concesiones), que se comprueba en stagem1_upgrade_test.go, la tabla
 // license_used_unlocks de la 0032 (etapa L2, Fase B), que se comprueba en stagel2_upgrade_test.go, y las tablas de la
-// nube de la 0033 (etapa N1, Fase B: cloud_outbox, cloud_state, cloud_batches y cancellation_lines), que se comprueban
-// en stagen1_upgrade_test.go.
+// nube de la 0033 (etapa N1, Fase B: cloud_outbox, cloud_state, cloud_batches y cancellation_lines) y su permiso
+// cloud.manage (Fase E), que se comprueban en stagen1_upgrade_test.go.
 func stage9HRowCounts(ctx context.Context, t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `SELECT table_name FROM information_schema.tables WHERE table_schema = 'app'
@@ -131,9 +131,9 @@ func stage9HRowCounts(ctx context.Context, t *testing.T, pool *pgxpool.Pool) str
 		filter := ""
 		switch name {
 		case "permissions":
-			filter = " WHERE key NOT IN ('waiter_devices.use','license.manage','restaurant.tables.join')"
+			filter = " WHERE key NOT IN ('waiter_devices.use','license.manage','restaurant.tables.join','cloud.manage')"
 		case "role_permissions":
-			filter = " WHERE permission_key NOT IN ('waiter_devices.use','license.manage','restaurant.tables.join')"
+			filter = " WHERE permission_key NOT IN ('waiter_devices.use','license.manage','restaurant.tables.join','cloud.manage')"
 		}
 		var count int
 		if err := pool.QueryRow(ctx, "SELECT count(*) FROM app."+name+filter).Scan(&count); err != nil {
