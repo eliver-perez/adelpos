@@ -274,6 +274,7 @@ func checkStageN1PhaseE(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 	if err := pool.QueryRow(ctx, `SELECT last_sync_at IS NULL AND last_contact_at IS NULL AND last_error_code IS NULL
             AND last_error_message IS NULL AND last_error_at IS NULL AND paused_until IS NULL AND pause_reason IS NULL
             AND retry_attempts = 0 AND stopped_code IS NULL AND live_stopped_code IS NULL AND history_stopped_code IS NULL
+            AND streams_stopped_epoch IS NULL
             AND cloud_status IS NULL AND NOT clock_warning AND quarantined_records = 0
             AND license_delivered_sha256 IS NULL AND license_rejected_sha256 IS NULL AND license_rejected_reason IS NULL
         FROM app.cloud_state`).Scan(&empty); err != nil || !empty {

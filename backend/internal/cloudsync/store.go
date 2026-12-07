@@ -35,9 +35,10 @@ type syncState struct {
 	// que alguien actúe (vincular otra vez, desconectar o soporte).
 	StoppedCode string
 	// LiveStoppedCode y HistoryStoppedCode: ese flujo está detenido (sequence_conflict o batch_id_conflict) hasta una
-	// época nueva.
+	// época nueva; StoppedEpoch es la época en que se detuvo (con otra, ya no aplica, la empiece quien la empiece).
 	LiveStoppedCode    string
 	HistoryStoppedCode string
+	StoppedEpoch       string
 	// Cloud es el objeto «cloud» de la última respuesta (contrato 15.3), tal como llegó; ClockWarning, su «clock.warning»;
 	// QuarantinedRecords, data.quarantined_records.
 	Cloud              json.RawMessage
@@ -63,8 +64,11 @@ type pgStore struct {
 	pool *pgxpool.Pool
 }
 
-// storeTimeout limita cada lectura o escritura del estado.
-const storeTimeout = 10 * time.Second
+// storeTimeout limita cada lectura o escritura del estado; storeLockTimeout, la espera de la fila de cloud_state.
+const (
+	storeTimeout     = 10 * time.Second
+	storeLockTimeout = "5s"
+)
 
 func (store pgStore) Load(ctx context.Context) (syncState, error) {
 	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
@@ -73,12 +77,13 @@ func (store pgStore) Load(ctx context.Context) (syncState, error) {
 	var cloud []byte
 	err := store.pool.QueryRow(ctx, `SELECT last_sync_at, last_contact_at, coalesce(last_error_code,''),
             coalesce(last_error_message,''), last_error_at, paused_until, coalesce(pause_reason,''), retry_attempts,
-            coalesce(stopped_code,''), coalesce(live_stopped_code,''), coalesce(history_stopped_code,''), cloud_status,
+            coalesce(stopped_code,''), coalesce(live_stopped_code,''), coalesce(history_stopped_code,''),
+            coalesce(streams_stopped_epoch,''), cloud_status,
             clock_warning, quarantined_records, coalesce(license_delivered_sha256,''),
             coalesce(license_rejected_sha256,''), coalesce(license_rejected_reason,'')
         FROM app.cloud_state`).Scan(&state.LastSyncAt, &state.LastContactAt, &state.LastErrorCode,
 		&state.LastErrorMessage, &state.LastErrorAt, &state.PausedUntil, &state.PauseReason, &state.RetryAttempts,
-		&state.StoppedCode, &state.LiveStoppedCode, &state.HistoryStoppedCode, &cloud, &state.ClockWarning,
+		&state.StoppedCode, &state.LiveStoppedCode, &state.HistoryStoppedCode, &state.StoppedEpoch, &cloud, &state.ClockWarning,
 		&state.QuarantinedRecords, &state.LicenseDeliveredSHA256, &state.LicenseRejectedSHA256, &state.LicenseRejectedReason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return state, errors.New("falta la fila del estado de la nube")
@@ -96,17 +101,31 @@ func (store pgStore) Save(ctx context.Context, state syncState) error {
 	if len(state.Cloud) > 0 {
 		cloud = string(state.Cloud)
 	}
-	_, err := store.pool.Exec(ctx, `UPDATE app.cloud_state SET last_sync_at=$1, last_contact_at=$2,
+	// Una transacción corta, sin ningún candado consultivo y con lock_timeout: la fila de cloud_state también la toma la
+	// importación del historial (que cambia la semilla y después pide los candados de la operación), y esta escritura
+	// nunca debe esperarla más de unos segundos.
+	tx, err := store.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '"+storeLockTimeout+"'"); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE app.cloud_state SET last_sync_at=$1, last_contact_at=$2,
             last_error_code=NULLIF($3,''), last_error_message=NULLIF($4,''), last_error_at=$5, paused_until=$6,
             pause_reason=NULLIF($7,''), retry_attempts=$8, stopped_code=NULLIF($9,''), live_stopped_code=NULLIF($10,''),
-            history_stopped_code=NULLIF($11,''), cloud_status=$12::jsonb, clock_warning=$13, quarantined_records=$14,
-            license_delivered_sha256=NULLIF($15,''), license_rejected_sha256=NULLIF($16,''),
-            license_rejected_reason=NULLIF($17,''), updated_at=now()`,
+            history_stopped_code=NULLIF($11,''), streams_stopped_epoch=NULLIF($18,''), cloud_status=$12::jsonb,
+            clock_warning=$13, quarantined_records=$14, license_delivered_sha256=NULLIF($15,''),
+            license_rejected_sha256=NULLIF($16,''), license_rejected_reason=NULLIF($17,''), updated_at=now()`,
 		state.LastSyncAt, state.LastContactAt, state.LastErrorCode, truncate(state.LastErrorMessage, 500),
 		state.LastErrorAt, state.PausedUntil, state.PauseReason, state.RetryAttempts, state.StoppedCode,
 		state.LiveStoppedCode, state.HistoryStoppedCode, cloud, state.ClockWarning, state.QuarantinedRecords,
-		state.LicenseDeliveredSHA256, state.LicenseRejectedSHA256, state.LicenseRejectedReason)
-	return err
+		state.LicenseDeliveredSHA256, state.LicenseRejectedSHA256, state.LicenseRejectedReason, state.StoppedEpoch)
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // truncate corta un texto a un máximo de caracteres (el mensaje de la nube se guarda para mostrarlo).

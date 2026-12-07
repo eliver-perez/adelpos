@@ -577,7 +577,8 @@ COMMENT ON TABLE app.cancellation_lines IS
 --      cloud_inactive o account_suspended); retry_attempts cuenta las fallas seguidas de la espera creciente.
 --    - stopped_code: dejó de enviar del todo (installation_not_linked, installation_unlinked o epoch_superseded) hasta
 --      vincular otra vez o desconectar; live_stopped_code e history_stopped_code: ese flujo está detenido
---      (sequence_conflict o batch_id_conflict) hasta una época nueva. Ningún error borra un lote: solo un 200.
+--      (sequence_conflict o batch_id_conflict) hasta una época nueva (streams_stopped_epoch es la época en que se
+--      detuvo: con otra ya no aplica). Ningún error borra un lote: solo un 200.
 --    - cloud_status: el objeto «cloud» de la última respuesta (contrato 15.3), tal como llegó; clock_warning, su aviso
 --      de hora (contrato 14); quarantined_records, data.quarantined_records.
 --    - license_delivered_sha256: la licencia que la nube ya tiene (la presentada al vincular, o un 200 de PUT /license);
@@ -595,6 +596,7 @@ ALTER TABLE app.cloud_state
     ADD COLUMN stopped_code text,
     ADD COLUMN live_stopped_code text,
     ADD COLUMN history_stopped_code text,
+    ADD COLUMN streams_stopped_epoch text,
     ADD COLUMN cloud_status jsonb CHECK (jsonb_typeof(cloud_status) = 'object'),
     ADD COLUMN clock_warning boolean NOT NULL DEFAULT false,
     ADD COLUMN quarantined_records bigint NOT NULL DEFAULT 0 CHECK (quarantined_records >= 0),

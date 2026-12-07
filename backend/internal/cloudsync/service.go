@@ -122,6 +122,8 @@ type Service struct {
 	// unsupported_media_type, method_not_allowed, not_found, signature_invalid, una respuesta inesperada): no se
 	// reintentan en este proceso; al reiniciar el servidor se vuelve a intentar. La llave es «live», «history» o «all».
 	programStops map[string]programStop
+	// programEpoch es la época en que se detuvo un flujo por un error del programa: con otra, esas paradas ya no aplican.
+	programEpoch string
 	// startupCheckpoint: el siguiente BuildLive es el primero desde que arrancó (el corte de arranque).
 	startupCheckpoint bool
 	// statusChecked: ya se consultó GET /status después de arrancar (revisión de la licencia de la nube).
@@ -277,4 +279,29 @@ func (service *Service) clearProgramStops() {
 	service.mutex.Lock()
 	defer service.mutex.Unlock()
 	service.programStops = map[string]programStop{}
+}
+
+// noteProgramEpoch anota la época de las paradas del programa de un flujo.
+func (service *Service) noteProgramEpoch(epoch string) {
+	service.mutex.Lock()
+	defer service.mutex.Unlock()
+	service.programEpoch = epoch
+}
+
+// clearStreamStopsOfOtherEpoch quita las paradas de un flujo que son de otra época (la empezara quien la empezara: el
+// trabajo, el motor al armar, la importación del historial o vincular).
+func (service *Service) clearStreamStopsOfOtherEpoch(run *cycleRun) {
+	epoch := run.engine.Epoch
+	if (run.state.LiveStoppedCode != "" || run.state.HistoryStoppedCode != "") && run.state.StoppedEpoch != epoch {
+		service.logger.Info("cloud_sync_stream_stops_cleared", "reason", "epoch_changed")
+		run.state.LiveStoppedCode, run.state.HistoryStoppedCode, run.state.StoppedEpoch = "", "", ""
+		run.dirty = true
+	}
+	service.mutex.Lock()
+	defer service.mutex.Unlock()
+	if service.programEpoch != "" && service.programEpoch != epoch {
+		delete(service.programStops, "live")
+		delete(service.programStops, "history")
+		service.programEpoch = ""
+	}
 }

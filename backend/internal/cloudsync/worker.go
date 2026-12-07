@@ -91,6 +91,7 @@ func (service *Service) runCycle(ctx context.Context) time.Duration {
 			}
 		}
 	}()
+	service.clearStreamStopsOfOtherEpoch(run)
 	if run.state.StoppedCode != "" {
 		// Dejó de enviar: hace falta vincular otra vez, desconectar o la indicación de soporte.
 		return interval
@@ -165,6 +166,7 @@ func (service *Service) resetForNewEpoch(run *cycleRun) {
 	if run.state.LiveStoppedCode != "" || run.state.HistoryStoppedCode != "" {
 		run.state.LiveStoppedCode = ""
 		run.state.HistoryStoppedCode = ""
+		run.state.StoppedEpoch = ""
 		run.dirty = true
 	}
 }

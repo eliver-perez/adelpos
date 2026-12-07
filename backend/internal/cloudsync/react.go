@@ -110,6 +110,7 @@ func (service *Service) react(ctx context.Context, run *cycleRun, err error, bat
 		} else {
 			run.state.LiveStoppedCode = code
 		}
+		run.state.StoppedEpoch = batch.Epoch
 		service.noteError(run, code, message)
 		// El otro flujo sigue (contrato 8.4: se detiene ese flujo).
 		return outcome{resume: true}
@@ -131,6 +132,10 @@ func (service *Service) react(ctx context.Context, run *cycleRun, err error, bat
 		}
 		service.logger.Warn("cloud_batch_split", "stream", batch.Stream, "sequence", batch.Sequence, "records", batch.RecordCount,
 			"local", apiError.Local)
+		if batch.RecordCount < 2 {
+			// Un lote de un solo registro no se puede dividir: un error del programa en ese flujo.
+			return service.programError(run, apiError, batch)
+		}
 		if err := service.engine.Split(ctx, batch); err != nil {
 			service.logger.Error("cloud_batch_split_failed", "reason", err.Error())
 			return service.backoff(run, code, message, 0)
@@ -181,6 +186,9 @@ func (service *Service) programError(run *cycleRun, apiError *client.APIError, b
 	service.logger.Error("cloud_sync_program_error", "code", apiError.Code, "http_status", apiError.HTTPStatus,
 		"scope", scope, "field", field)
 	service.setProgramStop(scope, apiError.Code, apiError.Message)
+	if batch != nil {
+		service.noteProgramEpoch(batch.Epoch)
+	}
 	service.noteError(run, apiError.Code, apiError.Message)
 	if batch != nil {
 		return outcome{resume: true}

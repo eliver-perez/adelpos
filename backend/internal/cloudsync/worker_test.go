@@ -445,3 +445,47 @@ func TestRunStopsAndWakes(t *testing.T) {
 		t.Fatal("sin motor, Run no terminó")
 	}
 }
+
+// Un flujo detenido por un conflicto vuelve a enviar en cuanto la época es otra, la empiece quien la empiece (aquí, como
+// la importación del historial: el motor cambia la época sin que CheckEpoch lo diga). Un lote de un solo registro con
+// payload_too_large no se puede dividir: error del programa en ese flujo.
+func TestStreamStopsEndWithTheEpoch(t *testing.T) {
+	h := newHarness(t, 0)
+	h.link()
+	h.engine.SetHistoryComplete(true)
+	h.engine.SetLiveToBuild(1)
+	conflict := true
+	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+		if request.Route == cloudtest.RouteBatches && conflict {
+			return cloudtest.ErrorReply(409, "sequence_conflict", false, map[string]any{"stream": "live"})
+		}
+		return nil
+	})
+	h.service.Cycle(context.Background())
+	if stored := h.store.get(); stored.LiveStoppedCode != "sequence_conflict" || stored.StoppedEpoch == "" {
+		t.Fatalf("parada del flujo: %+v", stored)
+	}
+	conflict = false
+	if err := h.engine.NewEpoch(context.Background(), "legacy_import"); err != nil {
+		t.Fatal(err)
+	}
+	h.engine.SetHistoryComplete(true)
+	h.engine.SetLiveToBuild(1)
+	h.service.Cycle(context.Background())
+	if stored := h.store.get(); stored.LiveStoppedCode != "" || h.engine.PendingCount("live") != 0 {
+		t.Fatalf("con otra época el flujo sigue detenido: %+v", stored)
+	}
+
+	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+		if request.Route == cloudtest.RouteBatches {
+			return cloudtest.ErrorReply(413, "payload_too_large", false, map[string]any{"limit_bytes": 4194304})
+		}
+		return nil
+	})
+	h.engine.SetLiveToBuild(1)
+	h.engine.SetSingleRecordBatches(true)
+	h.service.Cycle(context.Background())
+	if _, stopped := h.service.programStopOf("live"); !stopped || h.engine.Count("Split") != 0 || h.engine.PendingCount("live") != 1 {
+		t.Fatalf("un registro demasiado grande: %v", h.engine.Calls())
+	}
+}

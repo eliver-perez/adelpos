@@ -31,6 +31,8 @@ type Engine struct {
 	historyLeft  int
 	// checkpointAfterLoad: el corte posterior a la carga inicial queda pendiente al cerrar la carga.
 	checkpointAfterLoad bool
+	// single arma lotes de un solo registro.
+	single bool
 	// epochChanges hace que el siguiente CheckEpoch encuentre otra época.
 	epochChange bool
 	epochs      int
@@ -156,8 +158,15 @@ func (engine *Engine) batchLocked(stream string, complete bool) *engineapi.Batch
 		BatchID:   fmt.Sprintf("00000000-0000-4000-8000-%012d", id),
 		DataEpoch: engine.state.Epoch, Stream: stream, Sequence: *sequence,
 		CreatedAt: time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC), AppVersion: "0.20.0", POSSchemaVersion: 33,
-		Records: []contract.Record{{Type: "registers", ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", id), Version: 1,
-			Data: json.RawMessage(fmt.Sprintf(`{"id":"00000000-0000-4000-8000-%012d","name":"Caja %d"}`, id, id))}},
+		Records: []contract.Record{
+			{Type: "registers", ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", id), Version: 1,
+				Data: json.RawMessage(fmt.Sprintf(`{"id":"00000000-0000-4000-8000-%012d","name":"Caja %d"}`, id, id))},
+			{Type: "registers", ID: fmt.Sprintf("00000000-0000-4000-9000-%012d", id), Version: 1,
+				Data: json.RawMessage(fmt.Sprintf(`{"id":"00000000-0000-4000-9000-%012d","name":"Caja B %d"}`, id, id))},
+		},
+	}
+	if engine.single {
+		batch.Records = batch.Records[:1]
 	}
 	if stream == contract.StreamHistory {
 		engine.state.HistorySent++
@@ -170,7 +179,7 @@ func (engine *Engine) batchLocked(stream string, complete bool) *engineapi.Batch
 	}
 	*sequence++
 	return &engineapi.Batch{ID: id, Stream: stream, Sequence: batch.Sequence, BatchID: batch.BatchID, Epoch: batch.DataEpoch,
-		Body: body, RecordCount: 1, Complete: complete}
+		Body: body, RecordCount: len(batch.Records), Complete: complete}
 }
 
 func (engine *Engine) BuildLive(_ context.Context, _ string, startup bool) (int, error) {
@@ -320,4 +329,11 @@ func (engine *Engine) Legacy() []string {
 	engine.mutex.Lock()
 	defer engine.mutex.Unlock()
 	return append([]string{}, engine.legacy...)
+}
+
+// SetSingleRecordBatches arma los lotes siguientes con un solo registro (uno que no se puede dividir).
+func (engine *Engine) SetSingleRecordBatches(single bool) {
+	engine.mutex.Lock()
+	defer engine.mutex.Unlock()
+	engine.single = single
 }
