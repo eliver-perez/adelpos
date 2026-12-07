@@ -849,11 +849,11 @@ func TestVectorsRecordCasesSerializer(t *testing.T) {
 	}
 	// Los casos de columnas excluidas y lo que el serializador debe producir con ellos.
 	excludedCases := map[string]string{
-		"excluded_column_request_is_dropped":     "valid_restaurant_item_versions",
-		"excluded_column_snapshot_is_dropped":    "valid_cash_shift_reports",
-		"unknown_column_next_to_an_excluded_one": "valid_roles",
-		"same_record_with_an_excluded_column":    "valid_roles",
-		"forbidden_column_wins_over_excluded":    "",
+		"excluded_column_request_is_dropped":      "valid_restaurant_item_versions",
+		"excluded_column_snapshot_is_dropped":     "valid_cash_shift_reports",
+		"unknown_column_next_to_an_excluded_one":  "valid_roles",
+		"same_record_with_an_excluded_column":     "valid_roles",
+		"forbidden_column_wins_over_excluded":     "",
 		"excluded_name_inside_quote_line_is_kept": "excluded_name_inside_quote_line_is_kept",
 	}
 	checkedExcluded := 0
