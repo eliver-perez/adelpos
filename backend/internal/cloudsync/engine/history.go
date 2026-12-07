@@ -328,6 +328,7 @@ func (e *Engine) readHistory(ctx context.Context, tx pgx.Tx, total int64) (*hist
 			}
 		}
 	}
+	plan.multiPage = []string{}
 	for name := range multi {
 		plan.multiPage = append(plan.multiPage, name)
 	}

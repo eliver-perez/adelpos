@@ -153,8 +153,8 @@ func insertCategory(ctx context.Context, tx pgx.Tx, name string) (string, error)
 
 func insertDevice(ctx context.Context, tx pgx.Tx, name string) (string, error) {
 	var id string
-	err := tx.QueryRow(ctx, "INSERT INTO app.devices(name, secret_hash) VALUES ($1, 'hash-n1') RETURNING id::text",
-		name).Scan(&id)
+	err := tx.QueryRow(ctx, "INSERT INTO app.devices(name, secret_hash) VALUES ($1, $2) RETURNING id::text",
+		name, "hash-"+newUUID()).Scan(&id)
 	return id, err
 }
 
@@ -374,6 +374,16 @@ type cloudSim struct {
 	sent        []sentRecord
 	checkpoints []checkpointResult
 	batches     int
+	applied     []appliedBatch
+}
+
+// appliedBatch es un lote aplicado, con las posiciones de salida que guardaba la cola.
+type appliedBatch struct {
+	stream    string
+	sequence  int64
+	epoch     string
+	positions []int64
+	records   []contract.Record
 }
 
 // checkpointResult es la comparación de un corte.
@@ -412,6 +422,8 @@ func (s *cloudSim) apply(batch *Batch, positions []int64) {
 	}
 	s.last[parsed.Stream] = parsed.Sequence
 	s.batches++
+	s.applied = append(s.applied, appliedBatch{stream: parsed.Stream, sequence: parsed.Sequence, epoch: parsed.DataEpoch,
+		positions: positions, records: parsed.Records})
 	for index := range parsed.Records {
 		record := parsed.Records[index]
 		key := simKey{record.Type, record.ID}
