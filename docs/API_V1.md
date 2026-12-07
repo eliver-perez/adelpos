@@ -1279,6 +1279,83 @@ la nube será de otra etapa).
   tolerancia, `grace_ends_at`); «Agregado activo» (sin fecha); «No incluido» (inactiva por cualquier motivo). Sin la
   capacidad, la línea no se muestra. Android no la muestra.
 
+## «Reportes en línea»: vincular, estado del envío y desconectar (etapa N1, Fase E)
+
+Capacidad `cloud-link-v1` (servidor 0.20.0). Es del escritorio (la pantalla Configuración › Reportes en línea es de la
+etapa N2), con el permiso «Administrar Reportes en línea» (`cloud.manage`, solo el rol Administrador de fábrica): no es
+de este contrato (`openapi.json`) y Android no la usa. El contrato con la nube es
+[nube/INTEGRACION.md](nube/INTEGRACION.md) y `contracts/nube/v1/`; aquí solo las rutas de AD-EL POS.
+
+- **`GET cloud/status`**: el estado (`StatusView` de `internal/cloudsync`). Lo local y, con una vinculación vigente,
+  lo que responde `GET /api/v1/status` de la nube en ese momento (con su propio plazo de 20 s: si la nube tarda o falla,
+  responde lo local con `remote: null` y `remote_error`).
+  - `available` (falso si la versión no tiene el envío: todo lo demás va vacío), `state` (`unavailable`,
+    `not_linked`, `stopped`, `identity`, `paused`, `sending` o `up_to_date`), `linked`, `cloud_url` (la dirección
+    guardada, termina en `/api/v1`) y `default_address` (la de la compilación: `https://cloud.sicrat.com` en la de
+    desarrollo y `null` en la de producción).
+  - `link` (`link_id`, `branch_name`, `account_name`, `linked_at`): «Conectado a _Cuenta — Sucursal_».
+  - `last_sync_at` («Última sincronización»: el último lote con `200`) y `last_contact_at`.
+  - `history` (`started`, `sent_records`, `total_records`, `complete` y `percent`, entero de 0 a 100 calculado en Go):
+    «Cargando historial: 45 %». `pending_batches` (`live`, `history`).
+  - `pause` (`reason`, `until`): el envío espera (la nube no responde, `rate_limited`, `cloud_inactive`,
+    `account_suspended`). `stopped` (`scope`: `all`, `live` o `history`; `code`; `message`): dejó de enviar; con
+    `installation_not_linked` o `installation_unlinked` el texto es «Esta sucursal ya no está conectada a ADEL POS
+    Cloud.» y para volver hace falta otra clave; con `sequence_conflict`, `batch_id_conflict` o `epoch_superseded`, el
+    texto de la nube y «Contacta a soporte.». `last_error` (`code`, `message`, `at`): el último error, con el texto de
+    la nube.
+  - `identity` (`reason`: `copied`, `machine_unverified` o `identity_unavailable`; `message`): la firma se niega y no
+    se envía nada (el mismo estado que impide usar la licencia).
+  - `clock` (`warning`, `message`): «La fecha u hora de esta computadora está mal. Corrígela para que tus reportes en
+    línea sean correctos.».
+  - `cloud`: el objeto `cloud` de la última respuesta de la nube (contrato §15.3); en esta pantalla manda sobre
+    `license.cloud`. `quarantined_records`: registros que la nube no pudo leer (un error del programa: avisar a
+    soporte). `delayed` y `delayed_since`: una transacción de la base lleva más de 10 minutos abierta y retrasa el envío.
+    `license` (`delivered`, `rejected_reason`): si la nube ya tiene la licencia vigente.
+  - `remote`: la respuesta de la nube (`link`, `cloud`, `data`, `last_contact_at`, `clock`, `server_time`).
+- **`POST cloud/link`** `{address?, link_code, notice_accepted: true}`: vincular. `notice_accepted` es el aviso de qué
+  datos se guardan en la nube (guía 1.4), que el dueño acepta en la pantalla. Sin `address`, la de la compilación. Go
+  revisa la dirección, la clave (`CLD-XXXX-XXXX-XXXX`, en cualquier forma que normalice), la licencia vigente y la
+  identidad sin llamar a la nube; confirma la transacción y después consulta `GET /api/health`: si la nube es de otro
+  entorno que la licencia responde `CLOUD_OTHER_ENVIRONMENT` («Esta dirección es de otro entorno.») sin presentar la
+  clave. Si es el mismo, pide el desafío, firma y vincula con la licencia vigente del gestor. Se puede vincular sin la
+  función `cloud`: queda conectada y los lotes esperan a una licencia que la incluya. Responde el estado (sin otra
+  consulta a la nube). Se audita `cloud.linked` (dirección, `link_id`, sucursal y cuenta) o `cloud.link_failed` (el
+  código), nunca la clave.
+- **`POST cloud/unlink`** `{confirmed: true, force?}`: desconectar (`POST /api/v1/unlink`; la nube conserva los datos).
+  Si la nube ya la había cerrado, solo se borra lo local. Si la nube no responde no se desconecta, salvo con
+  `force: true`: entonces se desconecta solo aquí. Responde `{cloud_unlinked, already_unlinked, status}`. Se audita
+  `cloud.unlinked` o `cloud.unlink_failed`.
+- **Clase en la tabla de la licencia**: `GET cloud/status` es una lectura (F6); vincular y desconectar son
+  administración (F7): no se permiten sin activar ni con la hora no confiable. El envío en segundo plano no pasa por la
+  puerta ni ocupa cupo.
+- **Códigos** (con su texto en español; los rechazos de la nube traen su `message`, ya para mostrarse, y
+  `details.cloud_code`):
+
+  | Código                                                | Estado   | Caso                                                                                                                                                                                            |
+  | ----------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `CLOUD_NOTICE_REQUIRED`                               | 400      | Falta aceptar el aviso.                                                                                                                                                                         |
+  | `CLOUD_ADDRESS_REQUIRED`                              | 400      | Sin dirección (la compilación de producción no trae una).                                                                                                                                       |
+  | `CLOUD_ADDRESS_INVALID`                               | 400      | La dirección no es `https://` (o `http://` de loopback en la compilación de desarrollo), o trae usuario, consulta o fragmento.                                                                  |
+  | `CLOUD_LINK_CODE_INVALID`                             | 400      | La clave no tiene la forma `CLD-XXXX-XXXX-XXXX` (se dice sin llamar a la nube).                                                                                                                 |
+  | `CLOUD_LICENSE_REQUIRED`                              | 409      | Sin una licencia activada no hay nada que presentar.                                                                                                                                            |
+  | `CLOUD_ALREADY_LINKED`                                | 409      | Ya está conectada: primero se desconecta.                                                                                                                                                       |
+  | `CLOUD_NOT_LINKED`                                    | 409      | Desconectar sin vinculación.                                                                                                                                                                    |
+  | `CLOUD_OTHER_ENVIRONMENT`                             | 409      | «Esta dirección es de otro entorno.» (`details.cloud_environment`, `details.license_environment`).                                                                                              |
+  | `CLOUD_REJECTED`                                      | 409      | La nube rechazó: `link_code_invalid`, `license_invalid` (con `details.reason`), `license_not_assigned`, `installation_linked_elsewhere`, `relink_too_soon` (con `details.retry_after_seconds`)… |
+  | `CLOUD_BUSY`                                          | 429      | `rate_limited`: esperar `details.retry_after_seconds`.                                                                                                                                          |
+  | `CLOUD_UNAVAILABLE`                                   | 503      | La nube falló y se puede reintentar (`internal_error`, `unavailable`).                                                                                                                          |
+  | `CLOUD_UNREACHABLE`                                   | 503      | Sin conexión, plazo agotado o TLS (`details.reason`).                                                                                                                                           |
+  | `CLOUD_LOCAL_SAVE_FAILED`                             | 503      | La nube vinculó pero esta computadora no lo pudo guardar: el trabajo de envío la recupera solo con la dirección guardada.                                                                       |
+  | `CLOUD_NOT_AVAILABLE`                                 | 503      | La versión no tiene el envío.                                                                                                                                                                   |
+  | `LICENSE_INSTALLATION_COPIED`, `IDENTITY_UNAVAILABLE` | 409, 503 | La firma se niega (los mismos de la licencia).                                                                                                                                                  |
+
+- **El envío** (para entender el estado): solo en la computadora principal, en segundo plano, cada 5 minutos y sin
+  esperar mientras haya lotes; `live` primero y la carga inicial entre envíos; espera creciente de 30 s a 30 min,
+  `Retry-After`, una hora con `cloud_inactive` o `account_suspended`; ningún error borra un lote: solo un `200`. Cada
+  licencia nueva aceptada (en línea o con archivo) se entrega a la nube en el siguiente ciclo, y al arrancar si la nube
+  tiene una revisión menor. La dirección también se guarda fuera de la base (`cloud-link.json`, junto a la
+  configuración) para recuperar la vinculación después de restaurar un respaldo anterior a ella.
+
 ## Licencia: estado, hora del equipo y rechazos (etapa L1, Fase C)
 
 Go es la única autoridad de la licencia y de la hora: las terminales y Android solo muestran lo que responde, por el
