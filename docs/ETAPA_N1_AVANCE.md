@@ -366,3 +366,82 @@ cambios 0.5 µs** (solo la cláusula WHEN). Unos 11 × 5 µs ≈ 55 µs por vent
 
 - `etapa-n1-a` (`4728c52c`) entró en `etapa-n1` por avance rápido y `etapa-n1-b` (`62b97bdf`) con la fusión `f7f812c8`. Después de fusionar: `sync-metadata --check` coherente, `go build ./...` y `go vet` de los paquetes tocados limpios, y con `iso.sh` `cloudsync/contract` y `database` pasan.
 - **N1-D6. Una prueba de la L2 con fecha fija.** `TestAcceptUnlockWithTheDatabase` (`internal/licensing`) falla también en `main` (`0b96cb53`), sin ningún cambio de la N1: usa una hora fija, el 5/12/2026, que ya pasó en el reloj real. Se corrige aparte en la Fase T (solo las pruebas, si el producto es correcto).
+
+## Fase T · La prueba con fecha fija de la L2 (`TestAcceptUnlockWithTheDatabase`)
+
+Rama `etapa-n1-t`, commit `508c203b` (solo pruebas; los tres archivos tocados eran iguales a `main`, `0b96cb53`, antes
+del commit).
+
+### La causa
+
+`TestAcceptUnlockWithTheDatabase` (`backend/internal/licensing/unlockaccept_integration_test.go`, etapa L2) fallaba
+también en `main`: el `previous_trusted_time` guardado salía con la hora real (07/12/2026) en lugar de `unlockFuture`
+(05/12/2026 12:00 UTC, `unlockaccept_test.go:94`).
+
+- La migración 0002 deja un registro en `app.audit_events` (`support.identity_reserved`) con
+  `occurred_at DEFAULT now()`: la hora real de PostgreSQL al migrar la base de la prueba.
+- En el primer arranque el gestor no tiene `estado.json` ni la copia de la base, así que toma la última actividad de la
+  auditoría (`latestActivityQuery`, `max(occurred_at)`) como semilla de la última hora confiable (L1-D15;
+  `readDatabaseTime` y `applyDatabaseTimeLocked` en `manager.go`).
+- La prueba adelanta la hora confiable a `unlockFuture` con el reloj simulado y la hora confiable es el máximo: hasta el
+  04/12 la semilla (hora real) era menor y la hora confiable quedaba en `unlockFuture`; desde el 05/12 a las 12:00 UTC
+  la semilla es mayor, la hora confiable queda en la hora real y eso es lo que el desbloqueo reemplaza y guarda.
+
+El producto es correcto: la semilla de la auditoría es la regla L1-D15 y lo guardado es la hora que de verdad se
+reemplazó. Es la misma causa que K11-D23 (`TestDatabaseTrustedTimeCopy`, caducada el 26/11/2026).
+
+### La corrección (solo pruebas)
+
+- `datapresence_integration_test.go`: `testDatabaseInHarnessTime` es `testDatabase` con la actividad de la migración
+  en el tiempo simulado del arnés (`harnessMigratedAt`, 21/11/2026 11:00 UTC: una hora antes del primer arranque de
+  `newHarness`). Comprueba con `LatestActivity` que la base no queda con ninguna hora real.
+- `unlockaccept_integration_test.go` (`TestAcceptUnlockWithTheDatabase`) y el subtest «importar un desbloqueo de hora»
+  de `TestManagerWritesDoNotWaitForRequestConnections` (`manager_pool_integration_test.go`) la usan. Ese subtest no
+  fallaba (no compara la hora reemplazada), pero desde el 05/12 su preparación ya no era la que describe: la hora
+  confiable adelantada era la real, no `unlockFuture`. Las dos preparaciones comprueban ahora también que la hora
+  confiable quedó en `unlockFuture`.
+
+**N1-T-D1. La actividad de la migración pasa al tiempo simulado, en lugar de fechas relativas.** La regla de K11-D23
+(CLAUDE.md, «Fechas en las pruebas») pide horas relativas a la hora actual cuando una prueba se compara con la actividad
+real de la base. Aquí no sirve sin rehacer el arnés: la licencia `cloud-by-plan` y los desbloqueos de prueba tienen
+fechas firmadas fijas (`vectors.json` y `unlockIssuedAt`) que comparten las pruebas unitarias. Quitar la hora real de
+la base cumple el mismo fin (la prueba ya no se compara con la hora real) y deja la prueba determinista. Sugerencia
+para el coordinador: la regla de CLAUDE.md podría admitir esta segunda forma.
+
+### Otras fechas fijas revisadas (`licensing`, `licenseseats`, `administration`)
+
+Ninguna otra prueba de licencia combina una fecha fija con una fuente de la hora real:
+
+- Las de integración de `administration` (`license_*_acceptance_test.go`, `license_acceptance_test.go`) y de
+  `licenseseats` ya usan horas relativas a `time.Now()`; `licenseseats` no tiene fechas fijas.
+- Las fechas de diciembre de 2026 a 2027 de las pruebas unitarias van con el reloj simulado (`harness`,
+  `licensingtest.Clock`) y sin base o con la base simulada (`fakeDatabase`): `features_test.go:34` (16/12/2026),
+  `manager_test.go:626-629` (16 y 21/12/2026), `review_l2_test.go:27-83` (01/12/2026 a 20/01/2027),
+  `review_r1_defects_unix_test.go:29` (10/01/2027), `clock_test.go:72` (formato de 03/01/2027),
+  `unlockaccept_test.go:94` y `:335-338` (01 a 05/12/2026), `administration/license_cloud_test.go:64` (23 y
+  28/12/2026), `administration/review_l2_unlock_test.go:26` (01/12/2026). No caducan.
+- Los gestores de prueba sin `Now` (`manager_test.go:601`, `:755`, `:786`, `client_test.go:73`) esperan errores que no
+  dependen de la hora; el servidor simulado (`licensetest`) firma con fechas relativas a su reloj.
+- En el código del producto de `licensing` y `licenseseats` la hora real solo se lee en `parseRetryAfter`
+  (`client.go:681`, la espera de un `Retry-After` con fecha HTTP, correcto) y en el reloj con desfase de las pruebas
+  (`testclock.go`).
+
+### Pruebas (resultados reales, clúster aislado 55499, etiqueta `ft`)
+
+- Antes de la corrección, `licensing` completo: falla solo `TestAcceptUnlockWithTheDatabase` (línea 87,
+  `PreviousTrustedTime` con la hora real); `licenseseats`: `ok`.
+- Con la corrección, quitándola a propósito (cambio temporal, no commiteado): las dos preparaciones reforzadas fallan
+  con la hora real (`unlockaccept_integration_test.go:75` y `manager_pool_integration_test.go:183`). Restaurada.
+- Con la corrección (`508c203b`), cada paquete en su propia base: `licensing` completo `ok` (23,5 s); `licenseseats`
+  completo `ok` (5,6 s); `administration -run 'License|Seat|Unlock|Clock'` `ok`, 13 pruebas de primer nivel, todas
+  PASS (38,3 s).
+- `gofmt -l` vacío, `go vet ./...`, `go vet -tags=integration ./internal/licensing/`, `GOOS=windows GOARCH=amd64 go
+build ./...` y `GOOS=windows` vet de `licensing` (con y sin `-tags=integration`): sin errores.
+- `./scripts/dev.sh format` (sin cambios) y `./scripts/dev.sh format-check`: correctos.
+- Nota para otras fases: `iso.sh` crea una sola base por invocación. Dos paquetes de integración en la misma invocación
+  corren en paralelo sobre esa base y cada uno la borra y la vuelve a migrar (`DROP SCHEMA app`); salen fallas falsas
+  («relation app.devices does not exist», «deadlock detected»). Un paquete por invocación, o `-p 1`.
+
+### No comprobado
+
+- No se corrió el resto de los paquetes de integración ni las pruebas de Windows (solo `GOOS=windows` build y vet).
