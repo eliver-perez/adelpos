@@ -65,6 +65,16 @@ func placeAt(at string) string {
 		",place.name,'Sin mesa') ELSE a.origin END"
 }
 
+// changedPlaceSQL es la mesa (salón) u origen (para llevar) de una modificación de cantidades. Etapa N1 (§5 de la
+// especificación): una cancelación con su fila en cancellation_lines (alias history, escrita en la transacción de la
+// cancelación) muestra la mesa y la unión de ese momento, con sus nombres de entonces, aunque después la cuenta haya
+// cambiado de mesa o la unión se haya deshecho: es lo que recibe la nube en unit_cancellation. Las anteriores a la
+// etapa, sin fila, conservan la receta de placeAt (la mesa actual de la cuenta y la unión en la hora del evento).
+func changedPlaceSQL(at string) string {
+	return "CASE WHEN history.event_id IS NULL THEN " + placeAt(at) +
+		" WHEN a.mode='dine_in' THEN coalesce(history.table_union_name,history.table_name,'Sin mesa') ELSE a.origin END"
+}
+
 const modeSQL = "CASE a.mode WHEN 'dine_in' THEN 'Salón' ELSE 'Para llevar' END"
 
 // filterCancelReason filtra por motivo del catálogo; «Sin motivo del catálogo» (NoReason) elige las
@@ -368,6 +378,10 @@ func legacyQuantityChanges(ctx context.Context, query *Query) ([]Row, error) {
 // «Autorizó» (etapa 9F) es el supervisor de after.authorized_by con su nombre visible actual, como
 // «Cuentas canceladas»; vacía si bastó el permiso propio, en los eventos anteriores a la 9F y en los
 // item.cancelled e item.modified desde la 9H, que no lo guardan.
+//
+// «Mesa u origen» (etapa N1): de la fila de la historia de la cancelación (cancellation_lines, por evento y por la
+// versión de las unidades retiradas: la anterior en item.modified), si existe; si no, la receta de placeAt
+// (changedPlaceSQL).
 func quantityChanges(ctx context.Context, query *Query) (*Dataset, error) {
 	list := conditions{}
 	list.when(query, "product_id", "c.product_id = @product_id::text")
@@ -384,7 +398,7 @@ func quantityChanges(ctx context.Context, query *Query) (*Dataset, error) {
             ) e ON true
             WHERE u.state='cancelled' AND `+inPeriod("u.cancelled_at")+`
         ), changes AS (
-            SELECT e.created_at,e.account_id,e.kind,e.author_id,e.device_id,e.operation_id,
+            SELECT e.id AS event_id,e.created_at,e.account_id,e.kind,e.author_id,e.device_id,e.operation_id,
                 e.payload->'after'->>'authorized_by' AS authorized_by,
                 coalesce(e.payload->'after'->>'reason','') AS reason,
                 coalesce(e.payload->'before'->'quote_line'->>'name','') AS product,
@@ -392,10 +406,12 @@ func quantityChanges(ctx context.Context, query *Query) (*Dataset, error) {
                 coalesce(e.payload->'before'->'units','[]'::jsonb) AS units_before,
                 CASE e.kind WHEN 'item.cancelled' THEN coalesce(e.payload->'after'->'unit_ids','[]'::jsonb)
                     ELSE coalesce(e.payload->'after'->'cancelled_unit_ids','[]'::jsonb) END AS removed_ids,
-                coalesce(e.payload->'after'->>'version_id','') AS version_id
+                coalesce(e.payload->'after'->>'version_id','') AS version_id,
+                CASE e.kind WHEN 'item.modified' THEN e.payload->'before'->>'version_id'
+                    ELSE e.payload->'after'->>'version_id' END AS cancelled_version_id
             FROM removed r JOIN app.restaurant_events e ON e.id=r.id WHERE e.kind<>'account.cancelled'
             UNION ALL
-            SELECT e.created_at,e.account_id,e.kind,e.author_id,e.device_id,e.operation_id,
+            SELECT e.id,e.created_at,e.account_id,e.kind,e.author_id,e.device_id,e.operation_id,
                 e.payload->'after'->>'authorized_by',
                 coalesce(e.payload->'after'->>'reason',''),
                 coalesce(line.value->'quote_line'->>'name',''),
@@ -403,7 +419,8 @@ func quantityChanges(ctx context.Context, query *Query) (*Dataset, error) {
                 coalesce(line.value->'units','[]'::jsonb),
                 coalesce((SELECT jsonb_agg(unit.value->'id') FROM jsonb_array_elements(coalesce(line.value->'units','[]'::jsonb)) unit),
                     '[]'::jsonb),
-                coalesce(line.value->>'version_id','')
+                coalesce(line.value->>'version_id',''),
+                line.value->>'version_id'
             FROM removed r JOIN app.restaurant_events e ON e.id=r.id
             CROSS JOIN LATERAL jsonb_array_elements(coalesce(e.payload->'before'->'lines','[]'::jsonb)) line
             WHERE e.kind='account.cancelled'
@@ -430,9 +447,11 @@ func quantityChanges(ctx context.Context, query *Query) (*Dataset, error) {
             author.display_name AS changed_by,coalesce(approver.display_name,'') AS authorized_by,c.reason,
             CASE c.kind WHEN 'item.cancelled' THEN 'Cancelación' WHEN 'account.cancelled' THEN 'Cancelación de la cuenta'
                 ELSE 'Modificación de la partida' END AS action,
-            coalesce(device.name,'') AS terminal,`+modeSQL+` AS mode,`+placeAt("c.created_at")+` AS place,c.released_units::bigint AS released_units
+            coalesce(device.name,'') AS terminal,`+modeSQL+` AS mode,`+changedPlaceSQL("c.created_at")+` AS place,
+            c.released_units::bigint AS released_units
         FROM measured c
         JOIN app.restaurant_accounts a ON a.id=c.account_id
+        LEFT JOIN app.cancellation_lines history ON history.event_id=c.event_id AND history.version_id::text=c.cancelled_version_id
         JOIN app.users author ON author.id=c.author_id
         LEFT JOIN app.users approver ON approver.id=c.authorized_by::uuid
         LEFT JOIN app.devices device ON device.id=c.device_id
