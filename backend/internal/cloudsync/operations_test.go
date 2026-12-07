@@ -38,7 +38,7 @@ func TestLinkChecksTheEnvironmentFirst(t *testing.T) {
 	if other.Count(cloudtest.RouteHealth) != 1 || other.Count(cloudtest.RouteLinks) != 0 {
 		t.Fatal("contra otro entorno se presentó la clave")
 	}
-	if h.engine.count("Link") != 0 {
+	if h.engine.Count("Link") != 0 {
 		t.Fatal("se guardó una vinculación que no ocurrió")
 	}
 	// Sin licencia vigente no hay nada que presentar.
@@ -58,8 +58,8 @@ func TestLinkSavesItAndTheAddressOutsideTheDatabase(t *testing.T) {
 	}
 	state, _ := h.engine.State(context.Background())
 	if !state.Linked || state.CloudURL != h.cloud.BaseURL() || state.Link.LinkID != result.Response.Link.LinkID ||
-		len(h.engine.legacy) != 1 {
-		t.Fatalf("vinculación en el motor: %+v %v", state, h.engine.legacy)
+		len(h.engine.Legacy()) != 1 {
+		t.Fatalf("vinculación en el motor: %+v %v", state, h.engine.Legacy())
 	}
 	record, found := readLinkFile(h.linkFile)
 	if !found || record.CloudURL != h.cloud.BaseURL() || record.LinkID != result.Response.Link.LinkID ||
@@ -85,20 +85,18 @@ func TestLinkSavesItAndTheAddressOutsideTheDatabase(t *testing.T) {
 func TestRelinkSameEpochStartsANewOne(t *testing.T) {
 	h := newHarness(t, 0)
 	h.link()
-	h.engine.liveToBuild = 1
+	h.engine.SetLiveToBuild(1)
 	h.service.Cycle(context.Background())
 	h.cloud.Unlink(h.manager.ServerID(), "by_owner")
-	h.engine.liveToBuild = 1
+	h.engine.SetLiveToBuild(1)
 	h.service.Cycle(context.Background())
 	if h.store.get().StoppedCode != client.CodeInstallationUnlinked {
 		t.Fatal("la vinculación cerrada en la nube no detuvo el envío")
 	}
 	// La nube (simulada) recuerda la época de este par: data.epoch es la de la base.
-	h.engine.mutex.Lock()
-	h.engine.epochs--
-	h.engine.mutex.Unlock()
+	h.engine.ReuseEpoch()
 	result := h.link()
-	if !result.NewEpoch || h.engine.count("NewEpoch:relink_same_epoch") != 1 {
+	if !result.NewEpoch || h.engine.Count("NewEpoch:relink_same_epoch") != 1 {
 		t.Fatalf("vincular con la misma época: %+v %v", result, h.engine.Calls())
 	}
 	if stored := h.store.get(); stored.StoppedCode != "" {
@@ -112,14 +110,12 @@ func TestLinkRecoveredAfterRestoringAnOlderBackup(t *testing.T) {
 	h := newHarness(t, 0)
 	h.link()
 	// La base «restaurada»: sin vinculación. El archivo sigue.
-	h.engine.mutex.Lock()
-	h.engine.state = EngineState{}
-	h.engine.mutex.Unlock()
+	h.engine.Restore()
 	h.store.state = syncState{}
 	h.service = h.newService()
 	h.service.Cycle(context.Background())
 	state, _ := h.engine.State(context.Background())
-	if !state.Linked || state.CloudURL != h.cloud.BaseURL() || h.engine.count("Link") != 2 || h.cloud.Count(cloudtest.RouteStatus) != 1 {
+	if !state.Linked || state.CloudURL != h.cloud.BaseURL() || h.engine.Count("Link") != 2 || h.cloud.Count(cloudtest.RouteStatus) != 1 {
 		t.Fatalf("no se recuperó la vinculación: %+v %v", state, h.engine.Calls())
 	}
 	// Recuperada, la licencia se entrega otra vez (la base no sabía cuál tenía la nube).
@@ -129,12 +125,10 @@ func TestLinkRecoveredAfterRestoringAnOlderBackup(t *testing.T) {
 
 	// Si la nube ya cerró la vinculación, el archivo se borra y se sigue sin vincular (vaciando la salida).
 	h.cloud.Unlink(h.manager.ServerID(), "by_admin")
-	h.engine.mutex.Lock()
-	h.engine.state = EngineState{}
-	h.engine.mutex.Unlock()
+	h.engine.Restore()
 	h.service = h.newService()
 	h.service.Cycle(context.Background())
-	if _, err := os.Stat(h.linkFile); !os.IsNotExist(err) || h.engine.count("Link") != 2 || h.engine.count("PurgeUnlinked") != 1 {
+	if _, err := os.Stat(h.linkFile); !os.IsNotExist(err) || h.engine.Count("Link") != 2 || h.engine.Count("PurgeUnlinked") != 1 {
 		t.Fatalf("vinculación cerrada en la nube: %v %v", err, h.engine.Calls())
 	}
 
@@ -156,7 +150,7 @@ func TestUnlink(t *testing.T) {
 		t.Fatalf("desconectar sin vincular: %v", err)
 	}
 	h.link()
-	h.engine.liveToBuild = 1
+	h.engine.SetLiveToBuild(1)
 	// La nube no responde: no se desconecta (salvo force) y los lotes siguen.
 	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
 		if request.Route == cloudtest.RouteUnlink {
@@ -167,11 +161,11 @@ func TestUnlink(t *testing.T) {
 	if _, err := h.service.Unlink(context.Background(), false); client.AsAPIError(err) == nil {
 		t.Fatalf("desconectar con la nube caída: %v", err)
 	}
-	if state, _ := h.engine.State(context.Background()); !state.Linked || h.engine.count("Unlink") != 0 {
+	if state, _ := h.engine.State(context.Background()); !state.Linked || h.engine.Count("Unlink") != 0 {
 		t.Fatal("se desconectó sin la nube")
 	}
 	forced, err := h.service.Unlink(context.Background(), true)
-	if err != nil || forced.CloudUnlinked || forced.CloudError == nil || h.engine.count("Unlink") != 1 {
+	if err != nil || forced.CloudUnlinked || forced.CloudError == nil || h.engine.Count("Unlink") != 1 {
 		t.Fatalf("desconectar solo aquí: %+v %v", forced, err)
 	}
 	if _, err := os.Stat(h.linkFile); !os.IsNotExist(err) {
@@ -205,7 +199,7 @@ func TestStatusView(t *testing.T) {
 		t.Fatalf("sin vincular: %+v %v", view, err)
 	}
 	h.link()
-	h.engine.liveToBuild = 1
+	h.engine.SetLiveToBuild(1)
 	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
 		if request.Route == cloudtest.RouteBatches && request.Batch.Stream == "history" && request.Batch.Sequence == 3 {
 			return cloudtest.ErrorReply(503, "unavailable", true, nil)
@@ -233,9 +227,7 @@ func TestStatusView(t *testing.T) {
 		t.Fatalf("objeto cloud: %s", view.Cloud)
 	}
 	// Una transacción abierta hace más de 10 minutos: «envío retrasado».
-	h.engine.mutex.Lock()
-	h.engine.state.OldestTransactionAt = h.clock.Now().Add(-11 * time.Minute)
-	h.engine.mutex.Unlock()
+	h.engine.SetOldestTransaction(h.clock.Now().Add(-11 * time.Minute))
 	if view, _ := h.service.Status(context.Background(), false); !view.Delayed || view.DelayedSince == nil || view.Remote != nil {
 		t.Fatalf("transacción larga: %+v", view)
 	}

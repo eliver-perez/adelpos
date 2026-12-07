@@ -161,8 +161,8 @@ func TestSlowCloudNeverDelaysASale(t *testing.T) {
 	h.service = New(Options{Pool: pool, Engine: h.engine, License: h.manager, LinkFile: h.linkFile, TestMode: true,
 		Now: h.clock.Now, RequestTimeout: 3 * time.Second})
 	h.link()
-	h.engine.state.HistoryComplete = true
-	h.engine.liveToBuild = 1
+	h.engine.SetHistoryComplete(true)
+	h.engine.SetLiveToBuild(1)
 	arrived := make(chan struct{}, 1)
 	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
 		if request.Route == cloudtest.RouteBatches {
@@ -214,8 +214,8 @@ func TestSlowCloudNeverDelaysASale(t *testing.T) {
 		t.Fatalf("la venta no quedó confirmada con su renglón de salida: %d %d %v", registers, outbox, err)
 	}
 	stored, err := pgStore{pool: pool}.Load(ctx)
-	if err != nil || stored.PauseReason != client.ReasonTimeout || wait != 30*time.Second || h.engine.pending("live") != 1 ||
-		h.engine.count("Accepted") != 0 {
+	if err != nil || stored.PauseReason != client.ReasonTimeout || wait != 30*time.Second || h.engine.PendingCount("live") != 1 ||
+		h.engine.Count("Accepted") != 0 {
 		t.Fatalf("después de la nube colgada: %+v %s %v", stored, wait, err)
 	}
 	// El candado quedó libre al terminar el ciclo.

@@ -22,7 +22,7 @@ import (
 func TestCycleSendsLiveFirstAndHistoryBetween(t *testing.T) {
 	h := newHarness(t, 3)
 	h.link()
-	h.engine.liveToBuild = 2
+	h.engine.SetLiveToBuild(2)
 	if wait := h.service.Cycle(context.Background()); wait != DefaultInterval {
 		t.Fatalf("espera después de enviar todo: %s", wait)
 	}
@@ -30,12 +30,12 @@ func TestCycleSendsLiveFirstAndHistoryBetween(t *testing.T) {
 	if sent := h.sent(); !slices.Equal(sent, expected) {
 		t.Fatalf("orden de envío: %v", sent)
 	}
-	if h.engine.pending("live") != 0 || h.engine.pending("history") != 0 {
+	if h.engine.PendingCount("live") != 0 || h.engine.PendingCount("history") != 0 {
 		t.Fatal("quedaron lotes pendientes")
 	}
 	// El primer BuildLive desde que arrancó lleva el corte de arranque; los demás no.
-	if !slices.Equal(h.engine.startups, []bool{true, false}) {
-		t.Fatalf("corte de arranque: %v", h.engine.startups)
+	if !slices.Equal(h.engine.Startups(), []bool{true, false}) {
+		t.Fatalf("corte de arranque: %v", h.engine.Startups())
 	}
 	state := h.store.get()
 	if state.LastSyncAt == nil || state.RetryAttempts != 0 || state.PausedUntil != nil || state.LastErrorCode != "" {
@@ -108,8 +108,8 @@ func TestEveryErrorKeepsTheBatch(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			h := newHarness(t, 0)
 			h.link()
-			h.engine.state.HistoryComplete = true
-			h.engine.liveToBuild = 1
+			h.engine.SetHistoryComplete(true)
+			h.engine.SetLiveToBuild(1)
 			reply := test.reply
 			if reply == nil {
 				// La nube no contesta a tiempo: se agota el plazo de la petición.
@@ -127,7 +127,7 @@ func TestEveryErrorKeepsTheBatch(t *testing.T) {
 			if wait != test.wait {
 				t.Fatalf("espera: %s, se esperaba %s", wait, test.wait)
 			}
-			if h.engine.count("Accepted") != 0 || h.engine.pending("live") != 1 {
+			if h.engine.Count("Accepted") != 0 || h.engine.PendingCount("live") != 1 {
 				t.Fatalf("un error borró el lote: %v", h.engine.Calls())
 			}
 			state := h.store.get()
@@ -164,8 +164,8 @@ func TestEveryErrorKeepsTheBatch(t *testing.T) {
 func TestBackoffGrows(t *testing.T) {
 	h := newHarness(t, 0)
 	h.link()
-	h.engine.state.HistoryComplete = true
-	h.engine.liveToBuild = 1
+	h.engine.SetHistoryComplete(true)
+	h.engine.SetLiveToBuild(1)
 	down := true
 	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
 		if request.Route == cloudtest.RouteBatches && down {
@@ -192,7 +192,7 @@ func TestBackoffGrows(t *testing.T) {
 	if wait := h.service.Cycle(context.Background()); wait != DefaultInterval {
 		t.Fatalf("después de que volvió: %s", wait)
 	}
-	if state := h.store.get(); state.RetryAttempts != 0 || state.PausedUntil != nil || h.engine.pending("live") != 0 {
+	if state := h.store.get(); state.RetryAttempts != 0 || state.PausedUntil != nil || h.engine.PendingCount("live") != 0 {
 		t.Fatalf("un 200 no reinició la espera: %+v", state)
 	}
 	h.noFailures()
@@ -203,7 +203,7 @@ func TestBackoffGrows(t *testing.T) {
 func TestSequenceGapAndPayloadTooLarge(t *testing.T) {
 	h := newHarness(t, 1)
 	h.link()
-	h.engine.liveToBuild = 1
+	h.engine.SetLiveToBuild(1)
 	gaps := 0
 	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
 		if request.Route == cloudtest.RouteBatches && request.Batch.Stream == "live" && gaps == 0 {
@@ -214,19 +214,17 @@ func TestSequenceGapAndPayloadTooLarge(t *testing.T) {
 	})
 	// Una secuencia que la nube espera y no es anterior a la del lote no se arriesga: error del programa en ese flujo.
 	h.service.Cycle(context.Background())
-	if _, stopped := h.service.programStopOf("live"); !stopped || h.engine.count("NewEpoch:sequence_gap") != 0 {
+	if _, stopped := h.service.programStopOf("live"); !stopped || h.engine.Count("NewEpoch:sequence_gap") != 0 {
 		t.Fatal("sequence_gap con una secuencia esperada que no es anterior")
 	}
 
 	// La nube espera la 1 y el lote es el 2 (el 1 ya no está en la cola): época nueva.
 	h = newHarness(t, 1)
 	h.link()
-	h.engine.liveToBuild = 1
-	h.engine.mutex.Lock()
-	h.engine.state.LiveNextSequence = 2
-	h.engine.mutex.Unlock()
+	h.engine.SetLiveToBuild(1)
+	h.engine.SetLiveNextSequence(2)
 	h.service.Cycle(context.Background())
-	if h.engine.count("NewEpoch:sequence_gap") != 1 {
+	if h.engine.Count("NewEpoch:sequence_gap") != 1 {
 		t.Fatalf("sequence_gap sin el lote que falta no empezó una época nueva: %v", h.engine.Calls())
 	}
 	// Después de la época nueva todo se vuelve a enviar desde 1, y la nube lo acepta.
@@ -236,8 +234,8 @@ func TestSequenceGapAndPayloadTooLarge(t *testing.T) {
 
 	h = newHarness(t, 0)
 	h.link()
-	h.engine.state.HistoryComplete = true
-	h.engine.liveToBuild = 2
+	h.engine.SetHistoryComplete(true)
+	h.engine.SetLiveToBuild(2)
 	split := false
 	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
 		if request.Route == cloudtest.RouteBatches && !split {
@@ -247,7 +245,7 @@ func TestSequenceGapAndPayloadTooLarge(t *testing.T) {
 		return nil
 	})
 	h.service.Cycle(context.Background())
-	if h.engine.count("Split") != 1 {
+	if h.engine.Count("Split") != 1 {
 		t.Fatalf("payload_too_large no dividió el lote: %v", h.engine.Calls())
 	}
 	if sent := h.sent(); !slices.Equal(sent, []string{"live:1", "live:1", "live:2", "live:3"}) {
@@ -260,7 +258,7 @@ func TestSequenceGapAndPayloadTooLarge(t *testing.T) {
 func TestLockBusySkipsTheCycle(t *testing.T) {
 	h := newHarness(t, 0)
 	h.link()
-	h.engine.liveToBuild = 1
+	h.engine.SetLiveToBuild(1)
 	h.locker.busy = true
 	calls := len(h.engine.Calls())
 	if wait := h.service.Cycle(context.Background()); wait != DefaultInterval {
@@ -282,7 +280,7 @@ func TestUnlinkedPurgesEveryCycle(t *testing.T) {
 	for range 3 {
 		h.service.Cycle(context.Background())
 	}
-	if h.engine.count("PurgeUnlinked") != 3 || len(h.cloud.Requests()) != 0 {
+	if h.engine.Count("PurgeUnlinked") != 3 || len(h.cloud.Requests()) != 0 {
 		t.Fatalf("sin vincular: %v", h.engine.Calls())
 	}
 }
@@ -291,13 +289,13 @@ func TestUnlinkedPurgesEveryCycle(t *testing.T) {
 func TestSignatureRefusedPauses(t *testing.T) {
 	h := newHarness(t, 0)
 	h.link()
-	h.engine.liveToBuild = 1
+	h.engine.SetLiveToBuild(1)
 	h.fixture.SetMachine(licensingtest.OtherMachineID)
 	h.manager = h.fixture.Start()
 	h.service = h.newService()
 	requests := len(h.cloud.Requests())
 	h.service.Cycle(context.Background())
-	if len(h.cloud.Requests()) != requests || h.engine.count("BuildLive") != 0 {
+	if len(h.cloud.Requests()) != requests || h.engine.Count("BuildLive") != 0 {
 		t.Fatal("una instalación copiada envió")
 	}
 	view, err := h.service.Status(context.Background(), true)
@@ -311,11 +309,11 @@ func TestSignatureRefusedPauses(t *testing.T) {
 func TestCloudInactiveDeliversTheNewLicense(t *testing.T) {
 	h := newHarness(t, 0)
 	h.link()
-	h.engine.state.HistoryComplete = true
-	h.engine.liveToBuild = 1
+	h.engine.SetHistoryComplete(true)
+	h.engine.SetLiveToBuild(1)
 	h.cloud.SetCloudActive(false)
 	h.service.Cycle(context.Background())
-	if state := h.store.get(); state.PauseReason != client.CodeCloudInactive || h.engine.pending("live") != 1 {
+	if state := h.store.get(); state.PauseReason != client.CodeCloudInactive || h.engine.PendingCount("live") != 1 {
 		t.Fatalf("cloud_inactive: %+v", state)
 	}
 	// Durante la pausa, sin licencia nueva, no se habla con la nube.
@@ -339,8 +337,8 @@ func TestCloudInactiveDeliversTheNewLicense(t *testing.T) {
 	h.service.Cycle(context.Background())
 	current, _ := h.manager.CloudLicense()
 	licenses := h.cloud.Licenses()
-	if licenses[len(licenses)-1] != current.JWS || h.engine.pending("live") != 0 {
-		t.Fatalf("la licencia nueva no se entregó o el lote no salió: %d %d", len(licenses), h.engine.pending("live"))
+	if licenses[len(licenses)-1] != current.JWS || h.engine.PendingCount("live") != 0 {
+		t.Fatalf("la licencia nueva no se entregó o el lote no salió: %d %d", len(licenses), h.engine.PendingCount("live"))
 	}
 	if state := h.store.get(); state.PausedUntil != nil || state.LicenseDeliveredSHA256 != current.SHA256 {
 		t.Fatalf("estado después de entregar: %+v", state)
@@ -352,7 +350,7 @@ func TestCloudInactiveDeliversTheNewLicense(t *testing.T) {
 func TestLicenseRejectedKeepsTheLicense(t *testing.T) {
 	h := newHarness(t, 0)
 	h.link()
-	h.engine.state.HistoryComplete = true
+	h.engine.SetHistoryComplete(true)
 	h.fixture.Accept(h.manager, licensingtest.Perpetual(2, 2, 0))
 	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
 		if request.Route == cloudtest.RouteLicense {
@@ -381,7 +379,7 @@ func TestLicenseRejectedKeepsTheLicense(t *testing.T) {
 func TestStartupRedeliversALicenseTheCloudLacks(t *testing.T) {
 	h := newHarness(t, 0)
 	h.link()
-	h.engine.state.HistoryComplete = true
+	h.engine.SetHistoryComplete(true)
 	h.service.Cycle(context.Background())
 	if h.cloud.Count(cloudtest.RouteLicense) != 0 || h.cloud.Count(cloudtest.RouteStatus) != 0 {
 		t.Fatal("sin arrancar otra vez no se consulta el estado ni se entrega")
@@ -393,7 +391,7 @@ func TestStartupRedeliversALicenseTheCloudLacks(t *testing.T) {
 	if h.cloud.Count(cloudtest.RouteStatus) != 1 || h.cloud.Count(cloudtest.RouteLicense) != 1 {
 		t.Fatalf("al arrancar: estado %d licencia %d", h.cloud.Count(cloudtest.RouteStatus), h.cloud.Count(cloudtest.RouteLicense))
 	}
-	if h.engine.count("SetLegacyComplete") == 0 {
+	if h.engine.Count("SetLegacyComplete") == 0 {
 		t.Fatal("el estado de arranque no pasó legacy_batches_complete al motor")
 	}
 	// Con la misma revisión, otro arranque no la entrega.
@@ -410,7 +408,7 @@ func TestStartupRedeliversALicenseTheCloudLacks(t *testing.T) {
 func TestRunStopsAndWakes(t *testing.T) {
 	h := newHarness(t, 0)
 	h.link()
-	h.engine.state.HistoryComplete = true
+	h.engine.SetHistoryComplete(true)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
