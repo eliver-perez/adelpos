@@ -88,6 +88,7 @@ func TestStageN1Upgrade(t *testing.T) {
 	checkStageN1Batches(ctx, t, pool)
 	checkStageN1CancellationLines(ctx, t, pool)
 	checkStageN1PhaseC(ctx, t, pool)
+	checkStageN1PhaseE(ctx, t, pool)
 }
 
 // checkStageN1Outbox: la tabla de salida nace vacía, con 97 disparadores en 42 tablas (el detalle contra
@@ -262,5 +263,54 @@ func checkStageN1CancellationLines(ctx context.Context, t *testing.T, pool *pgxp
 	}
 	if _, err := pool.Exec(ctx, "DELETE FROM app.cancellation_lines"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// checkStageN1PhaseE: la sección «Fase E» agrega a la fila del estado lo del trabajo de envío, vacío (sin sincronizar,
+// sin error, sin pausa, sin paradas, sin aviso de hora y sin licencia entregada), con sus restricciones; y el permiso
+// «Administrar Reportes en línea» (cloud.manage), con la descripción de Go, concedido solo al rol Administrador.
+func checkStageN1PhaseE(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	var empty bool
+	if err := pool.QueryRow(ctx, `SELECT last_sync_at IS NULL AND last_contact_at IS NULL AND last_error_code IS NULL
+            AND last_error_message IS NULL AND last_error_at IS NULL AND paused_until IS NULL AND pause_reason IS NULL
+            AND retry_attempts = 0 AND stopped_code IS NULL AND live_stopped_code IS NULL AND history_stopped_code IS NULL
+            AND streams_stopped_epoch IS NULL
+            AND cloud_status IS NULL AND NOT clock_warning AND quarantined_records = 0
+            AND license_delivered_sha256 IS NULL AND license_rejected_sha256 IS NULL AND license_rejected_reason IS NULL
+        FROM app.cloud_state`).Scan(&empty); err != nil || !empty {
+		t.Fatalf("estado del trabajo de envío: %v %v", empty, err)
+	}
+	for name, statement := range map[string]string{
+		"intentos negativos":           "UPDATE app.cloud_state SET retry_attempts=-1",
+		"cuarentena negativa":          "UPDATE app.cloud_state SET quarantined_records=-1",
+		"un objeto cloud que no es":    `UPDATE app.cloud_state SET cloud_status='[]'`,
+		"un sha256 de licencia malo":   "UPDATE app.cloud_state SET license_delivered_sha256='ABC'",
+		"un sha256 rechazado malo":     "UPDATE app.cloud_state SET license_rejected_sha256='abc'",
+		"una pausa sin motivo":         "UPDATE app.cloud_state SET paused_until=now()",
+		"un motivo sin pausa":          "UPDATE app.cloud_state SET pause_reason='unavailable'",
+		"un error sin hora":            "UPDATE app.cloud_state SET last_error_code='unavailable'",
+		"una hora de error sin código": "UPDATE app.cloud_state SET last_error_at=now()",
+	} {
+		if _, err := pool.Exec(ctx, statement); err == nil {
+			t.Fatalf("cloud_state acepta %s", name)
+		}
+	}
+	if _, err := pool.Exec(ctx, `UPDATE app.cloud_state SET paused_until=now(),pause_reason='unavailable',retry_attempts=2,
+            last_error_code='unavailable',last_error_message='ADEL POS Cloud no está disponible.',last_error_at=now(),
+            cloud_status='{"active":true}',license_delivered_sha256=repeat('a',64)`); err != nil {
+		t.Fatalf("un estado válido: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE app.cloud_state SET paused_until=NULL,pause_reason=NULL,retry_attempts=0,
+            last_error_code=NULL,last_error_message=NULL,last_error_at=NULL,cloud_status=NULL,license_delivered_sha256=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	var description, holders string
+	if err := pool.QueryRow(ctx, `SELECT p.description,
+            coalesce((SELECT string_agg(r.code,',' ORDER BY r.code) FROM app.role_permissions rp JOIN app.roles r ON r.id=rp.role_id
+                WHERE rp.permission_key='cloud.manage'),'')
+        FROM app.permissions p WHERE p.key='cloud.manage'`).Scan(&description, &holders); err != nil ||
+		description != "Administrar Reportes en línea" || holders != "administrator" {
+		t.Fatalf("cloud.manage: %q %q %v", description, holders, err)
 	}
 }

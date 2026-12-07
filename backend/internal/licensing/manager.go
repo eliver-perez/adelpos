@@ -193,6 +193,9 @@ type Manager struct {
 	databaseUnlocks       map[string]bool
 	databaseUnlocksLoaded bool
 	unlockCopyPending     bool
+	// Etapa N1, Fase E (cloudlicense.go): los avisos de cada licencia nueva aceptada, para que el envío a la nube la
+	// entregue en su propio ciclo.
+	accepted acceptedListeners
 }
 
 // NewManager prepara el gestor en memoria. Load lee el disco y la base.
@@ -942,6 +945,8 @@ func (manager *Manager) Accept(jws string) (Status, error) {
 		"license_status", license.LicenseStatus,
 		"state", string(status.State),
 	)
+	// Etapa N1, Fase E: el envío a la nube anota que hay que entregarla; la entrega nunca va aquí (cloudlicense.go).
+	manager.announceAccepted()
 	return status, nil
 }
 

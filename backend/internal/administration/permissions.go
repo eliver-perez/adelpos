@@ -42,6 +42,9 @@ var Permissions = []Permission{
 	// Etapa L1 (fase B, L1-D21): activar, transferir, consultar, liberar e importar la licencia, la solicitud sin
 	// internet y la identidad nueva de una instalación copiada (migración 0028, misma descripción).
 	{"license.manage", "Administrar la licencia"},
+	// Etapa N1 (Fase E, N1-E-D4): vincular la sucursal con ADEL POS Cloud, ver el estado del envío y desconectarla (rutas
+	// cloud/*, cloud.go; migración 0033, sección «Fase E», misma descripción). Solo el rol Administrador de fábrica.
+	{"cloud.manage", "Administrar Reportes en línea"},
 }
 
 func init() {

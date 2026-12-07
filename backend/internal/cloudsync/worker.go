@@ -1,0 +1,443 @@
+package cloudsync
+
+// Un ciclo del trabajo de envío (especificación §7; guía 2, 7 y 8):
+//
+//  1. el turno local y el candado 7820148312 (de sesión, sin esperar: ocupado, este ciclo no envía);
+//  2. sin vinculación: recuperarla con el archivo de fuera de la base (después de restaurar un respaldo anterior a ella) o
+//     vaciar la tabla de salida (sugerencia 2);
+//  3. si dejó de enviar (la nube cerró la vinculación o hay una época más reciente), la firma se niega o hay una espera
+//     vigente, no envía;
+//  4. la época (Engine.CheckEpoch, al arrancar y antes de armar lotes); la primera vez, GET /status (la revisión de la
+//     licencia que tiene la nube);
+//  5. la licencia vigente, si la nube no la tiene (PUT /license);
+//  6. **live primero**: arma lo nuevo (una vez por ciclo) y envía sus lotes de uno en uno; cuando live está al día, el
+//     siguiente lote de la carga inicial (history), y otra vez live. Sigue sin esperar mientras haya lotes y quede
+//     tiempo en el ciclo; un lote sale de la cola solo con su 200.
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"local/ad-el-pos/server/internal/cloudsync/client"
+	"local/ad-el-pos/server/internal/cloudsync/contract"
+)
+
+// Cycle hace un ciclo y devuelve la espera hasta el siguiente: cero si quedó trabajo pendiente, la espera vigente si el
+// envío está en pausa, y el intervalo normal si no hay nada. Nunca devuelve un error: lo que falla queda en la bitácora y
+// en el estado, y se reintenta en otro ciclo.
+func (service *Service) Cycle(ctx context.Context) time.Duration {
+	interval := service.options.Interval
+	if !service.Enabled() {
+		return interval
+	}
+	release, err := service.acquireTurn(ctx)
+	if err != nil {
+		return interval
+	}
+	defer release()
+	unlock, acquired, err := service.locker.TryLock(ctx)
+	if err != nil {
+		service.logger.Warn("cloud_sync_lock_failed", "reason", err.Error())
+		return interval
+	}
+	if !acquired {
+		// Otro servidor con la misma base está enviando: este ciclo no envía (N1-D1).
+		service.logger.Info("cloud_sync_lock_busy")
+		return interval
+	}
+	defer unlock()
+	return service.runCycle(ctx)
+}
+
+// cycleRun es lo que un ciclo lleva consigo.
+type cycleRun struct {
+	state  syncState
+	engine EngineState
+	api    *client.Client
+	// dirty: hay que guardar el estado al terminar.
+	dirty bool
+}
+
+func (service *Service) runCycle(ctx context.Context) time.Duration {
+	interval := service.options.Interval
+	engineState, err := service.engine.State(ctx)
+	if err != nil {
+		service.logger.Warn("cloud_sync_state_failed", "reason", err.Error())
+		return interval
+	}
+	if !engineState.Linked {
+		recovered := service.recoverLink(ctx)
+		if !recovered {
+			if err := service.engine.PurgeUnlinked(ctx); err != nil {
+				service.logger.Warn("cloud_sync_purge_failed", "reason", err.Error())
+			}
+			return interval
+		}
+		if engineState, err = service.engine.State(ctx); err != nil || !engineState.Linked {
+			return interval
+		}
+	}
+	state, err := service.store.Load(ctx)
+	if err != nil {
+		service.logger.Warn("cloud_sync_state_failed", "reason", err.Error())
+		return interval
+	}
+	run := &cycleRun{state: state, engine: engineState}
+	defer func() {
+		if run.dirty {
+			if err := service.store.Save(ctx, run.state); err != nil {
+				service.logger.Warn("cloud_sync_state_not_saved", "reason", err.Error())
+			}
+		}
+	}()
+	service.clearStreamStopsOfOtherEpoch(run)
+	if run.state.StoppedCode != "" {
+		// Dejó de enviar: hace falta vincular otra vez, desconectar o la indicación de soporte.
+		return interval
+	}
+	service.keepLinkFile(engineState)
+	if _, stopped := service.programStopOf(scopeAll); stopped {
+		return interval
+	}
+	// La firma se niega (instalación copiada, sin huella o sin identidad): no se envía nada y el estado lo dice. Es el
+	// mismo estado que ya impide usar la licencia.
+	if problem := service.license.SigningProblem(); problem != nil {
+		if service.identityProblem == nil {
+			service.logger.Warn("cloud_sync_signature_refused", "reason", problem.Error())
+		}
+		service.identityProblem = problem
+		return interval
+	}
+	service.identityProblem = nil
+	run.api = service.clientFor(engineState.CloudURL)
+	now := service.now()
+	if run.state.PausedUntil != nil && now.Before(*run.state.PausedUntil) {
+		// Con la función inactiva o la cuenta suspendida, la licencia nueva se entrega en cuanto llega (contrato 15.4).
+		if !hourlyReason(run.state.PauseReason) {
+			return capWait(run.state.PausedUntil.Sub(now), interval)
+		}
+		if wait, stop := service.deliverLicense(ctx, run); stop {
+			return wait
+		}
+		if run.state.PausedUntil != nil && service.now().Before(*run.state.PausedUntil) {
+			return capWait(run.state.PausedUntil.Sub(service.now()), interval)
+		}
+	}
+	changed, err := service.engine.CheckEpoch(ctx)
+	if err != nil {
+		service.logger.Warn("cloud_sync_epoch_failed", "reason", err.Error())
+		return interval
+	}
+	if changed {
+		service.logger.Info("cloud_sync_epoch_changed")
+		service.resetForNewEpoch(run)
+	}
+	if !service.statusChecked {
+		if wait, stop := service.checkCloudStatus(ctx, run); stop {
+			return wait
+		}
+	}
+	if wait, stop := service.deliverLicense(ctx, run); stop {
+		return wait
+	}
+	return service.sendPending(ctx, run)
+}
+
+// capWait no deja esperar más que el intervalo normal (así cada intervalo se revisa la época y lo demás).
+func capWait(wait, interval time.Duration) time.Duration {
+	if wait > interval {
+		return interval
+	}
+	if wait < 0 {
+		return 0
+	}
+	return wait
+}
+
+// hourlyReason: las pausas de una hora (cloud_inactive y account_suspended) no impiden entregar la licencia.
+func hourlyReason(reason string) bool {
+	return reason == client.CodeCloudInactive || reason == client.CodeAccountSuspended
+}
+
+// resetForNewEpoch: con una época nueva las secuencias empiezan otra vez, así que los flujos detenidos se liberan.
+func (service *Service) resetForNewEpoch(run *cycleRun) {
+	service.clearProgramStops()
+	if run.state.LiveStoppedCode != "" || run.state.HistoryStoppedCode != "" {
+		run.state.LiveStoppedCode = ""
+		run.state.HistoryStoppedCode = ""
+		run.state.StoppedEpoch = ""
+		run.dirty = true
+	}
+}
+
+// checkCloudStatus es GET /status, una vez después de arrancar: si la nube tiene una revisión menor de la licencia (o
+// ninguna), se vuelve a entregar (guía 10); y data.legacy_batches_complete para la carga inicial.
+func (service *Service) checkCloudStatus(ctx context.Context, run *cycleRun) (time.Duration, bool) {
+	response, err := run.api.Status(ctx)
+	if err != nil {
+		out := service.react(ctx, run, err, nil)
+		return out.wait, true
+	}
+	service.statusChecked = true
+	service.noteContact(run, response.Cloud, response.Clock, &response.Data)
+	if err := service.engine.SetLegacyComplete(ctx, response.Data.LegacyBatchesComplete); err != nil {
+		service.logger.Warn("cloud_sync_legacy_complete_failed", "reason", err.Error())
+	}
+	if license, ok := service.license.CloudLicense(); ok {
+		revision := response.Cloud.LicenseRevision
+		if revision == nil || response.Cloud.LicenseID != license.LicenseID || *revision < license.Revision {
+			if run.state.LicenseDeliveredSHA256 != "" {
+				service.logger.Info("cloud_license_behind", "license_revision", license.Revision)
+			}
+			run.state.LicenseDeliveredSHA256 = ""
+			run.dirty = true
+		}
+	}
+	return 0, false
+}
+
+// deliverLicense entrega la licencia vigente del gestor si la nube no la tiene (PUT /license; guía 10). Con
+// license_rejected se conserva la licencia y se registra; esa misma no se vuelve a intentar.
+func (service *Service) deliverLicense(ctx context.Context, run *cycleRun) (time.Duration, bool) {
+	license, ok := service.license.CloudLicense()
+	if !ok || license.SHA256 == run.state.LicenseDeliveredSHA256 || license.SHA256 == run.state.LicenseRejectedSHA256 {
+		return 0, false
+	}
+	response, err := run.api.DeliverLicense(ctx, license.JWS)
+	if err != nil {
+		if apiError := client.AsAPIError(err); apiError != nil && apiError.Code == client.CodeLicenseRejected {
+			reason, _ := apiError.DetailString("reason")
+			service.logger.Warn("cloud_license_rejected", "license_id", license.LicenseID, "revision", license.Revision,
+				"reason", reason)
+			run.state.LicenseRejectedSHA256 = license.SHA256
+			run.state.LicenseRejectedReason = reason
+			service.noteError(run, apiError.Code, apiError.Message)
+			return 0, false
+		}
+		out := service.react(ctx, run, err, nil)
+		return out.wait, true
+	}
+	service.logger.Info("cloud_license_delivered", "license_id", license.LicenseID, "revision", license.Revision,
+		"changed", response.License.Changed, "cloud_active", response.Cloud.Active)
+	run.state.LicenseDeliveredSHA256 = license.SHA256
+	run.state.LicenseRejectedSHA256 = ""
+	run.state.LicenseRejectedReason = ""
+	service.noteContact(run, response.Cloud, response.Clock, nil)
+	// Con la función activa otra vez se quita la pausa de una hora: los lotes salen en este mismo ciclo.
+	if response.Cloud.Active && run.state.PauseReason == client.CodeCloudInactive {
+		run.state.PausedUntil = nil
+		run.state.PauseReason = ""
+	}
+	return 0, false
+}
+
+// sendPending envía lo pendiente: live primero y la carga inicial entre envíos, de uno en uno.
+func (service *Service) sendPending(ctx context.Context, run *cycleRun) time.Duration {
+	interval := service.options.Interval
+	deadline := service.now().Add(cycleBudget)
+	builtLive := false
+	for {
+		if ctx.Err() != nil {
+			return interval
+		}
+		if !service.now().Before(deadline) {
+			// Queda trabajo: el siguiente ciclo empieza enseguida, con el candado y el turno tomados otra vez.
+			return 0
+		}
+		sent, out := service.sendNextLive(ctx, run, &builtLive)
+		if out != nil {
+			return out.wait
+		}
+		if sent {
+			continue
+		}
+		sent, out = service.sendNextHistory(ctx, run, &builtLive)
+		if out != nil {
+			return out.wait
+		}
+		if sent {
+			continue
+		}
+		return interval
+	}
+}
+
+// sendNextLive envía el lote live pendiente más antiguo (armando antes lo nuevo una vez por ciclo). sent: se envió uno
+// con 200 (o se dividió, o empezó una época nueva) y conviene seguir; out no nulo: el ciclo termina con esa espera.
+func (service *Service) sendNextLive(ctx context.Context, run *cycleRun, builtLive *bool) (bool, *outcome) {
+	if service.streamStopped(run, contract.StreamLive) {
+		return false, nil
+	}
+	batch, err := service.engine.Pending(ctx, contract.StreamLive)
+	if err != nil {
+		service.logger.Warn("cloud_sync_pending_failed", "stream", contract.StreamLive, "reason", err.Error())
+		return false, &outcome{wait: service.options.Interval}
+	}
+	if batch == nil && !*builtLive {
+		*builtLive = true
+		count, err := service.engine.BuildLive(ctx, service.license.ServerID(), service.startupCheckpoint)
+		if err != nil {
+			service.logger.Warn("cloud_sync_build_failed", "stream", contract.StreamLive, "reason", err.Error())
+			return false, nil
+		}
+		service.startupCheckpoint = false
+		if count == 0 {
+			return false, nil
+		}
+		if batch, err = service.engine.Pending(ctx, contract.StreamLive); err != nil {
+			service.logger.Warn("cloud_sync_pending_failed", "stream", contract.StreamLive, "reason", err.Error())
+			return false, &outcome{wait: service.options.Interval}
+		}
+	}
+	if batch == nil {
+		return false, nil
+	}
+	return service.sendBatch(ctx, run, batch, builtLive)
+}
+
+// sendNextHistory envía el siguiente lote de la carga inicial (armándolo si hace falta).
+func (service *Service) sendNextHistory(ctx context.Context, run *cycleRun, builtLive *bool) (bool, *outcome) {
+	if service.streamStopped(run, contract.StreamHistory) {
+		return false, nil
+	}
+	batch, err := service.engine.Pending(ctx, contract.StreamHistory)
+	if err != nil {
+		service.logger.Warn("cloud_sync_pending_failed", "stream", contract.StreamHistory, "reason", err.Error())
+		return false, &outcome{wait: service.options.Interval}
+	}
+	if batch == nil {
+		built, err := service.engine.BuildHistory(ctx)
+		if err != nil {
+			service.logger.Warn("cloud_sync_build_failed", "stream", contract.StreamHistory, "reason", err.Error())
+			return false, nil
+		}
+		if !built {
+			return false, nil
+		}
+		if batch, err = service.engine.Pending(ctx, contract.StreamHistory); err != nil {
+			service.logger.Warn("cloud_sync_pending_failed", "stream", contract.StreamHistory, "reason", err.Error())
+			return false, &outcome{wait: service.options.Interval}
+		}
+	}
+	if batch == nil {
+		return false, nil
+	}
+	return service.sendBatch(ctx, run, batch, builtLive)
+}
+
+// streamStopped: el flujo está detenido (sequence_conflict o batch_id_conflict, guardado) o por un error del programa
+// en este proceso.
+func (service *Service) streamStopped(run *cycleRun, stream string) bool {
+	code := run.state.LiveStoppedCode
+	if stream == contract.StreamHistory {
+		code = run.state.HistoryStoppedCode
+	}
+	if code != "" {
+		return true
+	}
+	_, stopped := service.programStopOf(stream)
+	return stopped
+}
+
+// sendBatch envía un lote (con su firma y su gzip en este intento) y aplica la respuesta.
+func (service *Service) sendBatch(ctx context.Context, run *cycleRun, batch *Batch, builtLive *bool) (bool, *outcome) {
+	response, err := run.api.SendBatch(ctx, batch.Body)
+	if err != nil {
+		out := service.react(ctx, run, err, batch)
+		if out.resume {
+			// Se dividió el lote o empezó una época nueva: se sigue enviando, y live se vuelve a armar.
+			*builtLive = false
+			return true, nil
+		}
+		return false, &out
+	}
+	if err := service.engine.Accepted(ctx, batch); err != nil {
+		// La nube ya lo tiene; sin poder anotarlo, el lote se reenvía después y la nube responde duplicate.
+		service.logger.Warn("cloud_sync_accept_failed", "stream", batch.Stream, "sequence", batch.Sequence, "reason", err.Error())
+		return false, &outcome{wait: service.options.Interval}
+	}
+	now := service.now()
+	run.state.LastSyncAt = &now
+	run.state.RetryAttempts = 0
+	run.state.PausedUntil = nil
+	run.state.PauseReason = ""
+	run.state.LastErrorCode = ""
+	run.state.LastErrorMessage = ""
+	run.state.LastErrorAt = nil
+	service.noteContact(run, response.Cloud, response.Clock, &response.Data)
+	if len(response.Data.LegacyBatchesComplete) > 0 {
+		if err := service.engine.SetLegacyComplete(ctx, response.Data.LegacyBatchesComplete); err != nil {
+			service.logger.Warn("cloud_sync_legacy_complete_failed", "reason", err.Error())
+		}
+	}
+	service.logBatchResult(batch, response)
+	if batch.Complete {
+		// La carga inicial se cerró: el corte posterior a ella sale por live (Engine.Accepted lo dejó pendiente), así que
+		// live se vuelve a armar en este mismo ciclo.
+		*builtLive = false
+	}
+	return true, nil
+}
+
+// logBatchResult deja en la bitácora lo que la nube dijo del lote: con un mismatch se sigue enviando (soporte ve la
+// alerta en la nube); cuarentena o columnas descartadas son un error del programa.
+func (service *Service) logBatchResult(batch *Batch, response *client.BatchResponse) {
+	service.logger.Info("cloud_batch_accepted", "stream", batch.Stream, "sequence", batch.Sequence,
+		"records", batch.RecordCount, "duplicate", response.Duplicate, "applied", response.Records.Applied)
+	if response.Records.Quarantined > 0 || response.Records.ExcludedColumnsDropped > 0 {
+		service.logger.Error("cloud_batch_records_rejected", "stream", batch.Stream, "sequence", batch.Sequence,
+			"quarantined", response.Records.Quarantined, "excluded_columns_dropped", response.Records.ExcludedColumnsDropped)
+	}
+	for _, checkpoint := range response.Checkpoints {
+		if checkpoint.Result == "mismatch" {
+			service.logger.Error("cloud_checkpoint_mismatch", "checkpoint_id", checkpoint.ID, "stream", batch.Stream,
+				"sequence", batch.Sequence)
+		}
+	}
+}
+
+// noteContact guarda lo que dijo la nube en una respuesta 200: el objeto «cloud», el aviso de hora y, si viene,
+// data.quarantined_records.
+func (service *Service) noteContact(run *cycleRun, cloud client.Cloud, clock contract.Clock, data *client.Data) {
+	now := service.now()
+	run.state.LastContactAt = &now
+	if raw, err := json.Marshal(cloud); err == nil {
+		run.state.Cloud = raw
+	}
+	if clock.Warning && !run.state.ClockWarning {
+		service.logger.Warn("cloud_clock_warning", "skew_seconds", clock.SkewSeconds)
+	}
+	run.state.ClockWarning = clock.Warning
+	if data != nil {
+		if data.QuarantinedRecords > 0 && data.QuarantinedRecords != run.state.QuarantinedRecords {
+			service.logger.Error("cloud_quarantined_records", "count", data.QuarantinedRecords)
+		}
+		run.state.QuarantinedRecords = data.QuarantinedRecords
+	}
+	run.dirty = true
+}
+
+// noteError anota el último error para el estado.
+func (service *Service) noteError(run *cycleRun, code, message string) {
+	now := service.now()
+	run.state.LastErrorCode = code
+	run.state.LastErrorMessage = message
+	run.state.LastErrorAt = &now
+	run.dirty = true
+}
+
+// keepLinkFile mantiene el archivo de la vinculación de fuera de la base igual a la de la base.
+func (service *Service) keepLinkFile(state EngineState) {
+	path := service.options.LinkFile
+	if path == "" || !state.Linked {
+		return
+	}
+	expected := linkRecord{CloudURL: state.CloudURL, LinkID: state.Link.LinkID, ServerID: service.license.ServerID()}
+	if current, found := readLinkFile(path); found && current == expected {
+		return
+	}
+	if err := writeLinkFile(path, expected); err != nil {
+		service.logger.Warn("cloud_link_file_not_saved", "reason", err.Error())
+	}
+}

@@ -80,6 +80,11 @@ func (service *Service) completeDeferred(ctx context.Context, result any) (any, 
 	if attempt, ok := result.(*timeUnlockAttempt); ok {
 		return service.completeTimeUnlock(ctx, attempt)
 	}
+	// Etapa N1, Fase E (cloud.go): vincular, el estado y desconectar «Reportes en línea», con la red fuera de la
+	// transacción y su auditoría aparte.
+	if operation, ok := result.(*cloudOperation); ok {
+		return service.completeCloudOperation(ctx, operation)
+	}
 	if notice, ok := result.(*licenseNotice); ok {
 		service.notifyLicense(ctx)
 		return notice.result, nil
