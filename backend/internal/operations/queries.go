@@ -64,6 +64,13 @@ func (handler *service) touch(id string, revision int) error {
 }
 
 func (handler *service) event(accountID string, relatedID *string, kind string, before, after any) error {
+	_, err := handler.recordEvent(accountID, relatedID, kind, before, after)
+	return err
+}
+
+// recordEvent registra el evento de la cuenta (con cocina, el aviso en tiempo real y la auditoría) y devuelve su id. Las
+// tres cancelaciones lo usan para guardar con ese id su historia (cancellation_lines.go, etapa N1).
+func (handler *service) recordEvent(accountID string, relatedID *string, kind string, before, after any) (string, error) {
 	payload := map[string]any{"before": before, "after": after}
 	eventID := newID()
 	_, err := handler.tx.Exec(handler.ctx, `INSERT INTO app.restaurant_events
@@ -71,25 +78,25 @@ func (handler *service) event(accountID string, relatedID *string, kind string, 
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, eventID, accountID, relatedID, handler.operationID, kind,
 		jsonValue(payload), handler.request.Actor.UserID, handler.request.Actor.DeviceID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := kitchen.Integrate(handler.ctx, handler.tx, eventID, accountID, kind, jsonValue(payload), kitchen.Actor{
 		UserID: handler.request.Actor.UserID, DeviceID: handler.request.Actor.DeviceID, Permissions: handler.request.Actor.Permissions,
 	}); err != nil {
-		return err
+		return "", err
 	}
 	var mode string
 	if err := handler.tx.QueryRow(handler.ctx, "SELECT mode FROM app.restaurant_accounts WHERE id=$1", accountID).Scan(&mode); err != nil {
-		return err
+		return "", err
 	}
 	scope := "restaurant"
 	if mode == "takeaway" {
 		scope = "takeaway"
 	}
 	if err := events.Append(handler.ctx, handler.tx, "restaurant."+kind, scope, &accountID, nil); err != nil {
-		return err
+		return "", err
 	}
-	return handler.audit(handler.ctx, handler.tx, "restaurant."+kind, "account", &accountID, before, after)
+	return eventID, handler.audit(handler.ctx, handler.tx, "restaurant."+kind, "account", &accountID, before, after)
 }
 
 func ensureOpen(account *Account, revision int) error {

@@ -46,7 +46,9 @@ func TestDatabaseUsedUnlocksCopy(t *testing.T) {
 }
 
 func TestAcceptUnlockWithTheDatabase(t *testing.T) {
-	pool := testDatabase(t)
+	// Sin la hora real en la base: con ella, la semilla de la auditoría quedaba por encima de unlockFuture desde el
+	// 5/12/2026 y el previous_trusted_time guardado era la hora real (testDatabaseInHarnessTime).
+	pool := testDatabaseInHarnessTime(t)
 	ctx := context.Background()
 	h := newHarness(t)
 	probe := PoolProbe{Pool: pool}
@@ -69,8 +71,8 @@ func TestAcceptUnlockWithTheDatabase(t *testing.T) {
 	h.clock.set(unlockFuture.Format(time.RFC3339))
 	manager.tick(ctx)
 	h.clock.set("2026-11-30T18:05:00Z")
-	if !manager.Clock().Blocked {
-		t.Fatal("preparación: la hora confiable quedó adelantada")
+	if !manager.Clock().Blocked || !manager.TrustedTime().Equal(unlockFuture) {
+		t.Fatalf("preparación: la hora confiable quedó adelantada en unlockFuture: %s", manager.TrustedTime())
 	}
 	const unlockID = "77777777-7777-4777-8777-000000000103"
 	file := h.signUnlock(unlockID, nil)

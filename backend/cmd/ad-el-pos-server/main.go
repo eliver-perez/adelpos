@@ -20,6 +20,7 @@ import (
 	"local/ad-el-pos/server/internal/administration"
 	"local/ad-el-pos/server/internal/backupschedule"
 	"local/ad-el-pos/server/internal/catalog"
+	"local/ad-el-pos/server/internal/cloudsync"
 	"local/ad-el-pos/server/internal/config"
 	"local/ad-el-pos/server/internal/database"
 	"local/ad-el-pos/server/internal/discovery"
@@ -283,6 +284,14 @@ func serveHTTP(ctx context.Context, logger *slog.Logger, cfg config.Config, pool
 	application.LicenseServer = newLicenseClient(logger, application.License, cfg.LicenseServerURL, testMode)
 	// Etapa L1, fase C: «Comprobar la hora con internet» (§6.3) con la hora de ese mismo cliente.
 	application.LicenseServerClock = administration.LicenseClientClock(application.LicenseServer)
+	// Etapa N1, Fase E (cloud.go): el envío a ADEL POS Cloud con su propio pool de dos conexiones, que se cierra al final,
+	// después de esperar a su trabajo (los defer van en orden inverso).
+	cloudPool, err := cloudsync.OpenPool(pool)
+	if err != nil {
+		return errors.New("no se pudo crear el pool PostgreSQL del envío a la nube")
+	}
+	defer cloudPool.Close()
+	application.Cloud = newCloudSync(logger, cloudPool, application.License, network.IdentityDir, testMode)
 	if err := config.CheckNetworkAddress(network.Address, cfg.ListenAddress); err != nil {
 		return err
 	}
@@ -413,6 +422,13 @@ func serveHTTP(ctx context.Context, logger *slog.Logger, cfg config.Config, pool
 		defer close(licenseMonitorDone)
 		application.RunLicenseMonitor(workerContext)
 	}()
+	// Etapa N1, Fase E: el trabajo de envío a ADEL POS Cloud (cada 5 minutos, y sin esperar mientras haya lotes; con el
+	// candado 7820148312 en su pool propio). Nunca toca una venta: si la nube no responde, el restaurante no se entera.
+	cloudDone := make(chan struct{})
+	go func() {
+		defer close(cloudDone)
+		application.Cloud.Run(workerContext)
+	}()
 	defer func() {
 		stopWorker()
 		<-workerDone
@@ -425,6 +441,7 @@ func serveHTTP(ctx context.Context, logger *slog.Logger, cfg config.Config, pool
 		<-licenseDone
 		<-licenseRefreshDone
 		<-licenseMonitorDone
+		<-cloudDone
 	}()
 	stopped := make(chan error, 2)
 	go func() {

@@ -186,13 +186,19 @@ type Manager struct {
 	machine           string
 	copied            bool
 	machineUnverified bool
-	hasOperations     bool
+	// machineChecked: checkMachine ya corrió (dentro de Load). Antes, copied y machineUnverified todavía no dicen nada,
+	// así que signingIdentity se niega (etapa N1, revisión G2-O1: falla cerrada aunque alguien firme antes de Load).
+	machineChecked bool
+	hasOperations  bool
 	// Etapa L2, Fase B (unlockaccept.go): lo que tiene la copia de la base de los desbloqueos usados según lo último que
 	// se leyó o se escribió (databaseUnlocks), si ya se pudo leer (databaseUnlocksLoaded) y si a la base le falta alguno
 	// de estado.json (unlockCopyPending, que Flush completa).
 	databaseUnlocks       map[string]bool
 	databaseUnlocksLoaded bool
 	unlockCopyPending     bool
+	// Etapa N1, Fase E (cloudlicense.go): los avisos de cada licencia nueva aceptada, para que el envío a la nube la
+	// entregue en su propio ciclo.
+	accepted acceptedListeners
 }
 
 // NewManager prepara el gestor en memoria. Load lee el disco y la base.
@@ -318,6 +324,8 @@ func (manager *Manager) Load(ctx context.Context) error {
 // (machine_record.go; revisión R1, hallazgo R1-2). No depende de estado.json: si el registro falta, está
 // alterado o es de otra huella, falla cerrado (Copied). Nunca registra una huella nueva.
 func (manager *Manager) checkMachine() {
+	// Corre completo bajo el mutex (Load lo tiene): nadie ve la marca antes que copied y machineUnverified.
+	manager.machineChecked = true
 	delay := manager.options.MachineRetryDelay
 	if delay == 0 {
 		delay = 200 * time.Millisecond
@@ -942,6 +950,8 @@ func (manager *Manager) Accept(jws string) (Status, error) {
 		"license_status", license.LicenseStatus,
 		"state", string(status.State),
 	)
+	// Etapa N1, Fase E: el envío a la nube anota que hay que entregarla; la entrega nunca va aquí (cloudlicense.go).
+	manager.announceAccepted()
 	return status, nil
 }
 
@@ -1015,8 +1025,11 @@ func (manager *Manager) tick(ctx context.Context) {
 
 // --- Fase B: lo que el cliente en línea, los .licreq y la identidad nueva necesitan del gestor --------------------
 
-// signingIdentity es la identidad con que se firma una prueba de posesión o un .licreq. No se firma nada sin
-// identidad, con la instalación copiada (L1-D11: antes hay que crear una identidad nueva) ni sin huella comprobada.
+// signingIdentity es la identidad con que se firma una prueba de posesión, un .licreq o un mensaje de la nube. No se
+// firma nada sin identidad, con la instalación copiada (L1-D11: antes hay que crear una identidad nueva) ni sin huella
+// comprobada. Antes de Load la huella todavía no se comprobó (copied y machineUnverified siguen en falso aunque la
+// carpeta sea una copia), así que también se niega con ErrMachineUnverified (etapa N1, revisión G2-O1): la garantía
+// «una copia no firma» no depende del orden en que se arranca.
 func (manager *Manager) signingIdentity() (Installation, ed25519.PrivateKey, error) {
 	manager.mutex.Lock()
 	defer manager.mutex.Unlock()
@@ -1025,7 +1038,7 @@ func (manager *Manager) signingIdentity() (Installation, ed25519.PrivateKey, err
 		return Installation{}, nil, ErrIdentityUnavailable
 	case manager.copied:
 		return Installation{}, nil, ErrCopiedInstallation
-	case manager.machineUnverified:
+	case manager.machineUnverified || !manager.machineChecked:
 		return Installation{}, nil, ErrMachineUnverified
 	}
 	return *manager.options.Installation, manager.options.PrivateKey, nil

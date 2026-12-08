@@ -40,3 +40,13 @@ insert_final_newline = unset
 indent_style = unset
 indent_size = unset
 trim_trailing_whitespace = unset
+
+# Etapa N1 (ADEL POS Cloud): copias exactas del contrato de la nube (contracts/nube/ORIGEN.md). Cualquier cambio rompe
+# su SHA-256. La copia de record-types.json que embebe el servidor (Fase A) es igual byte por byte.
+[{contracts/nube/v1/**,docs/nube/INTEGRACION.md,backend/internal/cloudsync/contract/record-types.json}]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+indent_style = unset
+indent_size = unset
+trim_trailing_whitespace = unset

@@ -1,0 +1,511 @@
+# Envío a ADEL POS Cloud · cómo está hecho
+
+Qué hace AD-EL POS 0.20.0 (esquema 33) para enviar sus datos a ADEL POS Cloud, el servicio donde el dueño consulta sus
+reportes en línea: cómo está construido el envío, qué decidió AD-EL POS en lo que el contrato le deja decidir, cómo se
+prueba y dónde quedó en el código cada cambio que AD-EL POS propuso al contrato. Es para quien mantenga AD-EL POS. Lo
+construyó la etapa N1; la pantalla «Reportes en línea», la prueba contra `cloud.sicrat.com` y el `.pkg` son de la N2.
+
+**Manda el contrato.** Las reglas están en el
+[contrato de la nube v1.0.0](../../contracts/nube/v1/CONTRATO_NUBE_ADEL_POS.md), copiado sin cambios de la etiqueta
+`v1.0.0` del repositorio de la nube (`contracts/nube/v1/`, con su origen y SHA-256 en `contracts/nube/ORIGEN.md`), y en
+su [guía de integración](INTEGRACION.md) (también sin cambios). Ninguno de los dos se edita. Este documento solo explica
+cómo los aplica AD-EL POS. Las decisiones `N1-…` están en el [avance de la etapa](../ETAPA_N1_AVANCE.md) y la
+especificación en [etapas/ETAPA_N1_NUBE_ENVIO.md](../etapas/ETAPA_N1_NUBE_ENVIO.md). Las rutas de la API están en
+[API_V1.md](../API_V1.md), sección «"Reportes en línea": vincular, estado del envío y desconectar».
+
+En este documento, «guía» es `docs/nube/INTEGRACION.md` y «contrato» es `CONTRATO_NUBE_ADEL_POS.md`, con sus números de
+sección.
+
+---
+
+## 1. Quién hace qué
+
+- **Solo el servidor Go de la computadora principal envía.** Las terminales de escritorio y Android no hablan con la
+  nube ni tienen la llave. La pantalla del escritorio (N2) solo mostrará lo que responden las rutas `cloud/*`.
+- **El envío nunca toca una venta.** Una venta solo inserta renglones en la tabla de salida con sus disparadores, dentro
+  de su propia transacción y con los candados que ya tenía. Todo lo demás (leer, armar, firmar, enviar, borrar) lo hace
+  un trabajo en segundo plano con su propio pool de conexiones. Si la nube no responde, el restaurante no se entera:
+  los lotes esperan en la cola.
+- **Ningún error borra un lote: solo un `200`.**
+
+### Las piezas
+
+| Dónde                                                                                | Qué hace                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contracts/nube/v1/`, `contracts/nube/ORIGEN.md`, `docs/nube/INTEGRACION.md`         | El contrato, sus esquemas, vectores y referencia en Go, y la guía, copiados sin cambios de la etiqueta `v1.0.0`. Están en `.prettierignore` y `.editorconfig`                                                                                                                                                                                                                                                                       |
+| `backend/internal/cloudsync/contract/`                                               | `record-types.json` embebido (`recordtypes.go`; la copia la escribe `scripts/sync-metadata.mjs` byte por byte y `--check` la vigila), el serializador único de lista blanca (`serializer.go`, `values.go`), los formatos (`encoding.go`, `decimal.go`), el sobre (`batch.go`), la revisión de un registro como la hace la nube (`check.go`), los mensajes firmados (`messages.go`), la clave (`linkcode.go`) y la hora (`clock.go`) |
+| `backend/internal/licensing/cloudsign.go`, `cloudlicense.go`                         | `(*Manager).SignCloud` y `CloudIdentity` (la firma, §8 de este documento); `CloudLicense` (la licencia vigente del gestor) y `OnLicenseAccepted` (el aviso de cada revisión nueva)                                                                                                                                                                                                                                                  |
+| `backend/migrations/0033_nube_envio.sql`                                             | La única migración de la etapa, con una sección por fase (B, C, E y G): la tabla de salida, sus 7 funciones y 97 disparadores en 42 tablas, el estado, la cola de lotes, la historia de las cancelaciones y el permiso `cloud.manage`                                                                                                                                                                                               |
+| `backend/internal/operations/cancellation_lines.go`                                  | La fila de la historia de cada cancelación, que escriben `cancellations.go` (`item.cancelled`), `amendments.go` (`item.modified`) y `account_cancellation.go` (`account.cancelled`); `reports/cancellations.go` (`changedPlaceSQL`) toma de ahí la mesa de «Modificaciones de cantidades»                                                                                                                                           |
+| `backend/internal/cloudsync/epoch/`                                                  | `Compute` (la época) y `RenewSeed` (una semilla nueva). Pequeño y sin ciclos: lo usan el motor y la importación del historial (`legacyimport/write.go`)                                                                                                                                                                                                                                                                             |
+| `backend/internal/cloudsync/engine/`                                                 | El motor: el estado y la época (`state.go`), `live` (`live.go`), la carga inicial (`history.go`) y la cola (`queue.go`). No llama a la red ni firma                                                                                                                                                                                                                                                                                 |
+| `backend/internal/cloudsync/records/`                                                | Los tres registros que arma el punto de venta: `unit_cancellation` (`cancellations.go`), `open_accounts` (`open_accounts.go`), `ledger_checkpoint` (`checkpoint.go`) y cuándo toca cada corte (`schedule.go`). Solo leen con la transacción que reciben                                                                                                                                                                             |
+| `backend/internal/cloudsync/client/`                                                 | El cliente HTTP del contrato: salud, desafío, vincular, estado, `PUT /license`, lotes con gzip y desvincular, firmado con `SignCloud`; la dirección por compilación (`address*.go`)                                                                                                                                                                                                                                                 |
+| `backend/internal/cloudsync/` (`service.go`, `worker.go`, `react.go`, `store.go`, …) | El trabajo de envío (ciclo, candado, pool propio), la tabla de respuestas, el estado propio, la entrega de la licencia, vincular, desconectar, la época nueva por soporte, el estado para la pantalla (`view.go`) y `cloud-link.json` (`linkfile.go`)                                                                                                                                                                               |
+| `backend/internal/cloudsync/engineapi/`, `realengine.go`                             | La interfaz del motor que usa el trabajo (N1-E-D1) y el adaptador del motor real (`cloudsync.NewEngine`)                                                                                                                                                                                                                                                                                                                            |
+| `backend/internal/cloudsync/cloudsynctest/`, `cloudtest/`                            | Solo pruebas: el motor simulado y la nube simulada (en loopback; verifica cada desafío y cada firma). No entran en el binario del servidor                                                                                                                                                                                                                                                                                          |
+| `backend/internal/administration/cloud.go`                                           | Las rutas `cloud/*`. El permiso está en `permissions.go` y `permission_catalog_entries.go`; la clase de la licencia en `licensing/operations.go`; la capacidad `cloud-link-v1` en `httpapi/router.go`                                                                                                                                                                                                                               |
+| `backend/cmd/ad-el-pos-server/cloud.go` (+ `main.go`)                                | El pool propio, el motor real y el trabajo en `serveHTTP` (en `serve` y en el `host` de macOS y Windows), que se espera al apagar                                                                                                                                                                                                                                                                                                   |
+
+### Dónde se guarda
+
+En la base (todo en `app.`, de la migración 0033; ninguna venta escribe en estas tablas salvo la tabla de salida):
+
+- **`cloud_outbox`** (la tabla de salida, 0033 §1): `position` (identidad), `xid xid8 DEFAULT pg_current_xact_id()`,
+  `record_type`, `record_id` y `deleted`; índice por `xid`. Sin candado, sin `CHECK` ni llaves foráneas (N1-B-D5): un
+  valor que la nube no aceptara se resuelve al enviarlo, nunca haciendo fallar la venta.
+- **`cloud_state`** (una fila, 0033 §4 y las secciones C, E y G): la dirección y la vinculación; la **semilla** y la
+  última época calculada, con cuándo y por qué empezó; la instantánea anterior de `live` y el recorrido por partes
+  (`live_target_snapshot`, `live_target_after`); el avance de la carga inicial; la siguiente secuencia de cada flujo;
+  `legacy_batches_complete`; el último corte y la foto de las cuentas abiertas; `last_accepted_at` (la «Última
+  sincronización»). La sección «Fase E» agrega el estado propio del trabajo: `last_contact_at`, el último error, la
+  espera (`paused_until`, `pause_reason`, `retry_attempts`), las paradas (`stopped_code`, `live_stopped_code`,
+  `history_stopped_code`, `streams_stopped_epoch`), el objeto `cloud` y su aviso de hora, `quarantined_records` y la
+  entrega de la licencia (`license_delivered_sha256`, `license_rejected_*`). Vive en la base a propósito: al restaurar
+  un respaldo vuelve el estado de entonces, y la época lo nota.
+- **`cloud_batches`** (la cola, 0033 §5 y «Fase C»): cada lote armado con su flujo, secuencia, `batch_id`, época, cuerpo
+  exacto sin comprimir, posiciones de sus renglones de salida, número de registros y `complete`. Se reenvía idéntico en
+  cada intento hasta su `200`.
+- **`cancellation_lines`** (0033 §6): la historia de las cancelaciones (§6 de este documento).
+
+Fuera de la base: **`cloud-link.json`** junto a la configuración (§9). La llave que firma es la de licencias
+(`identity/license-key.pem`, [licencias/INTEGRACION.md](../licencias/INTEGRACION.md)); el envío no tiene llaves ni
+secretos propios.
+
+---
+
+## 2. La tabla de salida y sus disparadores
+
+Guía 4.2 con el cambio C1. Cada renglón dice **qué registro cambió** (tipo, id con la regla de su tipo y si se borró),
+nunca su contenido: el envío lo lee después, en su propia instantánea, con el serializador de lista blanca.
+
+- **Siete funciones**, una por regla de id de `record-types.json` (0033 §2: `cloud_outbox_fixed_id`, `_by_id`,
+  `_by_code`, `_by_account_id`, `_by_adjustment_id`, `_by_shift_id` y `_by_item_warehouse`), con el tipo como
+  argumento. Solo hacen un `INSERT` con `::text` de la llave (y `:` entre las partes de una llave compuesta): sin
+  búsquedas, sin candados, sin formatos, sin `to_jsonb(NEW)` ni SQL dinámico (N1-B-D1).
+- **97 disparadores `AFTER … FOR EACH ROW` en 42 tablas** (0033 §3; la lista exacta está en la Fase 0 del avance):
+  - **Las 27 de tipos que cambian:** `INSERT` y `DELETE` siempre; `UPDATE` solo si cambió una columna de `columns`,
+    con una cláusula `WHEN ((OLD.c1, …) IS DISTINCT FROM (NEW.c1, …))` que PostgreSQL evalúa sin llamar a la función
+    (N1-B-D2; no `UPDATE OF`, que no ve lo que cambia un disparador `BEFORE`). Un `UPDATE` de `devices.last_seen_at` o
+    uno sin cambios no escribe nada. En `users` y `roles` el `WHEN` deja fuera la identidad reservada de soporte
+    (`NOT NEW.support`, `NOT NEW.reserved`; N1-B-D3).
+  - **Las 14 de tipos que solo se agregan, sin las once `legacy_*`:** solo `INSERT`.
+  - **`restaurant_item_units`** (no es un tipo): un renglón `unit_cancellation` con el id de la unidad cuando pasa a
+    `cancelled`, en `UPDATE` y en `INSERT` (N1-B-D4). Así ningún camino de cancelación, actual o futuro, lo olvida.
+  - **Ninguno en las once `legacy_*`** que solo se agregan (sugerencia 3). `legacy_import_batches` sí lleva: cambia.
+  - `open_accounts` y `ledger_checkpoint` no tienen renglón de salida: los arma el envío.
+- **Costo** (Fase B, `TestStageN1TriggerCost`, opcional con `ADEL_N1_TRIGGER_COST=1`): unos 11 renglones de salida por
+  venta típica; dentro de PostgreSQL, 3.9 µs por `INSERT`, 5.5 µs por `UPDATE` que viaja y 0.5 µs por `UPDATE` sin
+  cambios; la venta completa (~26 ms en esta Mac) no cambió fuera del ruido. Con 2 millones de renglones acumulados, un
+  `INSERT` con disparador pasó de 66 a 81 µs de mediana (revisión G3).
+- **Las pruebas que lo vigilan** (`internal/database`): `TestCloudOutboxTriggersMatchRecordTypes` compara los
+  disparadores de `pg_trigger` (y las columnas de cada tabla) con `record-types.json`;
+  `TestCloudAppendOnlyTablesNeverUpdated` y `TestCloudAppendOnlyTablesNeverDeleted` fallan si el código de `backend/` o
+  una migración desde la 0033 hace `UPDATE`, `MERGE`, `ON CONFLICT … DO UPDATE`, `DELETE` o `TRUNCATE` sobre una tabla
+  que solo se agrega (o `restaurant_item_units`).
+
+---
+
+## 3. `live`: la lectura por diferencia de instantáneas
+
+Guía 4.2 y 4.3; `engine/live.go` (la explicación completa está en su encabezado).
+
+1. Una transacción `REPEATABLE READ READ ONLY` toma su instantánea `S` (`pg_current_snapshot()`) y lee los renglones de
+   salida visibles en `S` que no lo eran en la instantánea anterior `P` (`diffSQL`). Cada transacción confirmada se
+   vuelve visible en exactamente una de las instantáneas sucesivas: sus renglones salen una vez; una deshecha, nunca.
+2. En esa misma transacción comprueba la época (en su instantánea, N1-C-D1), junta los renglones por registro y arma
+   cada uno con `contract.ReadByID`. **Versión:** en los tipos que cambian, la posición mayor del registro más 1 (C2;
+   `live.go:435`); en los que solo se agregan, 1. Un registro de un tipo que cambia que ya no existe sale
+   `deleted: true` sin `data`; la identidad de soporte no sale ni como borrada (`Withheld`). Agrega
+   `unit_cancellation`, la foto de las cuentas abiertas si cambió su huella y, al final, el corte que toque (§7).
+3. **En otra transacción** guarda juntos los lotes y `S` como la nueva instantánea anterior, solo si el estado sigue
+   como se leyó: época, instantánea anterior, secuencia y recorrido (N1-C-D2). Si cambió (vincular, desvincular, otra
+   época, otro proceso), lo armado se descarta y el ciclo siguiente vuelve a leer. Las posiciones que no dieron
+   registro van en el último lote o se borran al guardar (N1-C-D9).
+4. Con el `200` de un lote, `Engine.Accepted` borra el lote y **solo sus** renglones de salida (C14; `queue.go`).
+
+Con lotes `live` pendientes no se lee otra diferencia: nunca hay dos lecturas sin enviar.
+
+**Por partes, con tope (N1-GF1-D1, hallazgo H1 de la revisión).** Un armado nunca arma más de 20 000 renglones de
+salida ni más de 8 MiB de registros, leídos de 1000 en 1000 (`engine.go`: `liveRowsPerBuild`, `liveBytesPerBuild`,
+`liveStepRows`). Si la diferencia `D` entre `P` y `S` es mayor (después de una pausa larga: la nube caída, la función
+`cloud` sin pagar, la firma negada), el armado arma sus primeros renglones por posición y guarda `S` en
+`live_target_snapshot` y la última posición en `live_target_after` (0033, sección «Fase G»), sin cambiar `P`. Los
+armados siguientes, cada uno en su propia instantánea y solo cuando la parte anterior recibió todos sus `200`, siguen
+con el resto de `D`; al terminar, `P` pasa a ser `S`. Cada renglón de `D` está en exactamente una parte; la versión
+sigue creciendo por registro (un contenido leído después de `S` llega otra vez en la diferencia siguiente con una
+versión mayor); **ningún corte sale a media recorrida** (contrato 12.3). La cola `live` queda con a lo más un armado, y
+el trabajo arma la parte siguiente en el mismo ciclo (`State.LiveBacklog`). Medido: 300 000 registros acumulados
+pasaron de un pico de 1.19 GiB de memoria a 64 MiB (600 000: 63.5 MiB).
+
+**Una transacción larga solo retrasa sus propios renglones.** `State.Transactions` da el inicio de la transacción
+abierta más vieja que ya escribió (`pg_stat_activity`); si pasa de 10 minutos, el estado lo dice (`delayed`,
+`delayed_since`).
+
+---
+
+## 4. La carga inicial por llave (`history`)
+
+Guía 5 con el cambio C4 y la regla de la respuesta a la candidata 2 (sugerencia 1); `engine/history.go`.
+
+- **`S0`** lo fija `startEpoch` (`state.go`) en una transacción `REPEATABLE READ` que, en esa misma transacción, borra lo
+  que `S0` ve de la tabla de salida, descarta la cola, guarda `S0` como instantánea anterior de `live`, pone las dos
+  secuencias en 1 y reinicia el avance (sugerencia 4). Lo confirmado antes de `S0` lo trae la carga; lo de después,
+  `live`.
+- **Un lote por transacción corta** `REPEATABLE READ READ ONLY`, armado justo antes de enviarse, y nunca más de un lote
+  `history` en la base: el siguiente se arma cuando el anterior recibió su `200` (N1-C-D5). El lote y la posición nueva
+  (`history_table`, `history_after`) se guardan juntos.
+- **Todo por su llave, nunca por `ctid`** (N1-C-D3): las 27 tablas que cambian por su llave primaria (las compuestas
+  `inventory_stock` e `inventory_stock_levels` comparadas como fila), y las que solo se agregan también (los dos libros
+  de ventas por `sequence`). Un renglón que existía en `S0` se lee exactamente una vez aunque cambie de página.
+- **Orden de las fuentes** (`historySources`, N1-C-D6): los tipos que copian una tabla en el orden del contrato (sin los
+  de una fila ni las once `legacy_*`), `unit_cancellation`, las once `legacy_*` y al final `establishment`,
+  `inventory_settings` y `payment_settings`, que siempre tienen fila: el último lote nunca queda vacío.
+- **Versión 1** en todo; **`complete: true`** solo en el último lote. Hasta 4999 registros de datos y 4 MiB sin
+  comprimir por lote (N1-C-D4), con 16 KiB reservados para el corte del historial anterior, que va al final del último.
+- **El historial anterior** (N1-C-D7): si todos los lotes de `legacy_import_batches` están en `legacy_batches_complete`,
+  las once tablas se saltan sin leerse; si no, se omiten fila por fila las de los lotes completos.
+  `legacy_import_batches` viaja siempre. La lista se consulta con `GET /status` antes de la carga de cada época
+  (`worker.go`, `ensureLegacyList`; N1-GF1-D3).
+- **El avance para la pantalla:** `total_records` se calcula una vez por carga (conteo exacto, salvo tablas de más de
+  200 000 renglones según las estadísticas; N1-C-D8); el porcentaje lo calcula Go.
+- **Los tipos leídos en más de una transacción** quedan en `history_multi_page`: su conteo va en el corte posterior a la
+  carga (regla 5 de la candidata 2).
+- **`payload_too_large`** (en los dos flujos): `Engine.Split` (`queue.go`) divide el lote en dos con `batch_id`
+  nuevos, la secuencia del lote y la siguiente, y vuelve a codificar los pendientes posteriores de uno en uno con su
+  secuencia + 1 y el mismo `batch_id` (nunca salieron). El segundo se queda con `complete` y con el corte. Un lote de un
+  solo registro no se divide: es un error del programa en su flujo.
+
+---
+
+## 5. La época, la semilla y la importación del historial
+
+Guía 6 con los cambios C5 y C6; `cloudsync/epoch/epoch.go` y `engine/state.go`.
+
+- **La época** es `md5(semilla ‖ ':' ‖ OID de la base ‖ ':' ‖ system_identifier)` con forma de UUID, con la semilla
+  propia de `cloud_state.seed`. **Nunca toca `catalog_epoch`**: cambiarla obligaría a todas las terminales a descargar
+  el catálogo otra vez.
+  - Restaurar un respaldo (otro OID) o reinstalar PostgreSQL (otro `system_identifier`) la cambia sola.
+  - Restaurar la carpeta de datos completa **no** la cambia: la nube responde `sequence_conflict` y la salida, si
+    soporte lo indica, es `POST cloud/new-epoch`.
+- **Se comprueba** al arrancar y antes de armar lotes (`CheckEpoch`), y además en la instantánea de cada armado
+  (N1-C-D1). Si cambió, `startEpoch` hace todo en una transacción: descarta los lotes pendientes, secuencias a 1, `S0`,
+  borra lo que `S0` ve y reinicia la carga inicial. El motivo queda en `epoch_reason`: `link` (la primera de una
+  vinculación), `epoch_changed` (restauración, PostgreSQL nuevo o la semilla que cambió la importación), `sequence_gap`,
+  `support_request` (`POST cloud/new-epoch`) o `relink_same_epoch`.
+- **Época nueva a propósito = semilla nueva** (`epoch.RenewSeed`):
+  - **En la importación del historial**, en su misma transacción, esté o no vinculada (sugerencia 5;
+    `legacyimport/write.go:276`), **antes** de `takeOperationLocks` (N1-C-D12): mientras espera la fila del estado, la
+    importación todavía no tiene 7820148305/04/08.
+  - **`sequence_gap`** sin los lotes que faltan (`react.go`, N1-E-D8): la cola siempre envía primero el pendiente más
+    antiguo, así que si la nube espera uno anterior, ya no está.
+  - **Por indicación de soporte** (`POST cloud/new-epoch`, `Service.NewEpoch`; N1-X-D2 y N1-X-D3): quita las paradas
+    del flujo, `epoch_superseded` y las del programa; no llama a la red ni toma candados.
+  - **Al vincular otra vez el mismo par** (N1-GF1-D2, riesgo R1 de la revisión): si la nube devuelve en `data.epoch` la
+    época de la base (contrato 5.5), `Engine.Link` pone la semilla nueva en la misma transacción que empieza la época de
+    la vinculación (`relink_same_epoch`, contrato 5.7). Nunca queda la base con la época de la nube y las secuencias
+    en 1.
+- **Sin vinculación**, `CheckEpoch` solo guarda la época calculada. **Desvincular** borra la vinculación, la cola y la
+  tabla de salida y reinicia el avance, pero conserva la dirección y la época (N1-C-D13).
+
+---
+
+## 6. La historia de las cancelaciones y los tres registros propios
+
+### La historia de las cancelaciones (sugerencia 6, corrección 1)
+
+`app.cancellation_lines` (0033 §6), una fila por **(evento, versión)**: `event_id`, `version_id` (en `item.modified`,
+la versión **anterior**), `item_id`, `account_id`, `quantity_before` (las unidades activas **de esa versión** antes del
+cambio), `unit_ids` y la mesa y la unión con sus nombres de ese momento (`table_*`, `table_union_*`, sin llave).
+
+- La escriben los tres caminos que cancelan unidades, **en su misma transacción** (que ya tiene 7820148305), con un solo
+  `INSERT` después del evento (`operations/cancellation_lines.go`): `item.cancelled` (`cancellations.go`),
+  `item.modified` solo si retiró unidades (`amendments.go`) y `account.cancelled`, una fila por versión de
+  `before.lines` (`account_cancellation.go`). Ningún candado nuevo.
+- Una unidad llega a su fila por `version_id` y su id en `unit_ids` (una unidad cancelada no vuelve a cambiar).
+- **«Modificaciones de cantidades»** toma de ahí la mesa y la unión (`reports/cancellations.go`, `changedPlaceSQL`), para
+  que el punto de venta y la nube digan lo mismo; las cantidades siguen con la receta de siempre, que coincide con
+  `quantity_before` (N1-B-D7). Sin fila (una cancelación anterior a la etapa), la receta de siempre.
+
+### `unit_cancellation` (contrato 10.1; `records/cancellations.go`)
+
+Uno por unidad cancelada, con los 28 campos del contrato. Producto, código, variante y categoría con la receta del libro
+de ventas (`payments/recognition.go`); `event_id`, `quantity_before`, la mesa y la unión de `cancellation_lines`. Sin
+fila, la receta de «Modificaciones de cantidades» (guía 12.1): el último evento de la cuenta que nombra la unidad, la
+mesa actual de la cuenta y la unión de la hora del evento (`tableunions.UnionIDAtSQL`, N1-D-D2). Una unidad sin evento
+viaja con esos campos en `null` y la nube la pone en cuarentena: es la señal del defecto (N1-D-D3). Llega por `live` con
+el renglón de la unidad y, en la carga inicial, por su propia fuente.
+
+### `open_accounts` (contrato 10.2; `records/open_accounts.go`)
+
+La foto de «En curso»: `total`, `paid`, `balance` y unidades con `payments.AccountStandingSQL`, sin recalcular;
+«Reabierta» y «Pagada sin entregar» con las reglas de `reports/sales_progress.go`, copiadas y comparadas en la prueba
+(N1-D-D4). Viaja en un armado `live` solo si cambió su huella (SHA-256 de `data` con `taken_at` fijo; N1-D-D8). Su
+versión es un contador propio que nunca baja (`open_accounts_version`, N1-C-D10); al empezar una época se borra la
+huella para que la primera foto salga siempre.
+
+### `ledger_checkpoint` (contrato 12; `records/checkpoint.go`)
+
+Las cuatro tablas de dinero con sus sumas exactas (`sales_recognitions` `net` y `tax` con `max_sequence`, `payments`
+`amount` y `tip`, `payment_refunds` `amount`, `cash_movements` `net_amount`) más el conteo de los tipos que pida el
+motor, siempre contando solo lo que viaja (sin la identidad de soporte; las `legacy_*` del lote vigente; N1-D-D5). El
+del historial anterior lleva el `batch_id` del lote vigente (N1-D-D6). Se calcula **sin candado, en la misma instantánea
+del armado en que viaja**, y es el último registro del último lote de esa instantánea (C3).
+
+---
+
+## 7. Los cortes
+
+Cambio C3; `records/schedule.go` y `engine/live.go` (N1-C-D11, N1-D-D7).
+
+- **Uno al día:** en el primer ciclo después de la hora de inicio del día comercial (`businessday`, en la zona del
+  restaurante) más un retraso fijo por instalación de 0 a 119 minutos (`DailyOffset`: los primeros 4 bytes del
+  SHA-256 del `server_id` módulo 120, la fórmula del simulador de la nube). Toca si el último corte de cualquier clase
+  es anterior al momento diario más reciente que ya pasó.
+- **Uno al terminar la carga inicial:** queda pendiente con el `200` del lote `complete: true` y sale en el siguiente
+  armado `live`, con el conteo de los tipos leídos en más de una transacción.
+- **Uno al arrancar** si el último tiene más de 24 horas (`StartupCheckpointDue`).
+- **Ninguno** mientras la carga no termina, ninguno a media recorrida de una diferencia grande y a lo más uno por
+  armado.
+
+---
+
+## 8. El trabajo de envío
+
+Especificación §7; guía 2, 7, 8 y 9; `cloudsync/service.go`, `worker.go` y `react.go`.
+
+### Dónde corre
+
+- `serveHTTP` (`cmd/ad-el-pos-server/main.go` y `cloud.go`) abre **su propio pool de dos conexiones**
+  (`cloudsync.OpenPool`, copia la configuración del pool de las peticiones, como el de la licencia desde L2-D18), crea el
+  motor real sobre él y arranca `Service.Run` con el contexto de los trabajadores; al apagar lo espera y después cierra
+  el pool. Una conexión la ocupa el candado del ciclo y el motor usa una a la vez: dos bastan.
+- **Cada 5 minutos** (`DefaultInterval`), y sin esperar mientras haya lotes pendientes. `Wake` lo despierta antes (una
+  licencia nueva, vincular, desconectar, la época nueva). Un ciclo deja de empezar envíos a los 30 s (`cycleBudget`) y,
+  con trabajo pendiente, el siguiente empieza enseguida: vincular o desconectar nunca esperan una carga larga.
+
+### Los candados
+
+- **7820148312 (N1-D1)** es el único candado del envío: `pg_try_advisory_lock` **de sesión**, **solo** y **sin
+  esperar**, en una conexión del pool propio que se retiene todo el ciclo (`store.go`, `pgLocker`). Ocupado, ese ciclo
+  no envía: dos servidores que compartan la base nunca envían a la vez (usarían las mismas secuencias). Si
+  `pg_advisory_unlock` falla, la conexión se cierra en lugar de volver al pool. Nadie más lo pide, ninguna venta lo toca
+  y nunca se combina con otro.
+- **El envío no toma ninguno de los candados de la operación** (7820148301–7820148311). El motor lee en `REPEATABLE READ
+READ ONLY` y escribe solo `app.cloud_*` en transacciones cortas con `lock_timeout` de 5 s, sin ningún candado
+  consultivo tomado (N1-E-D13; el ciclo tiene 7820148312, pero en otra conexión). Lo único que el envío espera es la
+  fila de `cloud_state`. Fuera del envío, solo la importación del historial la escribe (la semilla), con su propio
+  7820148310 y **antes** de 7820148305 → 7820148304 → 7820148308: nunca hay un ciclo de espera con una venta.
+- **Dentro del proceso**, un turno (un canal) deja una sola cosa a la vez sobre el estado local: un ciclo, vincular,
+  desconectar o la época nueva (N1-E-D2). No es un candado de la base.
+
+### Un ciclo
+
+1. El turno y 7820148312.
+2. Sin vinculación: recuperarla con `cloud-link.json` (§9) o vaciar la tabla de salida con `DELETE`, nunca `TRUNCATE`
+   (`Engine.PurgeUnlinked`, sugerencia 2).
+3. Si dejó de enviar, la firma se niega o hay una espera vigente, no envía (durante la pausa de una hora, la licencia
+   nueva se entrega igual).
+4. La época (`CheckEpoch`); la primera vez después de arrancar, `GET /status` (la revisión de la licencia que tiene la
+   nube y la lista de lotes completos).
+5. La licencia vigente si la nube no la tiene (`PUT /license`).
+6. **`live` primero**, de uno en uno; cuando `live` está al día, el siguiente lote de la carga inicial, y otra vez
+   `live`. Cada intento pide su propio desafío, firma y comprime con gzip.
+
+### La tabla de respuestas (`react.go`, contrato 7.2, guía 9)
+
+| Qué hace                                 | Códigos                                                                                                                                                                                                                                                          |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Espera lo que diga `Retry-After`         | `rate_limited` (60 s si no vino), sin subir la espera creciente                                                                                                                                                                                                  |
+| Espera creciente, 30 s → 30 min          | `internal_error`, `unavailable`, 5xx sin la forma del contrato, sin red, plazo agotado, TLS, un `200` ilegible, `challenge_invalid` después de su reintento; o `Retry-After` si es mayor                                                                         |
+| Pausa de una hora                        | `cloud_inactive` y `account_suspended`; la licencia nueva se entrega en cuanto llega y, si la nube responde `cloud.active`, la pausa de `cloud_inactive` se quita                                                                                                |
+| Corrige y sigue                          | `sequence_gap` (época nueva), `payload_too_large` (`Split`)                                                                                                                                                                                                      |
+| Detiene ese flujo («Contacta a soporte») | `sequence_conflict`, `batch_id_conflict`: `live_stopped_code` o `history_stopped_code` hasta una época nueva (`streams_stopped_epoch`); el otro flujo sigue                                                                                                      |
+| Deja de enviar                           | `epoch_superseded` («Contacta a soporte»), `installation_not_linked`, `installation_unlinked` («Esta sucursal ya no está conectada»): `stopped_code` hasta vincular otra vez o desconectar; `epoch_superseded` también se quita con la época nueva por soporte   |
+| Error del programa, sin reintento        | `invalid_request`, `invalid_batch` (ese flujo), `unsupported_media_type`, `method_not_allowed`, `not_found`, `signature_invalid`, una respuesta sin la forma del contrato que no es 5xx ni 413: solo en la memoria del proceso; al reiniciar se intenta otra vez |
+| Firma negada                             | Pausa; el estado lo dice en `identity` (copiada, sin huella, sin identidad) o en `last_error` (`identity_changed`, `signature_failed`)                                                                                                                           |
+
+Un código desconocido con `retryable` va a la espera creciente; sin él, como error del programa. Un `200` reinicia la
+espera. El trabajo despierta al menos cada 5 minutos aunque la espera sea mayor (N1-E-D10).
+
+### La firma y el cliente
+
+- **`(*Manager).SignCloud`** (`licensing/cloudsign.go`; C15, N1-A-D1, N1-GF2-D1) pide la llave a `signingIdentity()`,
+  que se niega sin identidad, con la instalación copiada o sin la huella comprobada (también antes de `Load`); solo firma
+  si el primer renglón es exactamente `ADELPOS-CLOUD-V1-LINK` (10 renglones) o `ADELPOS-CLOUD-V1-REQ` (12), sin salto
+  final; exige que el par dentro del mensaje sea el de la identidad que firma (`ErrCloudPairMismatch`); y devuelve la
+  firma con ese par. La llave privada nunca sale de `licensing`, que no importa `cloudsync` (N1-A-D2).
+- **El cliente** (`cloudsync/client/client.go`; N1-E-D12): gzip siempre en los lotes, firmado tal como viaja; un lote de
+  más de 32 MiB sin comprimir o de más de 4 MiB comprimido no se envía (`payload_too_large` local, y se divide); 75 s
+  por petición; sin proxy ni redirecciones; TLS verificado. En `test_mode` solo habla con loopback, también al conectar
+  (`remote_not_allowed`): **ninguna prueba llega a `cloud.sicrat.com`**. Nunca registra una licencia, una clave ni un
+  cuerpo.
+
+### La entrega de la licencia (guía 10, C15, N1-E-D3)
+
+- **Encolada sin escribir nada dentro de la aceptación:** `OnLicenseAccepted` (llamado desde `Accept`, en línea o con
+  archivo, después de guardar) solo despierta al trabajo (`Service.Wake`, que nunca bloquea). Cada ciclo compara el
+  SHA-256 de la licencia vigente del gestor (`CloudLicense`, el JWS de `estado.json`, **nunca `vigente.lic`**) con
+  `license_delivered_sha256` y, si es otra, `PUT /license`.
+- **Al arrancar**, `GET /status`: si la nube tiene una revisión menor, ninguna o de otro `license_id`, se entrega otra
+  vez.
+- **Con `license_rejected`** se guardan su SHA-256 y su motivo, esa no se reintenta y la licencia del restaurante no
+  cambia.
+
+---
+
+## 9. La dirección por compilación y `cloud-link.json`
+
+- **La dirección por omisión es de la compilación** (`client/address_development.go` y `address_production.go`, con
+  las mismas etiquetas que `licensing/trust_*.go`): `https://cloud.sicrat.com` (hoy el entorno `test`) en la de
+  desarrollo, que es la que generan hoy el `.pkg` y el instalador de Windows; **vacía** en la de producción hasta que
+  exista esa nube (vincular pide escribirla). La que se guarda termina en `/api/v1` (`NormalizeBaseURL`). Siempre
+  `https`; `http` solo en loopback y solo en la compilación de desarrollo (la nube local de pruebas).
+- **Antes de vincular, `GET /api/health`** (C10): si el entorno de la nube no es el de la licencia, «Esta dirección es de
+  otro entorno» sin presentar la clave (`cloudsync/operations.go`, `Link`).
+- **`cloud-link.json`** (`cloudsync/linkfile.go`; respuesta a la candidata 1, §3.12.6; N1-E-D11): junto a la
+  configuración (la carpeta de datos del servicio; `.local` en desarrollo), 0600, con `cloud_url`, `link_id` y
+  `server_id`, nunca la clave ni la licencia. Se escribe **antes** de guardar la vinculación en la base, se mantiene
+  igual a la base en cada ciclo y se borra al desconectar o cuando la nube dice que el par ya no está vinculado. Sirve
+  para un caso: **restaurar un respaldo anterior a la vinculación**. Sin vinculación en la base y con el archivo de este
+  mismo `server_id`, el ciclo llama a `GET /status`: con `200` adopta la vinculación sin otra clave (época nueva y carga
+  completa, la licencia se entrega otra vez); con `installation_not_linked`/`unlinked` lo borra; uno de otra identidad
+  se borra sin llamar a la nube.
+
+---
+
+## 10. Las rutas `cloud/*`, el permiso y la capacidad
+
+El detalle (cuerpos, respuestas, códigos y auditoría) está en [API_V1.md](../API_V1.md); `administration/cloud.go`.
+
+- **`GET cloud/status`**, **`POST cloud/link`**, **`POST cloud/unlink`** y **`POST cloud/new-epoch`**. Dentro de la
+  transacción de la petición solo se valida; la red y lo local van en `completeDeferred`, ya confirmada, y la auditoría
+  (`cloud.linked`, `cloud.unlinked`, `cloud.new_epoch` y sus `*_failed`) en una transacción corta aparte, nunca con la
+  clave. Ninguna toma un candado consultivo ni pide 7820148312, y su transacción no escribe `app.cloud_state`.
+- **El permiso `cloud.manage`** («Administrar Reportes en línea», N1-E-D4): solo el rol Administrador de fábrica (0033,
+  sección «Fase E», y el asistente), en «Terminales y sistema». Lo piden las cuatro rutas, también el estado.
+- **El estado consulta la nube con moderación** (`cloudsync/remotestatus.go`, N1-Y-D1): cada `GET /api/v1/status` gasta
+  un desafío del mismo límite que los lotes (contrato 16.2), así que `GET cloud/status` reutiliza la respuesta 30 s (un
+  error, 10 s o su `Retry-After` hasta un minuto), en la memoria del proceso y por vinculación y época, con su hora en
+  `remote_checked_at`. Una sola consulta a la vez: las llamadas que llegan mientras tanto esperan la misma. Vincular,
+  desconectar y la época nueva la olvidan. Lo local se lee siempre, y `cloud` y `clock` son los de la respuesta más
+  reciente (la del trabajo o la de la consulta).
+- **La clase en la tabla de la licencia** (`licensing/operations.go`): el estado es una lectura (F6); vincular,
+  desconectar y la época nueva son administración (F7). El envío en segundo plano no pasa por la puerta ni ocupa cupo.
+- **La capacidad `cloud-link-v1`** en `GET version` (N1-E-D5). Las rutas son del escritorio: no van en `openapi.json`.
+- **La firma negada** responde los códigos de la licencia si es por la identidad (`LICENSE_INSTALLATION_COPIED`,
+  `IDENTITY_UNAVAILABLE`), y `CLOUD_IDENTITY_CHANGED` (409) o `CLOUD_SIGNATURE_FAILED` (500) si no (N1-GF2-D2).
+
+---
+
+## 11. Cómo se prueba
+
+Todas las pruebas de integración llevan `//go:build integration` y leen `ADEL_TEST_DATABASE_URL`. Los cuatro paquetes
+nuevos están en la tupla `packages` de `scripts/database.py` y en la lista de `scripts/windows/dev.mjs`. Con una base
+desechable por paquete: **un paquete por invocación** (dos en la misma base se borran el esquema uno al otro).
+**Ninguna prueba llama a `cloud.sicrat.com`** ni a `licensing.sicrat.com`: la nube es la simulada, en loopback.
+
+| Paquete o prueba                                            | Qué comprueba                                                                                                                                                                                                                                                                                                                                                                         |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `internal/cloudsync/contract` (sin base y con base)         | Los vectores del contrato byte por byte (clave, firmas de vinculación y de petición, negativos, decimales, sobres, los 100 `record_cases`, la hora); la lista blanca (claves de `data` = `columns`); `columns` + `excluded` = las columnas reales de cada tabla, con su tipo; las llaves de `ReadPage`                                                                                |
+| `internal/licensing` (`cloudsign_test.go`)                  | `SignCloud` con los vectores; rechazos (otros mensajes, par de otra instalación, copiada, sin huella, antes de `Load`); con `SwitchInstallation`                                                                                                                                                                                                                                      |
+| `internal/database`                                         | `TestStageN1Upgrade` (de 32 a 33, cada sección de la 0033); `TestCloudOutboxTriggersMatchRecordTypes` y `TestCloudOutboxTriggerBehavior`; las guardas de las tablas que solo se agregan (sin base)                                                                                                                                                                                    |
+| `internal/operations`                                       | `TestStageN1CancellationHistory` (los tres caminos); `TestStageN1TriggerCost` (opcional, `ADEL_N1_TRIGGER_COST=1`)                                                                                                                                                                                                                                                                    |
+| `internal/cloudsync/engine`                                 | Exactitud con escritores concurrentes (nada se pierde ni se repite), la carga mientras se opera, los cortes cuadran, el `ctid` contra la llave en `devices`, la época al restaurar con `pg_dump`/`pg_restore`, el recorrido por partes con reinicios y `200` perdidos, que el motor no toma candados; la medición de memoria (opcional, `ADEL_N1_PAUSE_RECORDS`, `ADEL_N1_PAUSE_PAD`) |
+| `internal/cloudsync/records`                                | `unit_cancellation` contra «Modificaciones de cantidades» y «Productos cancelados»; `open_accounts` contra «En curso»; el corte contra conteos y sumas a mano; la hora del corte diario                                                                                                                                                                                               |
+| `internal/cloudsync`                                        | El trabajo y la tabla de respuestas con el motor simulado y la nube simulada; de punta a punta con el motor real (`TestRealEngine*`); la nube colgada sin retrasar una venta; volver a vincular sin ventana; la época nueva por soporte; el estado reutiliza su consulta a la nube                                                                                                    |
+| `internal/administration` (`cloud_acceptance_test.go`)      | Las rutas `cloud/*` con el motor simulado, con el real y sin motor: permiso, auditoría, otro entorno sin gastar la clave, ninguna transacción abierta durante la red                                                                                                                                                                                                                  |
+| `internal/legacyimport` (`cloud_epoch_integration_test.go`) | La importación cambia la época; una que falla, no                                                                                                                                                                                                                                                                                                                                     |
+
+En cada cambio de Go del envío: `gofmt`, `go vet ./...`, `GOOS=windows GOARCH=amd64 go build ./...` y `GOOS=windows go
+vet` de los paquetes tocados (también con `-tags=integration`).
+
+**Contra la nube local** (Fase F, opcional y nunca en una suite): `scripts/nube-local-e2e.py` arranca el servidor Go
+compilado en `test_mode`, con una base `adel_pos_test_*` en un clúster aislado y licencias de `license-test`, y lo hace
+hablar con la nube local por sus rutas `cloud/*` y su trabajo de envío; la operación va por la API real. La nube local
+es un clon del repositorio de ADEL POS Cloud manejado con su `nube.sh`, en sus propios puertos (su clúster y su API en
+loopback, nunca los de AD-EL POS); el guion se niega a una nube que no sea de loopback y a los puertos prohibidos
+(55432, 55710, 8181 y 8443). Escenarios: `vincular`, `dia`, `respaldo`, `historial`, `latencia`, `atraso`,
+`desvincular` e `historial-paquete`; el uso, en su encabezado y en la Fase F del avance. Para no esperar cinco minutos
+por ciclo, el servidor de prueba lee `ADEL_TEST_CLOUD_INTERVAL` (**solo con `test_mode`**; una duración de 1 s a 5 min):
+acorta solo la espera entre ciclos sin nada pendiente; la espera creciente, `Retry-After` y las pausas de una hora no
+cambian. El guion sondea el avance en la base de prueba, no con `GET cloud/status`.
+
+---
+
+## 12. Las decisiones de la candidata 1 (C1 a C16)
+
+Propuestas en `RESPUESTAS_CONTRATO_NUBE.md` §4 (en el repositorio de la nube) y aceptadas en el contrato `v1.0.0` como
+se propusieron, salvo C13.
+
+| Cambio                                     | Qué dice                                                                                                                                                   | Dónde quedó                                                                                                                                          |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **C1.** Tabla de salida sin candado        | Posición de una identidad, `xid xid8`, disparadores mínimos que escriben solo si cambió una columna que viaja; el envío lee por diferencia de instantáneas | 0033 §1–§3 (`app.cloud_outbox`, las 7 funciones, los 97 disparadores); `engine/live.go` (`diffSQL`, `readLive`)                                      |
+| **C2.** Versión por registro               | `live`: la posición más 1; la carga: 1. Un registro puede llegar por los dos flujos                                                                        | `engine/live.go:435` (y 437, 440); `engine/history.go` (`Version = 1`)                                                                               |
+| **C3.** Un corte al día, sin candado       | En la instantánea del envío en que viaja, al final; diario con retraso por instalación, al terminar la carga y al arrancar                                 | `records/schedule.go`, `records/checkpoint.go`; `engine/live.go` (el corte al final del último lote, solo con la diferencia completa)                |
+| **C4.** Carga inicial por partes           | `S0`, páginas en transacciones cortas, versión 1, `complete: true` al final, cortes después, historial omitido si ya está completo                         | `engine/state.go` (`startEpochOnce`: `S0`), `engine/history.go`                                                                                      |
+| **C5.** Época con semilla propia           | `md5(semilla ‖ OID ‖ system_identifier)`; época nueva a propósito = semilla nueva; la carpeta de datos restaurada no la cambia                             | `cloudsync/epoch/epoch.go`; `cloud_state.seed` (0033 §4); `catalog_epoch` intacta                                                                    |
+| **C6.** El historial importado dos veces   | Época nueva al importar o reemplazar el historial; `replaced_by`; la nube respeta el `status`                                                              | `legacyimport/write.go:276` (`RenewSeed`); `legacy_import_batches` con disparador y siempre en la carga (`engine/history.go`)                        |
+| **C7.** Campos de `unit_cancellation`      | `event_id`, `item_id`, `version_id`, `quantity_before`, la mesa y la unión de ese momento; la receta de `pricing_snapshot`                                 | `app.cancellation_lines` (0033 §6), `operations/cancellation_lines.go`; `records/cancellations.go`                                                   |
+| **C8.** El tipo `restaurant_item_versions` | Solo se agrega; sin `request`                                                                                                                              | Disparador de `INSERT` (0033 §3); el serializador lo arma con sus `columns` de `record-types.json`                                                   |
+| **C9.** El tipo `cash_shift_reports`       | Solo se agrega; sin `snapshot`                                                                                                                             | Disparador de `INSERT` (0033 §3); el serializador, con sus `columns`                                                                                 |
+| **C10.** Entorno y dirección               | `GET /api/health` antes de vincular; otro entorno sin gastar la clave                                                                                      | `cloudsync/operations.go` (`Link`, `OtherEnvironmentError`); `client/address*.go`; `CLOUD_OTHER_ENVIRONMENT`                                         |
+| **C11.** Quién genera la clave             | La nube; «la clave de conexión de la sucursal»                                                                                                             | Nada que generar: `contract/linkcode.go` la normaliza y la valida (`CLOUD_LINK_CODE_INVALID` sin llamar a la nube)                                   |
+| **C12.** Lo que nunca se envía             | Esquema 32; `license_used_unlocks`; ni `users.support` ni `roles.reserved`                                                                                 | Lista blanca (`contract/serializer.go`, columnas prohibidas en `recordtypes.go`); el `WHEN` de `users` y `roles` (0033 §3); `Withheld` en `ReadByID` |
+| **C13.** Las notas de las cuentas          | Excluir `restaurant_accounts.notes`                                                                                                                        | **No se aplicó** (decisión del propietario): los datos de clientes viajan, también `notes`                                                           |
+| **C14.** Borrar solo lo confirmado         | Con el `200`, los renglones de ese lote                                                                                                                    | `cloud_batches.outbox_positions` (0033 §5); `engine/queue.go` (`Accepted`)                                                                           |
+| **C15.** La firma y la licencia            | Primer renglón exacto y 10 o 12 renglones, devuelve el par; la licencia del gestor; entrega encolada                                                       | `licensing/cloudsign.go`, `licensing/cloudlicense.go`; `cloudsync/worker.go` (`deliverLicense`, `checkCloudStatus`)                                  |
+| **C16.** Formatos                          | Nunca `to_jsonb` ni `row_to_json`; instantes en UTC con seis decimales; importes a la escala de su columna                                                 | `contract/serializer.go`, `values.go`, `encoding.go`, `decimal.go` (N1-A-D3 a N1-A-D5)                                                               |
+
+---
+
+## 13. Las decisiones de la candidata 2
+
+De `RESPUESTA_CONTRATO_NUBE_RC2.md` (repositorio de la nube), aceptadas en la `v1.0.0`.
+
+**Las dos correcciones** (solo de texto en el contrato):
+
+| Corrección                                               | Dónde quedó                                                                                                                                                                                                               |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1.** `quantity_before` se cuenta **por versión**       | `cancellation_lines` tiene una fila por (evento, versión) con `quantity_before` de esa versión (0033 §6, N1-B-D6); `records/cancellations.go` da un renglón por `event_id` y `version_id`, también con la receta sin fila |
+| **2.** `quote_line` trae las indicaciones de preparación | Viaja tal como está en la base (`restaurant_item_versions.quote_line`, con `notes` y `quick_notes`), por decisión del propietario: los datos de clientes viajan (especificación §2.2)                                     |
+
+**La corrección a la respuesta de la candidata 1:** leer por rangos de `ctid` **no** es exacto con el filtro del
+disparador. Por eso la carga lee todo por su llave (sugerencia 1).
+
+**Las seis sugerencias de la guía:**
+
+| Sugerencia                                            | Decisión | Dónde quedó                                                                                                                                                                                                                                                                                                                                      |
+| ----------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **1.** `ctid` y el filtro del disparador              | Adaptada | Las 27 que cambian por su llave primaria y también las que solo se agregan (`engine/history.go`, N1-C-D3); `TestKeyReadingSurvivesCtidMoves`; las guardas de `UPDATE`, `ON CONFLICT … DO UPDATE`, `DELETE` y `TRUNCATE` (`database/cloud_append_only_test.go`); el conteo de los tipos leídos en varias páginas en el corte posterior a la carga |
+| **2.** Que la tabla de salida no crezca sin vincular  | Adaptada | El trabajo la vacía en cada ciclo sin vinculación (`Engine.PurgeUnlinked`, `DELETE` de lo confirmado); los disparadores no consultan el estado                                                                                                                                                                                                   |
+| **3.** Sin disparador en las once `legacy_*`          | Adoptada | 0033 §3; `legacy_import_batches` sí lleva                                                                                                                                                                                                                                                                                                        |
+| **4.** Vaciar la tabla de salida al empezar una época | Adoptada | `engine/state.go` (`startEpochOnce`): en la misma transacción `REPEATABLE READ` que fija `S0`, junto con la instantánea anterior                                                                                                                                                                                                                 |
+| **5.** La semilla en la transacción de la importación | Adoptada | `legacyimport/write.go:276`, esté o no vinculada, antes de los candados de la operación (N1-C-D12)                                                                                                                                                                                                                                               |
+| **6.** Los datos «del momento» de una cancelación     | Adaptada | `app.cancellation_lines` en los tres caminos (`operations/cancellation_lines.go`); «Modificaciones de cantidades» lee de ahí la mesa (`reports/cancellations.go`); las anteriores a la etapa, con la receta del reporte (`records/cancellations.go`)                                                                                             |
+
+---
+
+## 14. Lo que falta
+
+- **Etapa N2:** la pantalla Configuración › Reportes en línea (con el aviso de la guía 1.4 y los códigos `cloud/*`), la
+  prueba contra `cloud.sicrat.com` con una licencia de prueba con `cloud`, la documentación para el dueño y el `.pkg`.
+  La migración 0033 se aplica a la instalación real con ese `.pkg`.
+- **Lo «No comprobado»** de cada fase está en el [avance](../ETAPA_N1_AVANCE.md): entre otros, el costo y la memoria en
+  una computadora de restaurante y en Windows, y leer por llave una tabla muy grande que solo se agrega.
+
+**Para la N2 y la nube** (lo que encontró la Fase F contra la nube local; ningún defecto del envío):
+
+- **El estado se consulta con moderación.** `GET cloud/status` consulta la nube, y cada consulta gasta un desafío del
+  límite que comparten los lotes (60 por minuto por dirección): consultado cada segundo, la carga inicial bajó a 5–12
+  lotes por minuto por las respuestas `429`. Ahora reutiliza su consulta 30 s (§10), pero la pantalla de la N2 no
+  necesita pedirlo más seguido que al abrir y cada 30–60 s, o con un botón.
+- **El ritmo de la carga inicial lo marca el límite de desafíos** de la nube, no AD-EL POS: unos 75 lotes por minuto
+  (unos 5400 registros por segundo con el historial real; la nube tarda unos 0.26 s por lote). Los `429` son normales y
+  el envío espera cada `Retry-After`.
+- **«Turnos de caja» agrupa por la fecha comercial del turno**: la fecha de apertura sin la hora de inicio del día
+  (diseño de la etapa 7), así que un turno que pasa de la medianoche cae en otro día que el periodo. `business_date` de
+  `cash_shifts` viaja a la nube, que puede agrupar igual. Las demás cifras (ventas, cobros, cortes, cancelaciones) son
+  por instante y cuadran con el día comercial.
+- **El IVA del historial anterior llega con 4 decimales** (la escala de su columna): un reporte de la nube debe sumar
+  primero y redondear al final, como AD-EL POS, para dar los mismos centavos.

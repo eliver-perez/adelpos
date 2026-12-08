@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"local/ad-el-pos/server/internal/businessday"
+	"local/ad-el-pos/server/internal/cloudsync/epoch"
 )
 
 // Locks consultivos de la importación (tabla de CLAUDE.md §3). La transacción toma, solo para escribir el catálogo,
@@ -266,6 +267,15 @@ func Import(ctx context.Context, pool *pgxpool.Pool, plan *Plan, config business
 		return nil, err
 	}
 	timings["validate_history"] = time.Since(phaseStart).Milliseconds()
+	// Una época nueva del envío a la nube en esta misma transacción (etapa N1, sugerencia 5; guía 6), esté o no vinculada
+	// la instalación: el historial nuevo y la época nueva se ven juntos o no se ven, así que ningún lote de la época
+	// anterior puede salir con el historial a medias, y si la importación se deshace la semilla vuelve a la de antes. Va
+	// antes de los locks de la operación: si el motor del envío tiene un momento tomada la fila del estado, la
+	// importación lo espera sin detener ninguna venta. Desde aquí hasta confirmar, el motor espera a la importación (con
+	// su tiempo de espera acotado) y no al revés.
+	if err := epoch.RenewSeed(ctx, tx); err != nil {
+		return nil, err
+	}
 	// Lo vivo, con los locks de la operación, el catálogo y el inventario exclusivos (en ese orden).
 	report(PhaseLocks, 0, 0)
 	lockStart := time.Now()

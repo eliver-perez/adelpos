@@ -142,13 +142,14 @@ func stageA1Snapshot(ctx context.Context, t *testing.T, pool *pgxpool.Pool, tabl
 	t.Helper()
 	filter := ""
 	switch table {
-	// El permiso de la 0025 (etapa A1), el de la 0028 (etapa L1, Fase B: license.manage, en stagel1_upgrade_test.go) y
+	// El permiso de la 0025 (etapa A1), el de la 0028 (etapa L1, Fase B: license.manage, en stagel1_upgrade_test.go),
 	// el de la 0031 (etapa M1: restaurant.tables.join, concedido a los roles que ya abren cuentas y ven las mesas, en
-	// stagem1_upgrade_test.go) se comprueban aparte.
+	// stagem1_upgrade_test.go) y el de la 0033 (etapa N1, Fase E: cloud.manage, en stagen1_upgrade_test.go) se
+	// comprueban aparte.
 	case "permissions":
-		filter = " WHERE key NOT IN ('waiter_devices.use','license.manage','restaurant.tables.join')"
+		filter = " WHERE key NOT IN ('waiter_devices.use','license.manage','restaurant.tables.join','cloud.manage')"
 	case "role_permissions":
-		filter = " WHERE permission_key NOT IN ('waiter_devices.use','license.manage','restaurant.tables.join')"
+		filter = " WHERE permission_key NOT IN ('waiter_devices.use','license.manage','restaurant.tables.join','cloud.manage')"
 	case "document_template_versions":
 		columns = withoutColumn(columns, "note")
 	}

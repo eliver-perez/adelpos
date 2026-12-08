@@ -79,11 +79,18 @@ func (handler *service) cancel(id string) (any, error) {
 	after := map[string]any{
 		"version_id": input.VersionID, "quantity": input.Quantity, "unit_ids": identifiers, "reason": input.Reason,
 	}
-	if err := handler.event(id, nil, "item.cancelled", map[string]any{
+	eventID, err := handler.recordEvent(id, nil, "item.cancelled", map[string]any{
 		"units":      selected,
 		"request":    previous.Request,
 		"quote_line": previous.QuoteLine,
-	}, after); err != nil {
+	}, after)
+	if err != nil {
+		return nil, err
+	}
+	// Etapa N1: la historia de la cancelación (cancellation_lines.go). Antes había len(units) activas de esa versión.
+	if err := handler.recordCancellationLines(eventID, id, []cancelledVersion{{
+		VersionID: input.VersionID, ItemID: previous.ItemID, QuantityBefore: len(units), UnitIDs: identifiers,
+	}}); err != nil {
 		return nil, err
 	}
 	return handler.readBill(id)

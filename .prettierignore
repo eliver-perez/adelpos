@@ -33,3 +33,10 @@ cocina/app/schemas/
 contracts/licencias/v1/
 docs/licencias/CONTRATO_LICENCIAS_ADEL_POS.md
 docs/licencias/INTEGRACION_ADEL_POS.md
+# Etapa N1 (ADEL POS Cloud): copias exactas, de solo lectura, de contracts/v1/ y de la guía de integración de la nube
+# (etiqueta v1.0.0). Nunca se formatean: contracts/nube/ORIGEN.md guarda su SHA-256. ORIGEN.md sí sigue con Prettier.
+contracts/nube/v1/
+docs/nube/INTEGRACION.md
+# Etapa N1 (Fase A): la copia de record-types.json que embebe el servidor (scripts/sync-metadata.mjs). Es byte por byte
+# la de contracts/nube/v1/schemas/ y una prueba de Go lo comprueba: nunca se formatea.
+backend/internal/cloudsync/contract/record-types.json

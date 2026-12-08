@@ -903,6 +903,12 @@ var permissionCatalogEntries = []catalogEntry{
 		group:       permissionGroupSystem,
 		description: "Activar, transferir, actualizar y liberar la licencia de AD-EL POS en esta computadora.",
 	},
+	// Etapa N1 (Fase E, N1-E-D4): solo el Administrador de fábrica lo tiene.
+	{
+		key:         "cloud.manage",
+		group:       permissionGroupSystem,
+		description: "Conectar esta sucursal con Reportes en línea (ADEL POS Cloud), ver cómo va el envío y desconectarla.",
+	},
 	{
 		key:         "documents.templates.read",
 		group:       permissionGroupSystem,

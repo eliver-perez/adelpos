@@ -111,7 +111,9 @@ func (service *Service) setup(ctx context.Context, tx pgx.Tx, request Request) (
 	// finanzas, y waiter_devices.use al mesero, A1-D2), que ya está dentro de cada conjunto. En una instalación
 	// existente nada cambia sin «Restablecer permisos predeterminados» (la 0027 no toca roles). Etapa M1 (M1-D8): «Unir
 	// mesas» (restaurant.tables.join) ya está en los conjuntos de Mesero, Cajero y Supervisor (el Administrador recibe
-	// todos arriba); en las instalaciones existentes lo concede la 0031.
+	// todos arriba); en las instalaciones existentes lo concede la 0031. Etapa N1 (Fase E): «Administrar Reportes en línea»
+	// (cloud.manage) no está en ningún conjunto de fábrica: solo lo recibe el Administrador, aquí arriba con todos (en las
+	// instalaciones existentes lo concede la 0033).
 	for _, code := range factoryRoleCodes {
 		keys, _ := factoryPermissions(code)
 		_, err = tx.Exec(ctx, `INSERT INTO app.role_permissions(role_id,permission_key)

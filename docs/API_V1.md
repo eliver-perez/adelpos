@@ -19,7 +19,11 @@ mesas y mesas divisibles · etapa M1»). La etapa L2 ([etapas/ETAPA_L2_LICENCIAS
 adoptó el contrato de licencias v1.1.1: **`license.cloud`** («Reportes en línea») en `getLicenseStatus`, el cupo de caja
 también al cobrar en otra terminal del mismo turno y, solo para el escritorio, el archivo de desbloqueo `.unlock` y
 «Comprobar la hora con internet» que solo avisa (servidor 0.19.0, esquema 32, ver «"Reportes en línea": la función
-`cloud` de la licencia (etapa L2, Fase E)» y «Licencia: estado, hora del equipo y rechazos»).
+`cloud` de la licencia (etapa L2, Fase E)» y «Licencia: estado, hora del equipo y rechazos»). La etapa N1
+([etapas/ETAPA_N1_NUBE_ENVIO.md](etapas/ETAPA_N1_NUBE_ENVIO.md)) agregó, solo para el escritorio, las rutas `cloud/*`
+para vincular la sucursal con ADEL POS Cloud, ver el estado del envío, desconectarla y empezar una época nueva por
+indicación de soporte (servidor 0.20.0, esquema 33, ver «"Reportes en línea": vincular, estado del envío y desconectar
+(etapa N1, Fase E)»); cómo está hecho el envío está en [nube/ENVIO.md](nube/ENVIO.md).
 
 - **Contrato OpenAPI 3.1**: [`backend/internal/apicontract/openapi.json`](../backend/internal/apicontract/openapi.json)
   es la fuente. El servidor lo publica en `GET /api/v1/openapi.json` (sin sesión) y está incrustado en el binario.
@@ -69,7 +73,8 @@ también al cobrar en otra terminal del mismo turno y, solo para el escritorio, 
    etapa M1, `table-unions-v1` (lo de «Uniones de mesas y mesas divisibles · etapa M1»); desde la etapa L2,
    `license-unlock-v1` («Importar el archivo de desbloqueo (`.unlock`) desde la etapa L2», solo del escritorio en la
    computadora principal) y `license-cloud-v1` (`license.cloud` de «"Reportes en línea": la función `cloud` de la
-   licencia»)). La aplicación
+   licencia»); desde la etapa N1, `cloud-link-v1` (las rutas `cloud/*` de «"Reportes en línea": vincular, estado del
+   envío y desconectar», solo del escritorio)). La aplicación
    Android 0.1.0 exige un servidor 0.12.0 o posterior; el escritorio 0.12.0 sigue
    funcionando con un servidor 0.11.0 y solo muestra lo del PIN si el servidor anuncia `waiter-pin-v1`. La aplicación de
    cocina 0.1.0 exige `kitchen-display-v1` (servidor 0.16.0); el escritorio esconde lo de las pantallas de cocina si el
@@ -1278,6 +1283,131 @@ la nube será de otra etapa).
   `source: plan`); «Agregado activo hasta el <fecha>» (activa con otro `source`: la fecha es `until` o, en su
   tolerancia, `grace_ends_at`); «Agregado activo» (sin fecha); «No incluido» (inactiva por cualquier motivo). Sin la
   capacidad, la línea no se muestra. Android no la muestra.
+
+## «Reportes en línea»: vincular, estado del envío y desconectar (etapa N1, Fase E)
+
+Capacidad `cloud-link-v1` (servidor 0.20.0). Es del escritorio (la pantalla Configuración › Reportes en línea es de la
+etapa N2), con el permiso «Administrar Reportes en línea» (`cloud.manage`, solo el rol Administrador de fábrica): no es
+de este contrato (`openapi.json`) y Android no la usa. El contrato con la nube es
+[nube/INTEGRACION.md](nube/INTEGRACION.md) y `contracts/nube/v1/`; cómo está hecho el envío,
+[nube/ENVIO.md](nube/ENVIO.md); aquí solo las rutas de AD-EL POS (`backend/internal/administration/cloud.go`).
+
+Las cuatro piden `cloud.manage` (sin él, 403 `PERMISSION_DENIED`, auditado como denegación). Una ruta `cloud/*` que no
+existe es 404 `NOT_FOUND` y otro método, 405 `METHOD_NOT_ALLOWED`. Los cuerpos no admiten propiedades desconocidas: un
+cuerpo vacío o inválido, o sin `confirmed: true` en desconectar y en la época nueva, es 400 `VALIDATION_ERROR`. Dentro
+de la transacción de la petición solo se valida; la red y lo local van después de confirmarla, con un plazo de 150 s.
+
+- **`GET cloud/status`**: el estado (`StatusView` de `internal/cloudsync`). Lo local, siempre el del momento, y, con
+  una vinculación vigente, lo que responde `GET /api/v1/status` de la nube (con su propio plazo de 20 s: si la nube tarda
+  o falla, responde lo local con `remote: null` y `remote_error`). Con el envío detenido (`stopped`) o la identidad
+  negada (`identity`) no se consulta a la nube.
+  - **La consulta a la nube se reutiliza** (N1-Y-D1): cada una gasta un desafío, y la nube admite 60 por minuto por
+    dirección (contrato §16.2), los mismos que necesitan los lotes del envío. Una respuesta `200` se reutiliza **30 s**;
+    un error, 10 s, o lo que pida su `Retry-After` (`rate_limited`, `unavailable`) hasta un minuto. Se guarda en la
+    memoria del servidor por vinculación y época: vincular, desconectar, una época nueva (la de soporte o cualquier
+    otra) y reiniciar el servidor la olvidan. Las llamadas que llegan mientras una consulta está en curso esperan esa
+    misma respuesta, así que por muchas veces que se pida el estado la nube recibe a lo más una consulta por
+    intervalo. No hay un parámetro para forzar la consulta: la pantalla puede pedir el estado tan seguido como quiera
+    (lo local siempre es el del momento), aunque basta al abrirla y cada 30–60 s, o con un botón.
+  - `available` (falso si la versión no tiene el envío: `state: unavailable` y todo lo demás vacío, salvo
+    `default_address`), `state` (`unavailable`,
+    `not_linked`, `stopped`, `identity`, `paused`, `sending` o `up_to_date`), `linked`, `cloud_url` (la dirección
+    guardada, termina en `/api/v1`) y `default_address` (la de la compilación: `https://cloud.sicrat.com` en la de
+    desarrollo y `null` en la de producción).
+  - `link` (`link_id`, `branch_name`, `account_name`, `linked_at`): «Conectado a _Cuenta — Sucursal_».
+  - `last_accepted_at` («Última sincronización»: el último lote con `200`, que el motor anota al confirmarlo) y
+    `last_contact_at` (la última respuesta `200` de la nube a cualquier llamada).
+  - `history` (`started`, `sent_records`, `total_records`, `complete` y `percent`, entero de 0 a 100 calculado en Go):
+    «Cargando historial: 45 %». `pending_batches` (`live`, `history`).
+  - `pause` (`reason`, `until`): el envío espera (la nube no responde, `rate_limited`, `cloud_inactive`,
+    `account_suspended`). `stopped` (`scope`: `all`, `live` o `history`; `code`; `message`): dejó de enviar; con
+    `installation_not_linked` o `installation_unlinked` el texto es «Esta sucursal ya no está conectada a ADEL POS
+    Cloud.» y para volver hace falta otra clave; con `sequence_conflict`, `batch_id_conflict` o `epoch_superseded`, el
+    texto de la nube y «Contacta a soporte.» (la salida, si soporte lo indica, es `POST cloud/new-epoch`). `last_error`
+    (`code`, `message`, `at`): el último error, con el texto de la nube.
+  - `identity` (`reason`: `copied`, `machine_unverified` o `identity_unavailable`; `message`): la firma se niega y no
+    se envía nada (el mismo estado que impide usar la licencia). En `remote_error`, la misma negativa lleva el código
+    `identity`. Una firma negada por algo que no es la identidad no cambia `state` ni `identity`: queda en
+    `last_error` (y en `remote_error` si fue al consultar) con su propio código, `identity_changed` (la identidad
+    cambió a media operación; se reintenta en el siguiente ciclo) o `signature_failed` (un error del programa: avisar a
+    soporte). No se envía nada.
+  - `clock` (`warning`, `message`): «La fecha u hora de esta computadora está mal. Corrígela para que tus reportes en
+    línea sean correctos.».
+  - `cloud`: el objeto `cloud` de la respuesta más reciente de la nube (contrato §15.3): la última que recibió el
+    trabajo de envío (un lote, la licencia) o la de `remote`, la que sea posterior; en esta pantalla manda sobre
+    `license.cloud`. `clock` sale de la misma respuesta. `quarantined_records`: registros que la nube no pudo leer (un error del programa: avisar a
+    soporte). `delayed` y `delayed_since`: una transacción de la base lleva más de 10 minutos abierta y retrasa el envío.
+    `license` (`delivered`, `rejected_reason`): si la nube ya tiene la licencia vigente.
+  - `remote`: la respuesta de la nube (`link`, `cloud`, `data`, `last_contact_at`, `clock`, `server_time`).
+    `remote_checked_at`: la hora de la consulta que se muestra, nueva o reutilizada (`null` si no se consultó);
+    `remote_error.at` es la misma hora.
+- **`POST cloud/link`** `{address?, link_code, notice_accepted: true}`: vincular. `notice_accepted` es el aviso de qué
+  datos se guardan en la nube (guía 1.4), que el dueño acepta en la pantalla. Sin `address`, la de la compilación. Go
+  revisa la dirección, la clave (`CLD-XXXX-XXXX-XXXX`, en cualquier forma que normalice), la licencia vigente y la
+  identidad sin llamar a la nube; confirma la transacción y después consulta `GET /api/health`: si la nube es de otro
+  entorno que la licencia responde `CLOUD_OTHER_ENVIRONMENT` («Esta dirección es de otro entorno.») sin presentar la
+  clave. Si es el mismo, pide el desafío, firma y vincula con la licencia vigente del gestor. Se puede vincular sin la
+  función `cloud`: queda conectada y los lotes esperan a una licencia que la incluya. Solo se vincula sin una
+  vinculación local o si la nube ya cerró la anterior (`installation_not_linked` o `installation_unlinked`); si no,
+  `CLOUD_ALREADY_LINKED`. Si la nube conserva la época de este mismo par (vuelve a su sucursal), empieza una época nueva
+  en la misma transacción que guarda la vinculación (motivo `relink_same_epoch`, contrato 5.7). Responde el estado (sin
+  otra consulta a la nube). Se audita `cloud.linked` (dirección, `link_id`, sucursal, cuenta, `cloud_active` y
+  `new_epoch`) o `cloud.link_failed` (el código y `cloud_code`), nunca la clave.
+- **`POST cloud/unlink`** `{confirmed: true, force?}`: desconectar (`POST /api/v1/unlink`; la nube conserva los datos).
+  Si la nube ya la había cerrado, solo se borra lo local. Si la nube no responde no se desconecta, salvo con
+  `force: true`: entonces se desconecta solo aquí. Lo local borra la vinculación, los lotes pendientes, la tabla de
+  salida y `cloud-link.json`, y conserva la dirección y la época. Responde `{cloud_unlinked, already_unlinked, status}`.
+  Se audita `cloud.unlinked` (`force`, `cloud_unlinked`, `already_unlinked` y, si solo se desconectó aquí,
+  `cloud_error`) o `cloud.unlink_failed` (el código).
+- **`POST cloud/new-epoch`** `{confirmed: true}`: empezar una **época nueva por indicación de soporte** (contrato §8.4 y
+  §11.2): la salida de `sequence_conflict` (o `batch_id_conflict`) cuando soporte confirma que se restauró la carpeta de
+  datos completa, que regresa las secuencias sin cambiar la época. Solo se usa si soporte lo pide: sin esa indicación,
+  el mismo código avisa de una copia del equipo.
+  - Pone una semilla nueva y hace lo mismo que una restauración: descarta los lotes pendientes, las dos secuencias
+    vuelven a 1 y la carga inicial se envía completa otra vez. La nube lo ve como una base nueva (la alerta
+    `data_restored`). La «Última sincronización» (`last_accepted_at`) no cambia hasta el siguiente `200`.
+  - Quita las paradas de la época anterior: el flujo detenido por el conflicto, `epoch_superseded` y los errores del
+    programa de este proceso.
+  - No llama a la nube: el trabajo de envío despierta y envía en su ciclo. No toma ningún candado consultivo.
+  - Sin vinculación, o si la nube ya la cerró (`installation_not_linked` o `installation_unlinked`: hace falta otra
+    clave), responde `CLOUD_NOT_LINKED` sin cambiar nada.
+  - Responde `{released, status}`: `released` son las paradas que quitó (`scope`: `live`, `history` o `all`; `code`),
+    vacía si no había ninguna.
+  - Se audita `cloud.new_epoch` (el motivo `support_request`, la época anterior y la nueva, y `released`) o
+    `cloud.new_epoch_failed` (el código).
+- **Clase en la tabla de la licencia**: `GET cloud/status` es una lectura (F6); vincular, desconectar y la época nueva
+  son administración (F7): no se permiten sin activar ni con la hora no confiable. El envío en segundo plano no pasa por
+  la puerta ni ocupa cupo.
+- **Códigos** (con su texto en español; los rechazos de la nube traen `details.cloud_code` y su `message`, ya para
+  mostrarse; con `installation_not_linked` e `installation_unlinked` el texto es «Esta sucursal ya no está conectada a
+  ADEL POS Cloud.»):
+
+  | Código                                                | Estado   | Caso                                                                                                                                                                                            |
+  | ----------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `CLOUD_NOTICE_REQUIRED`                               | 400      | Falta aceptar el aviso.                                                                                                                                                                         |
+  | `CLOUD_ADDRESS_REQUIRED`                              | 400      | Sin dirección (la compilación de producción no trae una).                                                                                                                                       |
+  | `CLOUD_ADDRESS_INVALID`                               | 400      | La dirección no es `https://` (o `http://` de loopback en la compilación de desarrollo), o trae usuario, consulta o fragmento.                                                                  |
+  | `CLOUD_LINK_CODE_INVALID`                             | 400      | La clave no tiene la forma `CLD-XXXX-XXXX-XXXX` (se dice sin llamar a la nube).                                                                                                                 |
+  | `CLOUD_LICENSE_REQUIRED`                              | 409      | Sin una licencia activada no hay nada que presentar.                                                                                                                                            |
+  | `CLOUD_ALREADY_LINKED`                                | 409      | Ya está conectada: primero se desconecta.                                                                                                                                                       |
+  | `CLOUD_NOT_LINKED`                                    | 409      | Desconectar o empezar una época nueva sin vinculación (o con la vinculación ya cerrada en la nube).                                                                                             |
+  | `CLOUD_OTHER_ENVIRONMENT`                             | 409      | «Esta dirección es de otro entorno.» (`details.cloud_environment`, `details.license_environment`).                                                                                              |
+  | `CLOUD_REJECTED`                                      | 409      | La nube rechazó: `link_code_invalid`, `license_invalid` (con `details.reason`), `license_not_assigned`, `installation_linked_elsewhere`, `relink_too_soon` (con `details.retry_after_seconds`)… |
+  | `CLOUD_BUSY`                                          | 429      | `rate_limited`: esperar `details.retry_after_seconds`.                                                                                                                                          |
+  | `CLOUD_UNAVAILABLE`                                   | 503      | La nube falló y se puede reintentar (`internal_error`, `unavailable`), o un error local inesperado (sin `details.cloud_code`).                                                                  |
+  | `CLOUD_UNREACHABLE`                                   | 503      | Sin conexión, plazo agotado o TLS (`details.reason`).                                                                                                                                           |
+  | `CLOUD_LOCAL_SAVE_FAILED`                             | 503      | La nube vinculó pero esta computadora no lo pudo guardar: el trabajo de envío la recupera solo con la dirección guardada.                                                                       |
+  | `CLOUD_NOT_AVAILABLE`                                 | 503      | La versión no tiene el envío.                                                                                                                                                                   |
+  | `CLOUD_IDENTITY_CHANGED`                              | 409      | La identidad cambió entre pedir el desafío y firmar (`details.reason: pair_mismatch`): no se firmó con otra llave ni salió nada; al reintentar se usa la vigente.                               |
+  | `CLOUD_SIGNATURE_FAILED`                              | 500      | La firma se negó por un error del programa (`details.reason`: `not_cloud_message` o `unexpected`): no se envió nada; avisar a soporte.                                                          |
+  | `LICENSE_INSTALLATION_COPIED`, `IDENTITY_UNAVAILABLE` | 409, 503 | La firma se niega por la identidad (los mismos de la licencia; `details.reason: machine_unverified` sin huella). Ninguna firma negada responde `LICENSE_SERVER_UNAVAILABLE`.                    |
+
+- **El envío** (para entender el estado): solo en la computadora principal, en segundo plano, cada 5 minutos y sin
+  esperar mientras haya lotes; `live` primero y la carga inicial entre envíos; espera creciente de 30 s a 30 min,
+  `Retry-After`, una hora con `cloud_inactive` o `account_suspended`; ningún error borra un lote: solo un `200`. Cada
+  licencia nueva aceptada (en línea o con archivo) se entrega a la nube en el siguiente ciclo, y al arrancar si la nube
+  tiene una revisión menor. La dirección también se guarda fuera de la base (`cloud-link.json`, junto a la
+  configuración) para recuperar la vinculación después de restaurar un respaldo anterior a ella.
 
 ## Licencia: estado, hora del equipo y rechazos (etapa L1, Fase C)
 

@@ -38,6 +38,30 @@ func testDatabase(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+// harnessMigratedAt es cuándo se migró la base en el tiempo simulado del arnés: una hora antes de su primer arranque
+// (newHarness empieza el 21/11/2026 a las 12:00 UTC).
+var harnessMigratedAt = time.Date(2026, 11, 21, 11, 0, 0, 0, time.UTC)
+
+// testDatabaseInHarnessTime es testDatabase con la actividad de la migración en el tiempo simulado del arnés. La 0002
+// deja un registro de auditoría con now() de PostgreSQL (la hora real), y el gestor toma la última actividad de la
+// auditoría como semilla de la última hora confiable cuando le falta una de sus dos copias (L1-D15), como en el primer
+// arranque. Con la hora real, una prueba con las fechas fijas del arnés cambia de resultado en cuanto la hora real las
+// pasa: TestAcceptUnlockWithTheDatabase caducó el 5/12/2026, la fecha de unlockFuture (la misma causa que K11-D23).
+// Aquí la base no tiene ninguna hora real: la actividad de la migración pasa a harnessMigratedAt.
+func testDatabaseInHarnessTime(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool := testDatabase(t)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, "UPDATE app.audit_events SET occurred_at = $1", harnessMigratedAt); err != nil {
+		t.Fatal(err)
+	}
+	latest, found, err := PoolProbe{Pool: pool}.LatestActivity(ctx)
+	if err != nil || !found || !latest.Equal(harnessMigratedAt) {
+		t.Fatalf("la actividad de la migración en el tiempo del arnés: %s %v %v", latest, found, err)
+	}
+	return pool
+}
+
 // actorRows crea un usuario y una terminal: configuración, que no cuenta como operación.
 func actorRows(t *testing.T, ctx context.Context, querier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row

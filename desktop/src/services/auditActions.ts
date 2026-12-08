@@ -329,6 +329,13 @@ export const auditActionLabels: Record<string, string> = {
   'license.identity_regenerated': 'Identidad nueva de la computadora principal',
   // Etapa L1 (fase D): «Liberar cupo» en Terminales (administration/license_seats.go).
   'license.seat_released': 'Cupo de la licencia liberado',
+  // Etapa N1: «Reportes en línea» (administration/cloud.go).
+  'cloud.linked': 'Sucursal conectada a Reportes en línea',
+  'cloud.link_failed': 'No se pudo conectar la sucursal a Reportes en línea',
+  'cloud.unlinked': 'Sucursal desconectada de Reportes en línea',
+  'cloud.unlink_failed': 'No se pudo desconectar la sucursal de Reportes en línea',
+  'cloud.new_epoch': 'Envío a Reportes en línea empezado de nuevo',
+  'cloud.new_epoch_failed': 'No se pudo empezar de nuevo el envío a Reportes en línea',
 };
 
 // unknownAuditAction es lo que dice la columna «Operación» con una acción que esta versión no conoce

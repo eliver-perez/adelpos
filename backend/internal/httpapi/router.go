@@ -94,6 +94,12 @@ var capabilities = []string{
 	// licencias v1.1.1 (§4.1), en license.cloud de GET license/status (y de las respuestas de la licencia que devuelven
 	// el estado). El escritorio muestra la línea «Reportes en línea» de Configuración › Licencia solo con ella.
 	"license-cloud-v1",
+	// Etapa N1 (Fase E, servidor 0.20.0; N1-E-D5): «Reportes en línea» del servidor principal: GET cloud/status (el estado
+	// del envío a ADEL POS Cloud y lo que responde la nube), POST cloud/link (vincular con la clave de conexión, después
+	// de comprobar el entorno), POST cloud/unlink (desconectar) y POST cloud/new-epoch (época nueva por indicación de
+	// soporte), con «Administrar Reportes en línea» (cloud.manage). El escritorio (N2) muestra Configuración › Reportes en
+	// línea solo con ella.
+	"cloud-link-v1",
 }
 
 type ErrorBody struct {

@@ -50,6 +50,26 @@ for (const name of keyCopies) {
     );
   await unlink(path.join(root, 'backend/internal/licensing', name));
 }
+// Etapa N1 (ADEL POS Cloud): los tipos de registro del contrato de la nube (record-types.json) se embeben en el
+// servidor Go con go:embed, que no puede leer fuera de backend/. contracts/nube/v1/schemas/ es la fuente (una copia
+// exacta de la nube, contracts/nube/ORIGEN.md); backend/internal/cloudsync/contract/ guarda la copia **byte por byte**:
+// sin Prettier ni ningún otro cambio (una prueba de Go la compara con la fuente).
+const cloudTypesSource = 'contracts/nube/v1/schemas/record-types.json';
+const cloudTypesCopy = 'backend/internal/cloudsync/contract/record-types.json';
+const cloudTypes = await readFile(path.join(root, cloudTypesSource));
+if (check) {
+  let current = null;
+  try {
+    current = await readFile(path.join(root, cloudTypesCopy));
+  } catch {
+    current = null;
+  }
+  if (current === null || !current.equals(cloudTypes)) {
+    throw new Error(`Metadatos desactualizados: ${cloudTypesCopy}. Ejecuta ./scripts/dev.sh sync`);
+  }
+} else {
+  await writeFile(path.join(root, cloudTypesCopy), cloudTypes);
+}
 await output(
   'desktop/src/generated/connection.json',
   json(JSON.parse(await read('config/terminal.development.json'))),
