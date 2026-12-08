@@ -19,7 +19,11 @@ mesas y mesas divisibles · etapa M1»). La etapa L2 ([etapas/ETAPA_L2_LICENCIAS
 adoptó el contrato de licencias v1.1.1: **`license.cloud`** («Reportes en línea») en `getLicenseStatus`, el cupo de caja
 también al cobrar en otra terminal del mismo turno y, solo para el escritorio, el archivo de desbloqueo `.unlock` y
 «Comprobar la hora con internet» que solo avisa (servidor 0.19.0, esquema 32, ver «"Reportes en línea": la función
-`cloud` de la licencia (etapa L2, Fase E)» y «Licencia: estado, hora del equipo y rechazos»).
+`cloud` de la licencia (etapa L2, Fase E)» y «Licencia: estado, hora del equipo y rechazos»). La etapa N1
+([etapas/ETAPA_N1_NUBE_ENVIO.md](etapas/ETAPA_N1_NUBE_ENVIO.md)) agregó, solo para el escritorio, las rutas `cloud/*`
+para vincular la sucursal con ADEL POS Cloud, ver el estado del envío, desconectarla y empezar una época nueva por
+indicación de soporte (servidor 0.20.0, esquema 33, ver «"Reportes en línea": vincular, estado del envío y desconectar
+(etapa N1, Fase E)»); cómo está hecho el envío está en [nube/ENVIO.md](nube/ENVIO.md).
 
 - **Contrato OpenAPI 3.1**: [`backend/internal/apicontract/openapi.json`](../backend/internal/apicontract/openapi.json)
   es la fuente. El servidor lo publica en `GET /api/v1/openapi.json` (sin sesión) y está incrustado en el binario.
@@ -69,7 +73,8 @@ también al cobrar en otra terminal del mismo turno y, solo para el escritorio, 
    etapa M1, `table-unions-v1` (lo de «Uniones de mesas y mesas divisibles · etapa M1»); desde la etapa L2,
    `license-unlock-v1` («Importar el archivo de desbloqueo (`.unlock`) desde la etapa L2», solo del escritorio en la
    computadora principal) y `license-cloud-v1` (`license.cloud` de «"Reportes en línea": la función `cloud` de la
-   licencia»)). La aplicación
+   licencia»); desde la etapa N1, `cloud-link-v1` (las rutas `cloud/*` de «"Reportes en línea": vincular, estado del
+   envío y desconectar», solo del escritorio)). La aplicación
    Android 0.1.0 exige un servidor 0.12.0 o posterior; el escritorio 0.12.0 sigue
    funcionando con un servidor 0.11.0 y solo muestra lo del PIN si el servidor anuncia `waiter-pin-v1`. La aplicación de
    cocina 0.1.0 exige `kitchen-display-v1` (servidor 0.16.0); el escritorio esconde lo de las pantallas de cocina si el
@@ -1284,12 +1289,20 @@ la nube será de otra etapa).
 Capacidad `cloud-link-v1` (servidor 0.20.0). Es del escritorio (la pantalla Configuración › Reportes en línea es de la
 etapa N2), con el permiso «Administrar Reportes en línea» (`cloud.manage`, solo el rol Administrador de fábrica): no es
 de este contrato (`openapi.json`) y Android no la usa. El contrato con la nube es
-[nube/INTEGRACION.md](nube/INTEGRACION.md) y `contracts/nube/v1/`; aquí solo las rutas de AD-EL POS.
+[nube/INTEGRACION.md](nube/INTEGRACION.md) y `contracts/nube/v1/`; cómo está hecho el envío,
+[nube/ENVIO.md](nube/ENVIO.md); aquí solo las rutas de AD-EL POS (`backend/internal/administration/cloud.go`).
+
+Las cuatro piden `cloud.manage` (sin él, 403 `PERMISSION_DENIED`, auditado como denegación). Una ruta `cloud/*` que no
+existe es 404 `NOT_FOUND` y otro método, 405 `METHOD_NOT_ALLOWED`. Los cuerpos no admiten propiedades desconocidas: un
+cuerpo vacío o inválido, o sin `confirmed: true` en desconectar y en la época nueva, es 400 `VALIDATION_ERROR`. Dentro
+de la transacción de la petición solo se valida; la red y lo local van después de confirmarla, con un plazo de 150 s.
 
 - **`GET cloud/status`**: el estado (`StatusView` de `internal/cloudsync`). Lo local y, con una vinculación vigente,
   lo que responde `GET /api/v1/status` de la nube en ese momento (con su propio plazo de 20 s: si la nube tarda o falla,
-  responde lo local con `remote: null` y `remote_error`).
-  - `available` (falso si la versión no tiene el envío: todo lo demás va vacío), `state` (`unavailable`,
+  responde lo local con `remote: null` y `remote_error`). Con el envío detenido (`stopped`) o la identidad negada
+  (`identity`) no se consulta a la nube.
+  - `available` (falso si la versión no tiene el envío: `state: unavailable` y todo lo demás vacío, salvo
+    `default_address`), `state` (`unavailable`,
     `not_linked`, `stopped`, `identity`, `paused`, `sending` o `up_to_date`), `linked`, `cloud_url` (la dirección
     guardada, termina en `/api/v1`) y `default_address` (la de la compilación: `https://cloud.sicrat.com` en la de
     desarrollo y `null` en la de producción).
@@ -1323,13 +1336,18 @@ de este contrato (`openapi.json`) y Android no la usa. El contrato con la nube e
   identidad sin llamar a la nube; confirma la transacción y después consulta `GET /api/health`: si la nube es de otro
   entorno que la licencia responde `CLOUD_OTHER_ENVIRONMENT` («Esta dirección es de otro entorno.») sin presentar la
   clave. Si es el mismo, pide el desafío, firma y vincula con la licencia vigente del gestor. Se puede vincular sin la
-  función `cloud`: queda conectada y los lotes esperan a una licencia que la incluya. Responde el estado (sin otra
-  consulta a la nube). Se audita `cloud.linked` (dirección, `link_id`, sucursal y cuenta) o `cloud.link_failed` (el
-  código), nunca la clave.
+  función `cloud`: queda conectada y los lotes esperan a una licencia que la incluya. Solo se vincula sin una
+  vinculación local o si la nube ya cerró la anterior (`installation_not_linked` o `installation_unlinked`); si no,
+  `CLOUD_ALREADY_LINKED`. Si la nube conserva la época de este mismo par (vuelve a su sucursal), empieza una época nueva
+  en la misma transacción que guarda la vinculación (motivo `relink_same_epoch`, contrato 5.7). Responde el estado (sin
+  otra consulta a la nube). Se audita `cloud.linked` (dirección, `link_id`, sucursal, cuenta, `cloud_active` y
+  `new_epoch`) o `cloud.link_failed` (el código y `cloud_code`), nunca la clave.
 - **`POST cloud/unlink`** `{confirmed: true, force?}`: desconectar (`POST /api/v1/unlink`; la nube conserva los datos).
   Si la nube ya la había cerrado, solo se borra lo local. Si la nube no responde no se desconecta, salvo con
-  `force: true`: entonces se desconecta solo aquí. Responde `{cloud_unlinked, already_unlinked, status}`. Se audita
-  `cloud.unlinked` o `cloud.unlink_failed`.
+  `force: true`: entonces se desconecta solo aquí. Lo local borra la vinculación, los lotes pendientes, la tabla de
+  salida y `cloud-link.json`, y conserva la dirección y la época. Responde `{cloud_unlinked, already_unlinked, status}`.
+  Se audita `cloud.unlinked` (`force`, `cloud_unlinked`, `already_unlinked` y, si solo se desconectó aquí,
+  `cloud_error`) o `cloud.unlink_failed` (el código).
 - **`POST cloud/new-epoch`** `{confirmed: true}`: empezar una **época nueva por indicación de soporte** (contrato §8.4 y
   §11.2): la salida de `sequence_conflict` (o `batch_id_conflict`) cuando soporte confirma que se restauró la carpeta de
   datos completa, que regresa las secuencias sin cambiar la época. Solo se usa si soporte lo pide: sin esa indicación,
@@ -1349,8 +1367,9 @@ de este contrato (`openapi.json`) y Android no la usa. El contrato con la nube e
 - **Clase en la tabla de la licencia**: `GET cloud/status` es una lectura (F6); vincular, desconectar y la época nueva
   son administración (F7): no se permiten sin activar ni con la hora no confiable. El envío en segundo plano no pasa por
   la puerta ni ocupa cupo.
-- **Códigos** (con su texto en español; los rechazos de la nube traen su `message`, ya para mostrarse, y
-  `details.cloud_code`):
+- **Códigos** (con su texto en español; los rechazos de la nube traen `details.cloud_code` y su `message`, ya para
+  mostrarse; con `installation_not_linked` e `installation_unlinked` el texto es «Esta sucursal ya no está conectada a
+  ADEL POS Cloud.»):
 
   | Código                                                | Estado   | Caso                                                                                                                                                                                            |
   | ----------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1364,7 +1383,7 @@ de este contrato (`openapi.json`) y Android no la usa. El contrato con la nube e
   | `CLOUD_OTHER_ENVIRONMENT`                             | 409      | «Esta dirección es de otro entorno.» (`details.cloud_environment`, `details.license_environment`).                                                                                              |
   | `CLOUD_REJECTED`                                      | 409      | La nube rechazó: `link_code_invalid`, `license_invalid` (con `details.reason`), `license_not_assigned`, `installation_linked_elsewhere`, `relink_too_soon` (con `details.retry_after_seconds`)… |
   | `CLOUD_BUSY`                                          | 429      | `rate_limited`: esperar `details.retry_after_seconds`.                                                                                                                                          |
-  | `CLOUD_UNAVAILABLE`                                   | 503      | La nube falló y se puede reintentar (`internal_error`, `unavailable`).                                                                                                                          |
+  | `CLOUD_UNAVAILABLE`                                   | 503      | La nube falló y se puede reintentar (`internal_error`, `unavailable`), o un error local inesperado (sin `details.cloud_code`).                                                                  |
   | `CLOUD_UNREACHABLE`                                   | 503      | Sin conexión, plazo agotado o TLS (`details.reason`).                                                                                                                                           |
   | `CLOUD_LOCAL_SAVE_FAILED`                             | 503      | La nube vinculó pero esta computadora no lo pudo guardar: el trabajo de envío la recupera solo con la dirección guardada.                                                                       |
   | `CLOUD_NOT_AVAILABLE`                                 | 503      | La versión no tiene el envío.                                                                                                                                                                   |
