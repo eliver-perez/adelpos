@@ -2194,3 +2194,101 @@ y sin tocar código de Go: solo documentos y metadatos de la versión.
 
 - La regresión completa de la etapa no es de esta parte de la Fase H.
 - Los enlaces de los documentos se revisaron a mano (rutas relativas), no con una herramienta.
+
+---
+
+## Ajuste Y: el estado reutiliza su consulta a la nube, y la documentación de la Fase F
+
+Rama `etapa-n1-y` (con todo lo de la etapa fusionado, desde `15447474`). Un ajuste pequeño sobre la Fase E, pedido por
+lo que encontró la Fase F: `GET cloud/status` consultaba la nube en cada llamada y gastaba el límite de desafíos que
+necesitan los lotes. Además, la documentación de la Fase F que la H dejó pendiente (N1-H-D2). Sin datos reales: bases
+desechables del clúster aislado 127.0.0.1:55499 (etiqueta `fy`) y la nube simulada.
+
+### Qué se hizo (archivos)
+
+| Commit     | Archivos                                                                        | Qué                                                                                                                                                                                                                                                                                                        |
+| ---------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `39d567ac` | `backend/internal/cloudsync/remotestatus.go` (nuevo)                            | Lo guardado de `GET /status` para la pantalla: `RemoteStatusReuse` (30 s), `remoteErrorReuse` (10 s), `remoteRetryAfterMax` (1 min); la llave (dirección, `link_id`, época); la generación; una sola consulta a la vez (`remoteFlight`); `forgetRemoteStatus`                                              |
+|            | `backend/internal/cloudsync/view.go`                                            | `Status` lee la generación antes de lo local y toma la parte remota de `remoteStatus`; campo nuevo `remote_checked_at`; `remote_error.at` con la hora de la consulta; `cloud` y `clock` de la respuesta más reciente                                                                                       |
+|            | `backend/internal/cloudsync/service.go`, `operations.go`                        | El campo `remote` del servicio; `adoptLink` (vincular y la recuperación con `cloud-link.json`), `Unlink` y `NewEpoch` olvidan lo guardado                                                                                                                                                                  |
+|            | `backend/internal/cloudsync/remotestatus_test.go` (nuevo), `operations_test.go` | `TestStatusReusesTheRemoteQuery`, `TestStatusShowsTheNewestCloudObject`, `TestStatusForgetsTheRemoteQuery`; `TestStatusView` adelanta el reloj antes de su caso de la nube caída                                                                                                                           |
+| `d80ac28f` | `backend/internal/administration/cloud_acceptance_test.go`                      | En `cloudRoutesScenario` (motor simulado y real): cinco `GET cloud/status` seguidos, ninguna consulta nueva y la misma `remote_checked_at`, con `cloud.active` el más reciente (el de la licencia entregada); al vencer, una consulta                                                                      |
+| `33d76fb0` | `docs/API_V1.md`                                                                | `GET cloud/status`: la consulta se reutiliza (30 s; un error, 10 s o su `Retry-After` hasta un minuto), qué la olvida, una sola a la vez, sin parámetro para forzar; `remote_checked_at`, `remote_error.at`; `cloud` y `clock` de la respuesta más reciente                                                |
+|            | `docs/nube/ENVIO.md`                                                            | §10: el estado consulta con moderación; §11: `scripts/nube-local-e2e.py` (opcional, nunca en una suite; la nube local con su `nube.sh` en sus propios puertos) y `ADEL_TEST_CLOUD_INTERVAL` (solo `test_mode`), y la prueba nueva en la fila de `internal/cloudsync`; §14: la lista «Para la N2 y la nube» |
+|            | `CLAUDE.md`                                                                     | §6: la nube local y `ADEL_TEST_CLOUD_INTERVAL`, y las pruebas nuevas en el renglón de Go; §13–14: la F y este ajuste en la fila N1; §19: «Para la N2 y la nube» (cuatro avisos de la Fase F)                                                                                                               |
+
+### Decisiones
+
+- **N1-Y-D1 · La parte remota de `GET cloud/status` se reutiliza 30 s**, en la memoria del proceso, por vinculación y
+  época (la llave es la dirección, el `link_id` y la época del motor). Motivo: cada consulta gasta un desafío y la nube
+  admite 60 por minuto por dirección (contrato 16.2), los mismos que necesitan los lotes; con 30 s la pantalla gasta a lo
+  más 2 por minuto, por muchas veces que pida el estado, y lo que muestra tiene como mucho medio minuto. Lo local (el
+  motor y el estado propio) se lee siempre en cada llamada. La respuesta lleva `remote_checked_at` (la hora de la
+  consulta que se muestra, nueva o reutilizada; `null` si no se consultó) y `remote_error.at` (la misma hora). Al
+  reiniciar el servidor se pierde (no hace falta guardarla).
+- **N1-Y-D2 · Un error se reutiliza menos: 10 s**, o lo que pida su `Retry-After` (`rate_limited`, `unavailable`)
+  hasta un minuto. Motivo: la pantalla ve pronto que la nube volvió, sin consultar en cada llamada a una nube que falla
+  o que ya pidió esperar (contrato 7.2); el tope de un minuto evita que un error viejo se quede en la pantalla.
+- **N1-Y-D3 · Una sola consulta a la vez.** Las llamadas que llegan mientras una consulta está en curso esperan esa
+  misma respuesta (sin esto, una pantalla con varias peticiones a la vez al vencer haría varias consultas). La consulta
+  tiene su propio plazo de 20 s y no depende de la petición que la empezó (`context.WithoutCancel`): si esa se cancela,
+  la respuesta sirve a las demás y queda guardada. **Cambio pequeño**: si el contexto de la llamada termina mientras
+  espera, `Status` devuelve ese error (la ruta responde `CLOUD_UNREACHABLE`, como cuando el contexto termina en la parte
+  local); antes respondía lo local con un `remote_error`.
+- **N1-Y-D4 · Qué olvida lo guardado.** Vincular (`adoptLink`: también la recuperación con `cloud-link.json`),
+  desconectar y la época nueva por indicación de soporte llaman a `forgetRemoteStatus`, que sube una generación:
+  aunque la llave no cambiara (desconectar solo aquí con `force` y vincular otra vez con la misma vinculación de la
+  nube), la siguiente llamada consulta. Una consulta que estaba en curso cuando se olvidó responde a quien la pidió, pero
+  no se guarda; y una llamada que leyó lo local antes de olvidar consulta solo para ella. Las demás épocas nuevas (la
+  del ciclo, `sequence_gap`, la importación del historial) cambian la llave, así que tampoco se reutiliza.
+- **N1-Y-D5 · `cloud` y `clock` son los de la respuesta más reciente.** Antes, la consulta de la pantalla siempre era
+  la más reciente; ahora una guardada puede ser anterior a lo que el trabajo de envío recibió después (un lote, la
+  licencia entregada: por ejemplo, `cloud.active` que cambió). Se usa la de la consulta si se hizo durante esta
+  llamada o es posterior a `last_contact_at` del estado propio; si no, la del trabajo. `remote` sigue siendo la
+  respuesta tal como llegó, con su hora.
+- **N1-Y-D6 · Sin un parámetro para forzar la consulta.** Motivo: un parámetro así devolvería el problema a una pantalla
+  que lo usara en un ciclo corto; 30 s es poco para el dueño; lo local siempre es el del momento, y vincular,
+  desconectar y la época nueva ya olvidan lo guardado. Si la N2 necesita un botón «Comprobar ahora», le basta con pedir
+  el estado: a lo más espera 30 s la respuesta nueva.
+- **N1-Y-D7 · La consulta del ciclo** (`checkCloudStatus`, al arrancar y antes de la carga de cada época) no comparte lo
+  guardado: es del trabajo, una vez por arranque o época, y necesita la lista de lotes completos de ese momento.
+
+### Pruebas (resultados reales)
+
+- `iso.sh … fy ./internal/cloudsync -count=1 -v`: ok (33 pruebas, 22.9 s), entre ellas:
+  - `TestStatusReusesTheRemoteQuery` (motor simulado y nube simulada): 21 llamadas seguidas, una sola consulta a
+    `GET /status`, con la misma `remote_checked_at`, mientras lo local cambia (un lote nuevo mueve `last_accepted_at`);
+    a 1 s de vencer, la misma; al vencer, **16 llamadas a la vez** con la nube tardando 200 ms: una sola consulta para
+    todas; un `500 internal_error` se reutiliza hasta los 10 s, con `remote_error.at` igual a `remote_checked_at`, y a
+    los 10 s se consulta otra vez; `429 rate_limited` con `Retry-After: 45` se reutiliza 45 s y con `Retry-After: 300`,
+    60 s; sin la parte remota, ninguna consulta.
+  - `TestStatusShowsTheNewestCloudObject`: una consulta con `cloud.active: false`; la nube la activa y un lote recibe
+    `200` después; el estado reutiliza la consulta (`remote.cloud.active` falso) pero `cloud` es el del lote (activo);
+    al vencer, la consulta nueva.
+  - `TestStatusForgetsTheRemoteQuery`: la época nueva de soporte, desconectar y vincular olvidan lo guardado (sube la
+    generación) y la siguiente llamada consulta; una consulta en curso cuando se olvida no se guarda; una llamada
+    cancelada mientras espera devuelve `context.Canceled` enseguida y su consulta sirve a la siguiente sin otra.
+  - `TestStatusView` (ajustada: adelanta el reloj 30 s antes del caso de la nube caída) y las demás de la Fase E y X,
+    con el motor real (`TestRealEngine*`): ok.
+- `iso.sh … fy ./internal/administration -run Cloud -count=1 -v`: ok (7 pruebas, 25.8 s); `TestCloudRoutes` y
+  `TestCloudRoutesWithTheRealEngine` con el caso nuevo por la ruta: cinco `GET cloud/status` seguidos sin ninguna
+  consulta nueva y con `cloud.active` el más reciente; al adelantar el reloj 30 s, una consulta y otra
+  `remote_checked_at`.
+- `go test -race -count=10 -run 'TestStatus(Reuses|Shows|Forgets)' ./internal/cloudsync/`: ok.
+- **Las pruebas detectan el defecto**: con cinco cambios a propósito, cada uno restaurado después (sin reutilizar; guardar
+  la consulta en curso aunque se olvide; vincular sin olvidar; tomar siempre el `cloud` de la guardada; sin una sola
+  consulta a la vez —16 llamadas, 16 consultas—), la prueba correspondiente falló.
+- Unitarias con `-race`: `./internal/cloudsync/...`, `./internal/administration`, `./internal/apicontract` y
+  `./internal/httpapi` (la prueba de que `API_V1.md` explica cada operación): ok.
+- `gofmt` (sin hallazgos), `go vet ./...`, `go vet -tags=integration` de `./internal/cloudsync/...` y
+  `./internal/administration`, `GOOS=windows GOARCH=amd64 go build ./...` y `go vet` para Windows de esos paquetes
+  (también `-tags=integration`): ok. `./scripts/dev.sh format` y `format-check`: salida 0.
+- `docs/etapas/`, `contracts/`, `docs/nube/INTEGRACION.md` y `docs/ETAPA_N1_AVANCE.md`: sin cambios
+  (`git diff --quiet 15447474..HEAD`).
+
+### No comprobado
+
+- Contra la nube local de la Fase F (no se repitió la carga inicial con una pantalla que consulte cada segundo): que la
+  carga ya no baje es lo que se espera de a lo más dos desafíos por minuto, no una medición.
+- La pantalla de la N2 (no existe) y Windows (solo se compiló y se revisó con `vet`).
+- Dos procesos del servidor: lo guardado es de cada proceso (solo el principal atiende las rutas).
