@@ -28,6 +28,26 @@ func smallParts(e *Engine) {
 	e.limits.liveStep = 13
 }
 
+// pauseUntil es la pausa larga: los escritores trabajan y el envío no arma nada (la nube caída, la función cloud sin
+// pagar…) hasta que la tabla de salida tiene al menos rows renglones. Devuelve cuántos tiene.
+func pauseUntil(t *testing.T, pool *pgxpool.Pool, w *workload, rows int) int {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		var backlog int
+		if err := pool.QueryRow(context.Background(), "SELECT count(*) FROM app.cloud_outbox").Scan(&backlog); err != nil {
+			t.Fatal(err)
+		}
+		if backlog >= rows {
+			return backlog
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("la pausa no acumuló %d renglones de salida: %d", rows, backlog)
+		}
+		w.run(8, time.Second, 0)
+	}
+}
+
 // liveTraversal es la última posición armada del recorrido guardado (nil fuera de un recorrido).
 func liveTraversal(t *testing.T, pool *pgxpool.Pool) *int64 {
 	t.Helper()
@@ -254,15 +274,7 @@ func TestLiveTraversalAfterLongPauseWithWriters(t *testing.T) {
 	settle(t, e, sim)
 	ctx := context.Background()
 
-	// La pausa: los escritores trabajan y el envío no arma nada (la nube caída, la función cloud sin pagar…).
-	w.run(8, 2*time.Second, 0)
-	var backlog int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM app.cloud_outbox").Scan(&backlog); err != nil {
-		t.Fatal(err)
-	}
-	if backlog < 8*e.limits.liveRows {
-		t.Fatalf("la pausa dejó pocos renglones de salida: %d", backlog)
-	}
+	backlog := pauseUntil(t, pool, w, 15*e.limits.liveRows)
 
 	// La nube vuelve: el envío recorre lo acumulado por partes mientras los escritores siguen.
 	records.daily.Store(true)
@@ -442,7 +454,7 @@ func TestLiveTraversalSurvivesRestarts(t *testing.T) {
 	link(t, e, nil)
 	settle(t, e, sim)
 	ctx := context.Background()
-	w.run(8, 2*time.Second, 0)
+	pauseUntil(t, pool, w, 15*e.limits.liveRows)
 	records.daily.Store(true)
 	done := make(chan struct{})
 	go func() {

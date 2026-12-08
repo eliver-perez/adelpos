@@ -117,10 +117,11 @@ type livePlan struct {
 	evaluated bool
 }
 
-// BuildLive, si no hay lotes live pendientes, lee la diferencia de instantáneas, arma los registros en esa misma
-// instantánea (con open_accounts y el corte que toque) y guarda los lotes y la instantánea nueva en otra transacción.
-// startup=true en el primer ciclo después de arrancar: pide el corte de arranque, que se evalúa en el primer armado que
-// se guarda. Devuelve cuántos lotes guardó.
+// BuildLive, si no hay lotes live pendientes, lee la diferencia de instantáneas (o su parte siguiente, si pasa del
+// tope), arma los registros en esa misma instantánea (con open_accounts y el corte que toque) y guarda los lotes y la
+// instantánea nueva (o el avance del recorrido) en otra transacción. startup=true en el primer ciclo después de
+// arrancar: pide el corte de arranque, que se evalúa en el primer armado que cubre toda su diferencia y se guarda.
+// Devuelve cuántos lotes guardó; State.LiveBacklog dice si quedan partes por armar.
 func (e *Engine) BuildLive(ctx context.Context, serverID string, startup bool) (int, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

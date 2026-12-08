@@ -22,6 +22,9 @@
 //   - **La época se comprueba en la misma instantánea del armado.** La semilla se lee en la instantánea con que se
 //     leen los registros: un lote nunca sale con la época anterior y datos de una importación del historial que ya
 //     cambió la semilla.
+//   - **La memoria y la transacción de un armado tienen tope.** Un armado live arma a lo más liveRows renglones de
+//     salida y liveBytes de registros: una diferencia mayor (después de una pausa larga del envío) se recorre por
+//     partes (live.go; decisión N1-GF1-D1). La carga inicial arma un lote a la vez.
 package engine
 
 import (
