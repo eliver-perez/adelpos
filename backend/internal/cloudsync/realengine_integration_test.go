@@ -4,6 +4,7 @@ package cloudsync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -294,6 +295,100 @@ func TestRealEngineEndToEnd(t *testing.T) {
 		}
 	}
 	t.Logf("lotes recibidos: %d, registros: %d, tipos: %d; %s", len(summary), records, len(types), strings.Join(summary, " "))
+}
+
+// Con el motor real: se restaura la carpeta de datos completa (la época no cambia y las secuencias retroceden), la nube
+// simulada responde sequence_conflict por sus reglas de secuencia y live se detiene. Soporte pide una época nueva
+// (Service.NewEpoch, POST cloud/new-epoch): la parada se quita, la «Última sincronización» sigue siendo la del último 200
+// y todo se vuelve a mandar desde 1 con la época nueva. No pide el candado del envío: otro servidor con 7820148312 no la
+// detiene.
+func TestRealEngineNewEpochBySupport(t *testing.T) {
+	h := newRealHarness(t)
+	ctx := context.Background()
+	if _, err := h.service.NewEpoch(ctx); !errors.Is(err, ErrNotLinked) {
+		t.Fatalf("sin vincular: %v", err)
+	}
+	if _, err := h.service.Link(ctx, h.cloud.Address(), "CLD-7K9M-2XQ4-HT6B"); err != nil {
+		t.Fatal(err)
+	}
+	h.service.Cycle(ctx)
+	h.sale()
+	h.service.Cycle(ctx)
+	if state := h.state(); !state.HistoryComplete || state.PendingLive != 0 || state.LiveNextSequence < 2 {
+		t.Fatalf("antes de restaurar: %+v", state)
+	}
+	// «Restaurar la carpeta de datos completa»: la base vuelve al pasado con la misma época y las secuencias retroceden.
+	if _, err := h.pool.Exec(ctx, "UPDATE app.cloud_state SET live_next_sequence = 1"); err != nil {
+		t.Fatal(err)
+	}
+	h.sale()
+	h.service.Cycle(ctx)
+	view, err := h.service.Status(ctx, false)
+	if err != nil || view.Stopped == nil || view.Stopped.Scope != contract.StreamLive ||
+		view.Stopped.Code != client.CodeSequenceConflict || view.LastAcceptedAt == nil || h.state().PendingLive != 1 {
+		t.Fatalf("sequence_conflict: %+v %v", view, err)
+	}
+	lastAccepted := *view.LastAcceptedAt
+	previous := h.state().Epoch
+
+	// Otro servidor tiene el candado del envío: la época nueva no lo espera.
+	holder, err := h.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, "SELECT pg_advisory_lock($1)", SendLock); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	result, err := h.service.NewEpoch(ctx)
+	elapsed := time.Since(started)
+	if _, unlockErr := holder.Exec(ctx, "SELECT pg_advisory_unlock($1)", SendLock); unlockErr != nil {
+		t.Fatal(unlockErr)
+	}
+	holder.Release()
+	if err != nil || elapsed > 5*time.Second || result.PreviousEpoch != previous || result.Epoch == previous ||
+		len(result.Released) != 1 || result.Released[0] != (ReleasedStop{Scope: contract.StreamLive, Code: client.CodeSequenceConflict}) {
+		t.Fatalf("época nueva (%s): %+v %v", elapsed, result, err)
+	}
+	if state := h.state(); state.EpochReason != EpochReasonSupport || state.Epoch != result.Epoch || state.PendingLive != 0 ||
+		state.HistoryComplete || state.LiveNextSequence != 1 || state.HistoryNextSequence != 1 {
+		t.Fatalf("estado de la época nueva: %+v", state)
+	}
+	if stored, _ := h.service.store.Load(ctx); stored.LiveStoppedCode != "" || stored.StoppedEpoch != "" {
+		t.Fatalf("la parada siguió: %+v", stored)
+	}
+	view, _ = h.service.Status(ctx, false)
+	if view.Stopped != nil || view.State != StateSending || view.LastAcceptedAt == nil || *view.LastAcceptedAt != lastAccepted {
+		t.Fatalf("estado después de la época nueva: %+v", view)
+	}
+
+	// El ciclo vuelve a mandar todo desde 1 con la época nueva (la venta que se quedó en el lote descartado va en la
+	// carga inicial).
+	before := len(h.received())
+	h.service.Cycle(ctx)
+	first, sale := map[string]int64{}, false
+	for _, batch := range h.received()[before:] {
+		if batch.DataEpoch != result.Epoch {
+			t.Fatalf("un lote con otra época: %s %s:%d", batch.DataEpoch, batch.Stream, batch.Sequence)
+		}
+		if _, seen := first[batch.Stream]; !seen {
+			first[batch.Stream] = batch.Sequence
+		}
+		for _, record := range batch.Records {
+			if record.Type == "registers" && strings.Contains(string(record.Data), fmt.Sprintf("Caja venta %d", h.sales)) {
+				sale = true
+			}
+		}
+	}
+	if first[contract.StreamLive] != 1 || first[contract.StreamHistory] != 1 || !sale {
+		t.Fatalf("con la época nueva no se mandó todo desde 1: %v, venta %v", first, sale)
+	}
+	view, _ = h.service.Status(ctx, false)
+	if state := h.state(); !state.HistoryComplete || state.PendingLive != 0 || state.OutboxRows != 0 || view.State != StateUpToDate ||
+		view.LastAcceptedAt == nil || *view.LastAcceptedAt == lastAccepted {
+		t.Fatalf("después de volver a mandar: %+v %+v", state, view)
+	}
+	h.checkReceived()
 }
 
 // Con el motor real: la nube colgada no retrasa una venta, y el lote se queda en la cola.

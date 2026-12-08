@@ -352,13 +352,13 @@ func (service *Service) sendBatch(ctx context.Context, run *cycleRun, batch *Bat
 		}
 		return false, &out
 	}
+	// Engine.Accepted también anota la «Última sincronización» (last_accepted_at, en la misma transacción que saca el
+	// lote de la cola).
 	if err := service.engine.Accepted(ctx, batch); err != nil {
 		// La nube ya lo tiene; sin poder anotarlo, el lote se reenvía después y la nube responde duplicate.
 		service.logger.Warn("cloud_sync_accept_failed", "stream", batch.Stream, "sequence", batch.Sequence, "reason", err.Error())
 		return false, &outcome{wait: service.options.Interval}
 	}
-	now := service.now()
-	run.state.LastSyncAt = &now
 	run.state.RetryAttempts = 0
 	run.state.PausedUntil = nil
 	run.state.PauseReason = ""

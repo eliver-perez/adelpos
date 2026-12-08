@@ -1294,15 +1294,16 @@ de este contrato (`openapi.json`) y Android no la usa. El contrato con la nube e
     guardada, termina en `/api/v1`) y `default_address` (la de la compilación: `https://cloud.sicrat.com` en la de
     desarrollo y `null` en la de producción).
   - `link` (`link_id`, `branch_name`, `account_name`, `linked_at`): «Conectado a _Cuenta — Sucursal_».
-  - `last_sync_at` («Última sincronización»: el último lote con `200`) y `last_contact_at`.
+  - `last_accepted_at` («Última sincronización»: el último lote con `200`, que el motor anota al confirmarlo) y
+    `last_contact_at` (la última respuesta `200` de la nube a cualquier llamada).
   - `history` (`started`, `sent_records`, `total_records`, `complete` y `percent`, entero de 0 a 100 calculado en Go):
     «Cargando historial: 45 %». `pending_batches` (`live`, `history`).
   - `pause` (`reason`, `until`): el envío espera (la nube no responde, `rate_limited`, `cloud_inactive`,
     `account_suspended`). `stopped` (`scope`: `all`, `live` o `history`; `code`; `message`): dejó de enviar; con
     `installation_not_linked` o `installation_unlinked` el texto es «Esta sucursal ya no está conectada a ADEL POS
     Cloud.» y para volver hace falta otra clave; con `sequence_conflict`, `batch_id_conflict` o `epoch_superseded`, el
-    texto de la nube y «Contacta a soporte.». `last_error` (`code`, `message`, `at`): el último error, con el texto de
-    la nube.
+    texto de la nube y «Contacta a soporte.» (la salida, si soporte lo indica, es `POST cloud/new-epoch`). `last_error`
+    (`code`, `message`, `at`): el último error, con el texto de la nube.
   - `identity` (`reason`: `copied`, `machine_unverified` o `identity_unavailable`; `message`): la firma se niega y no
     se envía nada (el mismo estado que impide usar la licencia).
   - `clock` (`warning`, `message`): «La fecha u hora de esta computadora está mal. Corrígela para que tus reportes en
@@ -1325,9 +1326,25 @@ de este contrato (`openapi.json`) y Android no la usa. El contrato con la nube e
   Si la nube ya la había cerrado, solo se borra lo local. Si la nube no responde no se desconecta, salvo con
   `force: true`: entonces se desconecta solo aquí. Responde `{cloud_unlinked, already_unlinked, status}`. Se audita
   `cloud.unlinked` o `cloud.unlink_failed`.
-- **Clase en la tabla de la licencia**: `GET cloud/status` es una lectura (F6); vincular y desconectar son
-  administración (F7): no se permiten sin activar ni con la hora no confiable. El envío en segundo plano no pasa por la
-  puerta ni ocupa cupo.
+- **`POST cloud/new-epoch`** `{confirmed: true}`: empezar una **época nueva por indicación de soporte** (contrato §8.4 y
+  §11.2): la salida de `sequence_conflict` (o `batch_id_conflict`) cuando soporte confirma que se restauró la carpeta de
+  datos completa, que regresa las secuencias sin cambiar la época. Solo se usa si soporte lo pide: sin esa indicación,
+  el mismo código avisa de una copia del equipo.
+  - Pone una semilla nueva y hace lo mismo que una restauración: descarta los lotes pendientes, las dos secuencias
+    vuelven a 1 y la carga inicial se envía completa otra vez. La nube lo ve como una base nueva (la alerta
+    `data_restored`). La «Última sincronización» (`last_accepted_at`) no cambia hasta el siguiente `200`.
+  - Quita las paradas de la época anterior: el flujo detenido por el conflicto, `epoch_superseded` y los errores del
+    programa de este proceso.
+  - No llama a la nube: el trabajo de envío despierta y envía en su ciclo. No toma ningún candado consultivo.
+  - Sin vinculación, o si la nube ya la cerró (`installation_not_linked` o `installation_unlinked`: hace falta otra
+    clave), responde `CLOUD_NOT_LINKED` sin cambiar nada.
+  - Responde `{released, status}`: `released` son las paradas que quitó (`scope`: `live`, `history` o `all`; `code`),
+    vacía si no había ninguna.
+  - Se audita `cloud.new_epoch` (el motivo `support_request`, la época anterior y la nueva, y `released`) o
+    `cloud.new_epoch_failed` (el código).
+- **Clase en la tabla de la licencia**: `GET cloud/status` es una lectura (F6); vincular, desconectar y la época nueva
+  son administración (F7): no se permiten sin activar ni con la hora no confiable. El envío en segundo plano no pasa por
+  la puerta ni ocupa cupo.
 - **Códigos** (con su texto en español; los rechazos de la nube traen su `message`, ya para mostrarse, y
   `details.cloud_code`):
 
@@ -1339,7 +1356,7 @@ de este contrato (`openapi.json`) y Android no la usa. El contrato con la nube e
   | `CLOUD_LINK_CODE_INVALID`                             | 400      | La clave no tiene la forma `CLD-XXXX-XXXX-XXXX` (se dice sin llamar a la nube).                                                                                                                 |
   | `CLOUD_LICENSE_REQUIRED`                              | 409      | Sin una licencia activada no hay nada que presentar.                                                                                                                                            |
   | `CLOUD_ALREADY_LINKED`                                | 409      | Ya está conectada: primero se desconecta.                                                                                                                                                       |
-  | `CLOUD_NOT_LINKED`                                    | 409      | Desconectar sin vinculación.                                                                                                                                                                    |
+  | `CLOUD_NOT_LINKED`                                    | 409      | Desconectar o empezar una época nueva sin vinculación (o con la vinculación ya cerrada en la nube).                                                                                             |
   | `CLOUD_OTHER_ENVIRONMENT`                             | 409      | «Esta dirección es de otro entorno.» (`details.cloud_environment`, `details.license_environment`).                                                                                              |
   | `CLOUD_REJECTED`                                      | 409      | La nube rechazó: `link_code_invalid`, `license_invalid` (con `details.reason`), `license_not_assigned`, `installation_linked_elsewhere`, `relink_too_soon` (con `details.retry_after_seconds`)… |
   | `CLOUD_BUSY`                                          | 429      | `rate_limited`: esperar `details.retry_after_seconds`.                                                                                                                                          |

@@ -162,9 +162,10 @@ func ClassifyOperation(method, route string) Operation {
 	case "license":
 		return known(RowLicense, false)
 	case "cloud":
-		// Etapa N1, Fase E: «Reportes en línea». Ver el estado es una lectura (F6); vincular y desconectar son
-		// administración (F7), y registran con fecha: no se permiten sin activar ni con la hora no confiable. El envío en
-		// segundo plano no pasa por esta tabla: es un trabajo del servidor, no una operación de una terminal.
+		// Etapa N1, Fase E: «Reportes en línea». Ver el estado es una lectura (F6); vincular, desconectar y empezar una
+		// época nueva por indicación de soporte (cloud/new-epoch) son administración (F7), y registran con fecha: no se
+		// permiten sin activar ni con la hora no confiable. El envío en segundo plano no pasa por esta tabla: es un trabajo
+		// del servidor, no una operación de una terminal.
 		if read {
 			return known(RowRecords, false)
 		}

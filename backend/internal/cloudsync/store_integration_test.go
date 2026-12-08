@@ -64,32 +64,46 @@ func TestPostgresStoreAndLock(t *testing.T) {
 	}
 	store := pgStore{pool: pool}
 	empty, err := store.Load(ctx)
-	if err != nil || empty.LastSyncAt != nil || empty.StoppedCode != "" || empty.Cloud != nil || empty.RetryAttempts != 0 {
+	if err != nil || empty.LastContactAt != nil || empty.StoppedCode != "" || empty.Cloud != nil || empty.RetryAttempts != 0 {
 		t.Fatalf("estado inicial: %+v %v", empty, err)
 	}
 	now := time.Date(2026, 12, 7, 18, 0, 0, 123456000, time.UTC)
 	later := now.Add(time.Minute)
+	// La «Última sincronización» es del motor (last_accepted_at): el estado propio nunca la toca.
+	accepted := now.Add(-time.Hour)
+	if _, err := shared.Exec(ctx, "UPDATE app.cloud_state SET last_accepted_at=$1", accepted); err != nil {
+		t.Fatal(err)
+	}
 	saved := syncState{
-		LastSyncAt: &now, LastContactAt: &now, LastErrorCode: "unavailable", LastErrorMessage: "ADEL POS Cloud no está disponible.",
+		LastContactAt: &now, LastErrorCode: "unavailable", LastErrorMessage: "ADEL POS Cloud no está disponible.",
 		LastErrorAt: &now, PausedUntil: &later, PauseReason: "unavailable", RetryAttempts: 3, StoppedCode: "",
-		LiveStoppedCode: "sequence_conflict", Cloud: []byte(`{"active":true,"reason":"active"}`), ClockWarning: true,
-		QuarantinedRecords: 2, LicenseDeliveredSHA256: strings.Repeat("a", 64), LicenseRejectedSHA256: strings.Repeat("b", 64),
-		LicenseRejectedReason: "stale_revision",
+		LiveStoppedCode: "sequence_conflict", StoppedEpoch: "epoca-de-la-parada", Cloud: []byte(`{"active":true,"reason":"active"}`),
+		ClockWarning: true, QuarantinedRecords: 2, LicenseDeliveredSHA256: strings.Repeat("a", 64),
+		LicenseRejectedSHA256: strings.Repeat("b", 64), LicenseRejectedReason: "stale_revision",
 	}
 	if err := store.Save(ctx, saved); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := store.Load(ctx)
-	if err != nil || !loaded.LastSyncAt.Equal(now) || !loaded.PausedUntil.Equal(later) || loaded.RetryAttempts != 3 ||
-		loaded.LiveStoppedCode != "sequence_conflict" || loaded.HistoryStoppedCode != "" || !loaded.ClockWarning ||
-		loaded.QuarantinedRecords != 2 || loaded.LicenseRejectedReason != "stale_revision" || !strings.Contains(string(loaded.Cloud), `"active": true`) {
+	if err != nil || !loaded.LastContactAt.Equal(now) || !loaded.LastErrorAt.Equal(now) || !loaded.PausedUntil.Equal(later) ||
+		loaded.RetryAttempts != 3 || loaded.LastErrorCode != "unavailable" || loaded.PauseReason != "unavailable" ||
+		loaded.LiveStoppedCode != "sequence_conflict" || loaded.HistoryStoppedCode != "" ||
+		loaded.StoppedEpoch != "epoca-de-la-parada" || !loaded.ClockWarning || loaded.QuarantinedRecords != 2 ||
+		loaded.LicenseDeliveredSHA256 != strings.Repeat("a", 64) || loaded.LicenseRejectedSHA256 != strings.Repeat("b", 64) ||
+		loaded.LicenseRejectedReason != "stale_revision" || !strings.Contains(string(loaded.Cloud), `"active": true`) {
 		t.Fatalf("estado guardado: %+v %v", loaded, err)
 	}
 	if err := store.Save(ctx, syncState{}); err != nil {
 		t.Fatal(err)
 	}
-	if cleared, _ := store.Load(ctx); cleared.PausedUntil != nil || cleared.Cloud != nil || cleared.LastErrorCode != "" {
+	if cleared, _ := store.Load(ctx); cleared.PausedUntil != nil || cleared.Cloud != nil || cleared.LastErrorCode != "" ||
+		cleared.StoppedEpoch != "" || cleared.LastContactAt != nil {
 		t.Fatalf("estado limpio: %+v", cleared)
+	}
+	var lastAccepted time.Time
+	if err := shared.QueryRow(ctx, "SELECT last_accepted_at FROM app.cloud_state").Scan(&lastAccepted); err != nil ||
+		!lastAccepted.Equal(accepted) {
+		t.Fatalf("el estado propio tocó last_accepted_at: %s %v", lastAccepted, err)
 	}
 
 	// El candado: de sesión, sin esperar; otro servidor no lo obtiene mientras tanto, y se suelta al terminar.

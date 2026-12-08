@@ -9,8 +9,8 @@ import (
 )
 
 // Etapa N1, Fase E (N1-E-D5): el servidor anuncia cloud-link-v1, con la que el escritorio (N2) muestra «Reportes en
-// línea» (GET cloud/status, POST cloud/link y POST cloud/unlink); sin ella, un escritorio nuevo con un servidor anterior
-// no la muestra.
+// línea» (GET cloud/status, POST cloud/link, POST cloud/unlink y POST cloud/new-epoch); sin ella, un escritorio nuevo con
+// un servidor anterior no la muestra.
 func TestCloudLinkCapability(t *testing.T) {
 	h := handler(database.Health{Postgres: "available", Schema: "compatible"})
 	w := httptest.NewRecorder()

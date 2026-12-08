@@ -610,22 +610,22 @@ ALTER TABLE app.cloud_batches
 -- 1. El estado propio del trabajo de envío (internal/cloudsync/store.go), en la fila única de cloud_state. El resto de la
 --    fila (la vinculación, la época, las secuencias y la carga inicial) es del motor. Vive en la base, como el del motor:
 --    al restaurar un respaldo vuelve el de entonces.
---    - last_sync_at: el último lote con 200 («Última sincronización», guía 1.3); last_contact_at, la última respuesta 200
---      de la nube a cualquier llamada.
+--    - last_contact_at: la última respuesta 200 de la nube a cualquier llamada. La «Última sincronización» (guía 1.3, el
+--      último lote con 200) es last_accepted_at de la sección «Fase C», que escribe el motor al confirmar el lote.
 --    - last_error_*: el último error (su código, el texto que mandó la nube, ya para mostrarse, y cuándo).
 --    - paused_until y pause_reason: la espera vigente (espera creciente de 30 s a 30 min, Retry-After, una hora con
 --      cloud_inactive o account_suspended); retry_attempts cuenta las fallas seguidas de la espera creciente.
 --    - stopped_code: dejó de enviar del todo (installation_not_linked, installation_unlinked o epoch_superseded) hasta
 --      vincular otra vez o desconectar; live_stopped_code e history_stopped_code: ese flujo está detenido
 --      (sequence_conflict o batch_id_conflict) hasta una época nueva (streams_stopped_epoch es la época en que se
---      detuvo: con otra ya no aplica). Ningún error borra un lote: solo un 200.
+--      detuvo: con otra ya no aplica; soporte puede pedirla con POST cloud/new-epoch). Ningún error borra un lote: solo
+--      un 200.
 --    - cloud_status: el objeto «cloud» de la última respuesta (contrato 15.3), tal como llegó; clock_warning, su aviso
 --      de hora (contrato 14); quarantined_records, data.quarantined_records.
 --    - license_delivered_sha256: la licencia que la nube ya tiene (la presentada al vincular, o un 200 de PUT /license);
 --      la vigente del gestor se entrega cuando es otra. license_rejected_*: la última que la nube rechazó
 --      (license_rejected), que no se vuelve a intentar; la licencia del restaurante no cambia.
 ALTER TABLE app.cloud_state
-    ADD COLUMN last_sync_at timestamptz,
     ADD COLUMN last_contact_at timestamptz,
     ADD COLUMN last_error_code text,
     ADD COLUMN last_error_message text,

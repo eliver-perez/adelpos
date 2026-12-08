@@ -1,19 +1,21 @@
 package cloudsync
 
-// Lo que usan las rutas cloud/* (administration/cloud.go; especificación §8.2; guía 1.2 y 1.3): vincular, desconectar y
-// el estado, y la recuperación de la vinculación después de restaurar un respaldo anterior a ella. Las rutas llaman aquí
-// después de confirmar su transacción (completeDeferred): la red nunca retiene una conexión de la base de la petición.
+// Lo que usan las rutas cloud/* (administration/cloud.go; especificación §8.2; guía 1.2 y 1.3): vincular, desconectar,
+// el estado y la época nueva por indicación de soporte, y la recuperación de la vinculación después de restaurar un
+// respaldo anterior a ella. Las rutas llaman aquí después de confirmar su transacción (completeDeferred): la red nunca
+// retiene una conexión de la base de la petición.
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"local/ad-el-pos/server/internal/cloudsync/client"
 	"local/ad-el-pos/server/internal/cloudsync/contract"
 )
 
-// Errores de Link y Unlink que no vienen de la nube.
+// Errores de Link, Unlink y NewEpoch que no vienen de la nube.
 var (
 	// ErrLinkCodeInvalid: la clave no tiene la forma CLD-XXXX-XXXX-XXXX (se dice sin llamar a la nube).
 	ErrLinkCodeInvalid = errors.New("la clave de conexión no es válida")
@@ -21,7 +23,7 @@ var (
 	ErrLicenseRequired = errors.New("hace falta una licencia vigente para vincular")
 	// ErrAlreadyLinked: ya hay una vinculación activa; primero se desconecta.
 	ErrAlreadyLinked = errors.New("esta sucursal ya está conectada")
-	// ErrNotLinked: no hay vinculación que desconectar.
+	// ErrNotLinked: no hay vinculación que desconectar (o en la que empezar una época nueva).
 	ErrNotLinked = errors.New("esta sucursal no está conectada")
 )
 
@@ -291,6 +293,103 @@ func (service *Service) Unlink(ctx context.Context, force bool) (*UnlinkResult, 
 		service.logger.Warn("cloud_sync_state_not_saved", "reason", err.Error())
 	}
 	service.logger.Info("cloud_unlinked", "cloud_unlinked", result.CloudUnlinked, "already", result.AlreadyUnlinked)
+	service.Wake()
+	return result, nil
+}
+
+// EpochReasonSupport es el motivo de la época nueva que pide soporte (POST cloud/new-epoch; State.EpochReason).
+const EpochReasonSupport = "support_request"
+
+// ReleasedStop es una parada que quitó la época nueva: un flujo («live», «history») o todo el envío («all»), con su
+// código.
+type ReleasedStop struct {
+	Scope string `json:"scope"`
+	Code  string `json:"code"`
+}
+
+// NewEpochResult es lo que devuelve NewEpoch.
+type NewEpochResult struct {
+	// PreviousEpoch y Epoch son la época anterior y la nueva (textos opacos que viajan en cada lote, contrato 11.2).
+	PreviousEpoch string
+	Epoch         string
+	// Released son las paradas que la época nueva quitó (vacía si no había ninguna).
+	Released []ReleasedStop
+}
+
+// NewEpoch empieza una época nueva por indicación de soporte (especificación §4.3; contrato 8.4 y 11.2; guía 6): la
+// salida de sequence_conflict (o batch_id_conflict) cuando soporte confirma que se restauró la carpeta de datos
+// completa, que regresa las secuencias sin cambiar la época. El motor pone una semilla nueva y hace lo mismo que con una
+// restauración: descarta los lotes pendientes, secuencias en 1, S0 y la carga inicial completa. Aquí se quitan las
+// paradas que dejó la época anterior: los flujos detenidos por el conflicto (streams_stopped_epoch), los errores del
+// programa de este proceso y epoch_superseded (la época nueva es una que la vinculación no vio: con su primer lote
+// aceptado pasa a ser la vigente, contrato 11.3). La nube crea la alerta data_restored, como con una restauración.
+//
+// No llama a la red: despierta al trabajo, que envía en su ciclo. Sin vinculación, o si la nube ya la cerró
+// (installation_not_linked o installation_unlinked: hace falta otra clave), responde ErrNotLinked sin cambiar nada. Va
+// con el turno (nunca a la mitad de un ciclo) y no toma ningún candado consultivo: el motor y el estado propio escriben
+// app.cloud_state en sus transacciones cortas del pool propio.
+func (service *Service) NewEpoch(ctx context.Context) (*NewEpochResult, error) {
+	if !service.Enabled() {
+		return nil, ErrDisabled
+	}
+	release, err := service.acquireTurn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	before, err := service.engine.State(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Linked {
+		return nil, ErrNotLinked
+	}
+	stored, err := service.store.Load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if stored.StoppedCode == client.CodeInstallationUnlinked || stored.StoppedCode == client.CodeInstallationNotLinked {
+		return nil, ErrNotLinked
+	}
+	// Desde aquí la época cambia: lo local se completa aunque la petición se cancele, con su propio plazo.
+	local, cancel := context.WithTimeout(context.WithoutCancel(ctx), localTimeout)
+	defer cancel()
+	if err := service.engine.NewEpoch(local, EpochReasonSupport); err != nil {
+		return nil, err
+	}
+	after, err := service.engine.State(local)
+	if err != nil {
+		return nil, err
+	}
+	result := &NewEpochResult{PreviousEpoch: before.Epoch, Epoch: after.Epoch, Released: []ReleasedStop{}}
+	if stored.StoppedCode == client.CodeEpochSuperseded {
+		result.Released = append(result.Released, ReleasedStop{Scope: scopeAll, Code: stored.StoppedCode})
+	}
+	for _, stream := range []string{contract.StreamLive, contract.StreamHistory} {
+		code := stored.LiveStoppedCode
+		if stream == contract.StreamHistory {
+			code = stored.HistoryStoppedCode
+		}
+		if code != "" {
+			result.Released = append(result.Released, ReleasedStop{Scope: stream, Code: code})
+		}
+	}
+	for _, scope := range []string{scopeAll, contract.StreamLive, contract.StreamHistory} {
+		if stop, found := service.programStopOf(scope); found {
+			result.Released = append(result.Released, ReleasedStop{Scope: scope, Code: stop.Code})
+		}
+	}
+	run := &cycleRun{state: stored, engine: after}
+	if run.state.StoppedCode == client.CodeEpochSuperseded {
+		run.state.StoppedCode = ""
+	}
+	service.resetForNewEpoch(run)
+	service.logger.Info("cloud_new_epoch_by_support", "released", len(result.Released))
+	// Los flujos detenidos ya no aplican con otra época (streams_stopped_epoch); se guarda igual para que el estado lo
+	// diga enseguida y para quitar epoch_superseded.
+	if err := service.store.Save(local, run.state); err != nil {
+		return nil, fmt.Errorf("la época nueva empezó, pero el estado del envío no se pudo guardar: %w", err)
+	}
 	service.Wake()
 	return result, nil
 }

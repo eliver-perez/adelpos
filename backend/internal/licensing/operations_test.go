@@ -124,10 +124,12 @@ func TestClassifyOperation(t *testing.T) {
 		{"POST", "maintenance/test-data/remove", RowAdministration, true},
 		{"POST", "documents/preview", RowRecords, false},
 		{"PUT", "documents/identity", RowAdministration, true},
-		// Etapa N1, Fase E: «Reportes en línea». Ver el estado es una lectura; vincular y desconectar, administración.
+		// Etapa N1, Fase E: «Reportes en línea». Ver el estado es una lectura; vincular, desconectar y la época nueva por
+		// indicación de soporte, administración.
 		{"GET", "cloud/status", RowRecords, false},
 		{"POST", "cloud/link", RowAdministration, true},
 		{"POST", "cloud/unlink", RowAdministration, true},
+		{"POST", "cloud/new-epoch", RowAdministration, true},
 		// F8: la licencia, siempre y sin fecha.
 		{"POST", "license/activate", RowLicense, false},
 		{"POST", "license/import", RowLicense, false},

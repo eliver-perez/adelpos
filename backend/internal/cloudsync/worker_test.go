@@ -38,8 +38,12 @@ func TestCycleSendsLiveFirstAndHistoryBetween(t *testing.T) {
 		t.Fatalf("corte de arranque: %v", h.engine.Startups())
 	}
 	state := h.store.get()
-	if state.LastSyncAt == nil || state.RetryAttempts != 0 || state.PausedUntil != nil || state.LastErrorCode != "" {
+	if state.RetryAttempts != 0 || state.PausedUntil != nil || state.LastErrorCode != "" || state.LastContactAt == nil {
 		t.Fatalf("estado después de enviar: %+v", state)
+	}
+	// La «Última sincronización» es la del motor (last_accepted_at), escrita con el 200.
+	if view, err := h.service.Status(context.Background(), false); err != nil || view.LastAcceptedAt == nil {
+		t.Fatalf("última sincronización: %+v %v", view, err)
 	}
 	// La licencia presentada al vincular ya la tiene la nube: no se entrega otra vez.
 	if h.cloud.Count(cloudtest.RouteLicense) != 0 {
