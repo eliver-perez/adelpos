@@ -1492,3 +1492,293 @@ corrija H1; se puede borrar.
   no se midió; en el código, el trabajo usa una sola rutina y una conexión a la vez.
 - La importación del historial esperando la fila de `cloud_state` mientras el motor la tiene: comprobado solo por
   lectura del código (qué candados tiene cada uno en ese momento), no con una prueba.
+
+### Correcciones de la revisión
+
+#### Fase G, corrección 1: el armado live por partes con tope (H1), la vinculación sin ventana (R1) y la lista de lotes completos por época (O1)
+
+Rama `etapa-n1-gf1` (con todo lo de la etapa fusionado, incluida la ruta `cloud/new-epoch`). Corrige el hallazgo H1 del
+revisor 3, el riesgo R1 y la observación O1 del revisor 1. Sin datos reales: las pruebas usan bases desechables del
+clúster aislado 127.0.0.1:55499 (etiqueta `gf1`), la nube simulada del paquete del motor y la de `cloudtest`.
+
+#### Qué se hizo (archivos)
+
+| Archivo                                                                                         | Qué                                                                                                                                                                                                                                                                                                                                  |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `backend/migrations/0033_nube_envio.sql`, sección nueva «Fase G» (al final)                     | `app.cloud_state.live_target_snapshot pg_snapshot` y `live_target_after bigint` (`>= 0`), con `cloud_state_live_target_check` (las dos juntas o ninguna): el recorrido por partes de una diferencia grande                                                                                                                           |
+| `backend/internal/cloudsync/engine/live.go`                                                     | El armado por partes (`readPart`, `lookupRecords`, `assembleRecords`; `diffSQL` con la instantánea objetivo, la posición y `LIMIT`); el corte solo en un armado que cubre toda su diferencia; la explicación de por qué es exacto en el encabezado                                                                                   |
+| `backend/internal/cloudsync/engine/engine.go`                                                   | Los topes `liveRows` (20 000 renglones de salida), `liveBytes` (8 MiB de registros) y `liveStep` (1000 renglones por lectura; reemplaza a `lookupChunk`)                                                                                                                                                                             |
+| `backend/internal/cloudsync/engine/state.go`                                                    | El recorrido en la fila del estado y `State.LiveBacklog`; `startEpoch` y `Unlink` lo vacían. R1: `Link(ctx, baseURL, link, legacyComplete, cloudEpoch) (bool, error)` y `ReasonRelinkSameEpoch`; `startEpochOnce` pone la semilla nueva en su misma transacción si la época calculada es `cloudEpoch`                                |
+| `backend/internal/cloudsync/engine/queue.go`                                                    | `Split` lee y vuelve a codificar los lotes posteriores de uno en uno                                                                                                                                                                                                                                                                 |
+| `backend/internal/cloudsync/engineapi/engineapi.go`, `realengine.go`, `cloudsynctest/engine.go` | La firma nueva de `Link` y `State.LiveBacklog`; el motor simulado imita al real (`SetLinkError`, `SetLiveParts`)                                                                                                                                                                                                                     |
+| `backend/internal/cloudsync/operations.go`                                                      | `adoptLink` pasa `data.epoch` a `Engine.Link` (ya no llama a `NewEpoch` en otra transacción) y anota la época de la lista de lotes completos                                                                                                                                                                                         |
+| `backend/internal/cloudsync/worker.go`, `service.go`                                            | O1: la lista se guarda también vacía; `Service.legacyEpoch` y `ensureLegacyList` (GET /status antes de la carga de una época cuya lista no se ha consultado). H1: el trabajo vuelve a armar live en el mismo ciclo mientras `State.LiveBacklog`                                                                                      |
+| Pruebas                                                                                         | `engine/traversal_integration_test.go`, `engine/pause_memory_integration_test.go`, `engine/helpers_integration_test.go` (la nube simulada), `cloudsync/relink_integration_test.go`, `cloudsync/worker_review_test.go`, `cloudsync/operations_test.go`, `database/stagen1_phase_g_test.go` (+ una línea en `stagen1_upgrade_test.go`) |
+
+#### Decisiones
+
+- **N1-GF1-D1 · live se arma por partes, con tope (H1).**
+  - Un armado nunca arma más de 20 000 renglones de salida ni más de 8 MiB de registros (dos lotes llenos); lee los
+    registros de 1000 en 1000 renglones, así que puede pasar del tope de bytes a lo más en lo de una lectura.
+  - Si la diferencia D entre la instantánea anterior P y la del armado S es mayor, el armado arma los primeros renglones
+    de D por posición y guarda S en `live_target_snapshot` y la última posición armada en `live_target_after`, sin
+    cambiar P. Los armados siguientes, cada uno en su propia instantánea Sk y solo cuando la parte anterior recibió
+    todos sus 200, siguen con los renglones de D de posición mayor. D queda fija: los renglones cuyo `xid` es visible en
+    S y no en P. Al terminar D, P pasa a ser S y las dos columnas vuelven a `NULL`. Cada parte guarda sus lotes y su
+    avance en una sola transacción, con la comprobación del estado de siempre (que ahora incluye el recorrido).
+  - **Exactitud.** Cada renglón de D está en exactamente una parte (tramos de posición consecutivos de un conjunto
+    fijo), y lo que confirma después de S está en la diferencia siguiente, que empieza en S. **La versión siempre crece
+    por registro (contrato 8.5)**: en una parte, el registro lleva su posición mayor en esa parte más 1, como siempre;
+    se lee en Sk, así que su contenido puede incluir un cambio X confirmado después de S (más nuevo que su versión). X
+    está en la diferencia siguiente con una posición mayor que la de cualquier renglón del registro en D (los cambios de
+    un mismo registro se ordenan por el candado de su fila o su índice único, y X confirmó después), así que llega
+    después con una versión mayor y la nube lo reemplaza. Sk es anterior a la instantánea de ese armado, así que la nube
+    nunca tiene un contenido posterior al del último armado. Una versión no se repite con otro contenido: sale de una
+    posición, que está en una sola parte.
+  - **Ningún corte a media recorrida (contrato 12.3).** Un corte va solo en un armado que cubre toda la diferencia de su
+    propia instantánea (sin recorrido y dentro del tope). El diario, el de arranque y el posterior a la carga esperan al
+    primero así. En él, la nube tiene exactamente la base de esa instantánea: lo de D llegó con contenido de una Sk
+    anterior, y todo lo que cambió después de S llega en esa misma diferencia. `open_accounts` puede ir en cualquier
+    parte (su versión es propia y crece con cada foto).
+  - **La cola y `Split` quedan acotados.** Una parte se arma solo sin lotes live pendientes, así que la cola live tiene a
+    lo más los lotes de un armado (unos 8 MiB). `Split` vuelve a codificar a lo más eso, y ahora lee cada lote posterior
+    por separado (la memoria es la de unos pocos lotes).
+  - **El trabajo no espera un ciclo entre partes.** Con `State.LiveBacklog` (lo lee después de un armado con lotes),
+    arma la parte siguiente en cuanto salió la anterior, dentro del presupuesto de 30 s del ciclo; sin recorrido, live
+    se sigue armando una vez por ciclo. Una parte sin ningún registro que enviar (solo renglones de la identidad de
+    soporte) no deja lotes: la siguiente sale en otro ciclo.
+  - **Alternativa descartada:** guardar los lotes en varias transacciones de un solo armado. No acota la memoria del
+    armado (lee y arma todo D) ni la cola (cientos de lotes pendientes para `Split`).
+- **N1-GF1-D2 · La época de la vinculación se decide en su misma transacción (R1).** `Engine.Link` recibe `data.epoch`
+  (`cloudEpoch`). Si la época calculada en la transacción que empieza la época de la vinculación es esa (el mismo par
+  vuelve a su sucursal y la nube conserva su época y sus secuencias, contrato 5.5), pone una semilla nueva ahí mismo,
+  vuelve a calcular y empieza la época con el motivo `relink_same_epoch` (contrato 5.7). Devuelve si fue así
+  (`LinkResult.NewEpoch`). Ya no existe el paso aparte `State` + `NewEpoch`: si algo falla, la transacción se deshace
+  entera y la base queda como estaba; si el programa se detiene después, la época ya es otra. La interfaz `engineapi`
+  cambió de firma (la usan el motor real, el simulado y `adoptLink`).
+- **N1-GF1-D3 · La lista de lotes completos, por época (O1).** La respuesta de un lote la guarda también vacía (si el
+  campo no viene, se conserva la anterior). El trabajo recuerda en qué época guardó la última lista
+  (`Service.legacyEpoch`: GET /status, vincular o recuperar la vinculación, o un lote con 200). Antes de armar un lote
+  `history` de una época cuya lista no se ha consultado (una época nueva dentro del mismo proceso: `sequence_gap`, la
+  importación del historial, soporte), consulta GET /status. Si el primer 200 de la época nueva es de un lote live, la
+  lista llega en su respuesta y no hace falta.
+
+#### Pruebas (resultados reales)
+
+Todas en bases desechables del clúster aislado 127.0.0.1:55499 con `iso.sh` (`-race`), salvo las mediciones (sin
+`-race`, con una copia de `iso.sh` que solo lo quita).
+
+| Prueba                                                                                                                                        | Resultado                                                                                                                                                                                                                                                                                                                          |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `./internal/cloudsync/engine` completo                                                                                                        | `ok` 51.1 s (20 pruebas; la medición se salta sin su variable). La primera corrida falló en `TestLiveTraversalAfterLongPauseWithWriters`: su pausa de 2 s fijos dejó solo 276 renglones con la máquina cargada (en la corrida aislada, 1162). Ahora la pausa dura hasta acumular 15 partes (`pauseUntil`); la segunda corrida pasó |
+| `./internal/cloudsync` completo                                                                                                               | `ok` 22.4 s                                                                                                                                                                                                                                                                                                                        |
+| `./internal/cloudsync/records` completo                                                                                                       | `ok` 13.6 s                                                                                                                                                                                                                                                                                                                        |
+| `./internal/database -run 'StageN1\|TestCloud'`                                                                                               | `ok` 8.8 s (`TestStageN1Upgrade` comprueba la sección «Fase G»)                                                                                                                                                                                                                                                                    |
+| `./internal/administration -run Cloud` (usa el motor simulado)                                                                                | `ok` 26.0 s                                                                                                                                                                                                                                                                                                                        |
+| `go test -race ./internal/cloudsync/...` (sin base)                                                                                           | `ok` en todos los paquetes                                                                                                                                                                                                                                                                                                         |
+| `gofmt`, `./scripts/dev.sh format` (sin cambios) y `format-check`                                                                             | sin diferencias                                                                                                                                                                                                                                                                                                                    |
+| `go vet ./...` y `go vet -tags=integration ./...`                                                                                             | sin avisos                                                                                                                                                                                                                                                                                                                         |
+| `GOOS=windows GOARCH=amd64 go build ./...`; `go vet` (con y sin `integration`) de `cloudsync/...`, `database` y `administration` para Windows | sin errores                                                                                                                                                                                                                                                                                                                        |
+
+Las pruebas nuevas:
+
+- **`TestLiveTraversalAfterLongPauseWithWriters`** (motor, topes de prueba: 60 renglones y 6000 bytes por armado). La
+  pausa: escritores sin envío hasta 1069 renglones de salida. Después el envío recorre por partes mientras 6 escritores
+  siguen, con una transacción de 1.5 s que cruza varias partes, y con el diario pedido en cada armado completo.
+  Resultado: 89 partes, 1842 transacciones confirmadas y 209 deshechas, 239 lotes, 86 cortes. Cada renglón confirmado
+  está en exactamente un lote con la versión de su posición, lo deshecho no viajó, y todos los cortes salieron fuera
+  de un recorrido, se compararon y cuadraron. La nube simulada quedó igual que la base, y la tabla de salida, la cola y
+  el recorrido quedaron vacíos. El vigilante tomó 1106 muestras: ninguna escritura esperó al envío. Después de cada
+  armado se comprueba que la cola tiene a lo más un armado, dentro de los topes, y ningún corte si fue una parte.
+- **`TestLiveTraversalContentNewerThanItsVersion`** (paso a paso, 30 categorías, partes de 10). La primera parte fija
+  la instantánea objetivo y la posición del renglón 10. Después de S cambia la categoría 25, se borra la 28 y cambia la
+  5, ya enviada. Resultados:
+  - La 25 viajó en la tercera parte con la versión de su renglón de D y el contenido posterior a S.
+  - La 28 viajó como borrada con la versión de D.
+  - Ningún corte salió en las tres partes, aunque tocaba el diario y se pidió el de arranque.
+  - El armado siguiente cubrió toda su diferencia: llevó los tres cambios con versiones mayores y un corte, que cuadró.
+  - La nube quedó igual que la base.
+- **`TestLiveTraversalSurvivesRestarts`** (escritores durante el recorrido). Rondas que reinician el motor entre armar
+  y guardar, después de guardar sin enviar y con el 200 perdido (la nube aplicó el lote); en otras rondas un `Split` a
+  media recorrida. Resultado: 114 partes, 24 reinicios de cada clase, 24 divisiones, 24 lotes repetidos (mismo
+  `batch_id` y mismos bytes), 226 lotes, 2 cortes. Cada renglón confirmado está en exactamente un lote aplicado, la nube
+  quedó igual que la base y no quedó nada.
+- **La nube simulada del motor** ahora reconoce un lote repetido (el mismo `batch_id`: con los mismos bytes no lo aplica
+  otra vez; con otros, falla). Por live exige que la versión de un registro que cambia crezca siempre (y por lo tanto
+  nunca se repita con otro contenido). Todas las pruebas del motor pasan con esa regla.
+- **`TestRealEngineRelinkSamePairWithoutWindow`** (`cloudsync`, motor real y `cloudtest`):
+  - El caso del revisor: `Engine.Unlink` y `Engine.Link` con la misma vinculación y `data.epoch`, sin nada más. La época
+    queda otra, con el motivo `relink_same_epoch` y las secuencias en 1. Una venta y un ciclo salen sin
+    `sequence_conflict`.
+  - El fallo provocado: la nube cierra la vinculación y el dueño vincula otra vez con el renglón de `cloud_state`
+    ocupado por otra transacción. Resultado: `LocalSaveError` (lock_timeout de 5 s), y la época, la vinculación, la
+    secuencia y el motivo quedan como estaban.
+  - Vincular otra vez: la nube devuelve `data.epoch` igual a la época de la base, y la época empieza con otra semilla.
+    Una venta y un ciclo salen sin ninguna parada.
+- **`TestRelinkSameEpochStartsANewOne`** (motor simulado): un fallo del motor al vincular da `LocalSaveError` sin cambiar
+  nada. Al vincular otra vez, la época nueva la decide `Link` (sin llamar a `NewEpoch:relink_same_epoch`).
+- **`TestEmptyLegacyListIsSaved`**, **`TestLegacyListConsultedBeforeEachLoad`** y **`TestLiveBacklogIsSentInTheSameCycle`**
+  (motor simulado):
+  - La lista vacía se guarda.
+  - Con una época nueva sin lotes live, se consulta GET /status y la lista se guarda antes del primer `BuildHistory`.
+    Si el primer 200 es de un lote live, su lista basta y no se consulta.
+  - A media recorrida, un ciclo arma 4 partes y envía 8 lotes. Sin recorrido, live se arma una vez por ciclo.
+- **Mutaciones** (cada una se deshizo después): cada prueba falla sin su corrección.
+  - Permitir el corte en la última parte: falla `TestLiveTraversalContentNewerThanItsVersion` («un corte salió a media
+    recorrida»).
+  - Quitar la comparación con `data.epoch`: falla `TestRealEngineRelinkSamePairWithoutWindow`.
+  - Guardar solo listas no vacías: falla `TestEmptyLegacyListIsSaved`.
+  - No consultar antes de la carga: falla `TestLegacyListConsultedBeforeEachLoad`.
+  - No volver a armar a media recorrida: falla `TestLiveBacklogIsSentInTheSameCycle`.
+
+#### Cifras de memoria (H1)
+
+Esta Mac, sin `-race`; categorías con 600 caracteres de descripción; la vinculación y la carga inicial hechas antes.
+
+|                                                                     | Antes (reproductor del revisor, un `BuildLive`)                                                          | Después (`TestLongPauseBoundedMemory`, el recorrido completo)                                                                                             |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 300 000 registros acumulados                                        | 64 lotes y 247.3 MiB guardados en **una** transacción; `BuildLive` 6.5 s; **pico del montón 1190.3 MiB** | 31 armados de a lo más 10 000 registros y 8.3 MiB cada uno (el primero: 3 lotes, 8.2 MiB, 250 ms); recorrido completo 6.5 s; **pico del montón 63.8 MiB** |
+| 600 000 registros acumulados                                        | (lineal: unos 2.4 GiB)                                                                                   | 61 armados, 13.2 s; **pico 63.5 MiB** (no crece con lo acumulado)                                                                                         |
+| «Venta» concurrente (7820148305 + INSERT con disparador cada 20 ms) | p99 16.7 ms, máx 21.6 ms (sin envío: p99 3.4 ms)                                                         | 300 000: p99 4.7 ms, máx 11.8 ms (sin envío: p99 2.4 ms); 600 000: p99 4.4 ms, máx 21.1 ms (sin envío: p99 4.5 ms, máx 16.2 ms)                           |
+
+La medición se repite con `ADEL_N1_PAUSE_RECORDS=300000` en una copia de `iso.sh` sin `-race`
+(`-run TestLongPauseBoundedMemory`); `ADEL_N1_PAUSE_PAD` cambia el tamaño de cada registro.
+
+#### No comprobado
+
+- Contra la nube local real ni con la red de verdad (la Fase F prueba contra la nube local en otra rama): cada parte
+  espera los 200 de sus lotes. 300 000 registros son unas 31 partes y unos 93 lotes.
+- La memoria en una computadora de restaurante o en Windows: medido solo en esta Mac. Tampoco registros más grandes que
+  los de la medición; el tope de bytes (8 MiB por armado) solo se probó con los topes bajos de las pruebas.
+- Un restaurante que escribiera más de 20 000 renglones de salida entre dos armados de forma sostenida quedaría siempre
+  recorriendo por partes y sin cortes. No es realista: el trabajo arma cada parte en cuanto sale la anterior, así que la
+  diferencia que queda al terminar un recorrido es la de unos segundos o minutos.
+- R1: solo se provocó el fallo como `lock_timeout` dentro de la transacción. Matar el proceso en medio de ella no se
+  probó (PostgreSQL deshace igual una transacción sin confirmar).
+- O1: la consulta de la lista antes de cada carga se probó con el motor simulado. Con el motor real solo corren las
+  pruebas de siempre de `cloudsync` (todas pasan).
+
+# Fase G, correcciones 2: licencia, rutas y guarda (G2-O1, G2-O2 y G1-O3)
+
+Rama `etapa-n1-gf2` (base `0ae25ccb`, con los ajustes X). Commits: `c7b06e46` (G2-O1), `6c79dc8b` (G2-O2), `150ca0c5`
+(G1-O3) y `8221e969` (formato de la tabla de `API_V1.md`). No se tocaron `internal/cloudsync/engine`,
+`cloudsync/operations.go` ni `cloudsync/worker.go`.
+
+#### Qué se hizo
+
+#### G2-O1: la firma falla cerrada antes de `Load`
+
+- `backend/internal/licensing/manager.go`: campo nuevo `machineChecked`, que `checkMachine` pone al empezar (corre
+  completo bajo el mutex de `Load`). `signingIdentity()` se niega con `ErrMachineUnverified` mientras sea falso. Así
+  la garantía «una copia no firma» ya no depende de que el arranque llame a `Load` antes de firmar.
+- Vale para todo lo que firma la llave: `SignCloud`, `CloudIdentity`, `SigningProblem`, los `.licreq`
+  (`OfflineRequest`) y el cliente de licencias (activar, transferir, renovar, liberar y `shouldRefresh`). Todos pasan
+  por `signingIdentity()`. En producción `loadLicense` llama a `Load` antes de devolver el gestor, así que no cambia
+  nada. `SwitchInstallation` ya exigía la huella leída (`manager.machine`), que solo pone `checkMachine`.
+- `backend/internal/licensing/cloudsign.go`: el comentario lo dice.
+
+#### G2-O2: la firma negada tiene códigos propios
+
+- `backend/internal/administration/cloud.go`: `cloudFault` llama a `cloudSignatureFault`, que da:
+  - sin identidad, copiada o sin huella comprobada: los códigos de la licencia, igual que antes
+    (`IDENTITY_UNAVAILABLE` 503, `LICENSE_INSTALLATION_COPIED` 409);
+  - `licensing.ErrCloudPairMismatch`: **`CLOUD_IDENTITY_CHANGED` (409)**, «La identidad de esta computadora cambió
+    durante la operación de Reportes en línea. No se envió nada; inténtalo de nuevo.», `details.reason: pair_mismatch`;
+  - `licensing.ErrNotCloudMessage` o cualquier otra negativa: **`CLOUD_SIGNATURE_FAILED` (500)**, «No se pudo firmar
+    la operación de Reportes en línea por un error del programa. No se envió nada; comunícate con soporte.»,
+    `details.reason`: `not_cloud_message` o `unexpected`.
+  - Ninguna firma negada responde ya `503 LICENSE_SERVER_UNAVAILABLE`.
+- `backend/internal/cloudsync/view.go`: `signatureProblem` da el código y el texto de la firma negada en el estado.
+  - `remote_error.code` es `identity` (con el texto de `identityView`), `identity_changed` o `signature_failed`.
+  - Antes, cualquier negativa salía como `identity` con «La identidad de esta computadora no está disponible».
+- `backend/internal/cloudsync/react.go`: con una firma negada que no es de la identidad, el ciclo la anota en
+  `last_error` con ese código y texto (constantes `MessageIdentityChanged` y `MessageSignatureFailed`).
+  - Antes no quedaba nada en el estado.
+  - `state` e `identity` no cambian: siguen saliendo solo de `SigningProblem`.
+- `docs/API_V1.md`: dos filas nuevas en la tabla de códigos de `cloud/*`, la fila de los códigos de la identidad
+  aclarada y el párrafo de `identity`/`last_error`/`remote_error` de `GET cloud/status`.
+
+#### G1-O3: la guarda también falla con `DELETE` (y `TRUNCATE`)
+
+- `backend/internal/database/cloud_append_only_test.go`:
+  - `TestCloudAppendOnlyTablesNeverDeleted` falla con un `DELETE` o un `TRUNCATE` sobre las 15 tablas vigiladas:
+    - las 14 tablas de los tipos que solo se agregan sin las `legacy_*` (se sacan de `record-types.json`);
+    - `restaurant_item_units`, de donde sale `unit_cancellation`.
+  - Revisa el código de `backend/` sin pruebas y las migraciones desde la 0033, igual que la guarda de `UPDATE`. El
+    recorrido ahora es compartido (`backendSources`).
+  - Un `DELETE` con la tabla armada en tiempo de ejecución (`"DELETE FROM app."+tabla`,
+    `fmt.Sprintf("DELETE FROM app.%s", …)`) no se puede revisar por nombre. Solo se admiten los tres que existen hoy
+    (`allowedDynamicDeletes`, con el número exacto por archivo). La prueba lee del mismo archivo las tablas a las que
+    puede ir cada uno y comprueba que ninguna sea de las vigiladas:
+    - `legacyimport/write.go`: `historyTables` (las `legacy_*` y `legacy_price_history`), al reemplazar un lote;
+      contrato §9.7;
+    - `legacyimport/write_live.go`: `liveTables` (catálogo, áreas, mesas y usuarios: tipos que cambian);
+    - `catalog/persistence.go`: las tres relaciones de una promoción.
+  - `TestAppendOnlyDeletesDetector`: 16 casos del detector.
+- **Casos que existen hoy: ninguno.**
+  - Busqué con `grep` en todo `backend/` (Go sin pruebas y `migrations/`). Los `DELETE` son de otras tablas o son los
+    tres dinámicos de arriba.
+  - Ninguna llave foránea `ON DELETE CASCADE` apunta a las 15 tablas. En las migraciones 0001 a 0033 solo hay tres
+    cascadas, todas de `license_seats`.
+  - Ningún `TRUNCATE` en el código. En las migraciones solo hay disparadores `BEFORE TRUNCATE` que lo impiden.
+- Las once `legacy_*` quedan fuera, como dice el contrato §9.7.
+
+#### Decisiones
+
+- **N1-GF2-D1 (G2-O1):** antes de `Load` se responde con `ErrMachineUnverified`, el error que ya existe, y no con uno
+  nuevo.
+  - Motivo: es literal («no se pudo comprobar la huella de esta computadora»).
+  - Las rutas ya lo traducen (`IDENTITY_UNAVAILABLE` con `reason: machine_unverified`) y el estado de la nube también
+    (`identity.reason: machine_unverified`). No hay que tocar ningún consumidor.
+  - La marca está solo en `signingIdentity()`, como pedía el encargo. `Accept` sigue revisando solo `copied` y
+    `machineUnverified` (ver «No comprobado»).
+- **N1-GF2-D2 (G2-O2):** dos códigos en lugar de uno con `details.reason`.
+  - `CLOUD_IDENTITY_CHANGED` (409) se arregla reintentando: al reintentar se usa la identidad vigente, y una identidad
+    nueva sin licencia responde `CLOUD_LICENSE_REQUIRED`.
+  - `CLOUD_SIGNATURE_FAILED` es un error del programa que reintentar no arregla. Por eso es **500**, el primero de la
+    API: 503 invitaría a reintentar.
+  - Las negativas de la identidad conservan los códigos de la licencia, porque es el mismo estado que impide usarla
+    (como ya documentaba `API_V1.md`).
+- **N1-GF2-D3 (G2-O2):** en el estado, la firma negada que no es de la identidad va a `last_error`/`remote_error` con
+  su código, no a `identity`.
+  - Motivo: `identity` (y `state: identity`) describe una identidad que no puede firmar. Un cambio a media operación o
+    un error del programa no lo es.
+- **N1-GF2-D4 (G1-O3):** la guarda incluye `TRUNCATE` sobre las mismas tablas.
+  - Motivo: tiene el mismo efecto que un `DELETE` y no dispara ningún disparador de renglón.
+  - Los `DELETE` con la tabla armada se admiten solo con el número exacto por archivo y con sus tablas leídas del mismo
+    archivo. Si aparece uno nuevo, o uno de los de hoy puede llegar a una tabla vigilada, la prueba falla.
+
+#### Pruebas (resultado real)
+
+| Prueba                                                                                                                                                                         | Resultado                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `go test -race -count=1 ./internal/licensing/` (unitarias)                                                                                                                     | ok, 21.7 s                                                                                                                          |
+| `TestSigningRefusedBeforeLoad` (nueva)                                                                                                                                         | PASS. Sin la corrección (`manager.go` de `HEAD~`) falla: las 8 comprobaciones de «antes de Load» dan `<nil>`.                       |
+| `TestCloudFaultForSignatureRefusals` (nueva, `administration`)                                                                                                                 | PASS. Con `licenseFault` en lugar de `cloudSignatureFault` falla con `LICENSE_SERVER_UNAVAILABLE`.                                  |
+| `TestSignatureRefusedForOtherReasons` (3 subpruebas) y `TestSignatureProblemOfTheIdentity` (nuevas, `cloudsync`)                                                               | PASS. Sin el `noteError` de `react.go` falla: el último error queda vacío.                                                          |
+| `TestCloudAppendOnlyTablesNeverDeleted` y `TestAppendOnlyDeletesDetector` (nuevas)                                                                                             | PASS.                                                                                                                               |
+| Guarda de `DELETE` contra un archivo de Go temporal (`DELETE FROM app.payments`, `app.restaurant_item_units`, `TRUNCATE app.cash_movements` y un `DELETE` con la tabla armada) | FAIL con los 4 hallazgos. El archivo se borró.                                                                                      |
+| Guarda de `DELETE` con `"payments"` agregado a `historyTables`                                                                                                                 | FAIL: «puede ir a app.payments». Se restauró.                                                                                       |
+| `iso.sh … gf2 ./internal/licensing -count=1`                                                                                                                                   | ok, 25.2 s                                                                                                                          |
+| `iso.sh … gf2 ./internal/administration -run 'Cloud\|License' -count=1 -v`                                                                                                     | ok, 49.3 s: 14 pruebas PASS, entre ellas `TestCloudRoutes`, `TestCloudRoutesWithTheRealEngine` y `TestCloudRoutesWithoutTheEngine`. |
+| `iso.sh … gf2 ./internal/database -count=1`                                                                                                                                    | ok, 30.7 s                                                                                                                          |
+| `iso.sh … gf2 ./internal/cloudsync -count=1`                                                                                                                                   | ok, 15.9 s                                                                                                                          |
+| `go test -count=1 ./...` (unitarias de todo `backend/`, al final)                                                                                                              | todo ok                                                                                                                             |
+| `go test ./internal/apicontract/` (`API_V1.md` sigue explicando cada operación)                                                                                                | ok                                                                                                                                  |
+
+- `gofmt -l` vacío.
+- `go vet ./...` y `go vet -tags=integration` de los 4 paquetes tocados: sin avisos.
+- `GOOS=windows GOARCH=amd64 go build ./...`: ok. `GOOS=windows GOARCH=amd64 go vet` de los 4 paquetes, con y sin
+  `-tags=integration`: sin avisos.
+- `./scripts/dev.sh format` y `format-check`: ok. Las filas nuevas de la tabla caben en el ancho que ya tenía, así que
+  no se realineó.
+
+#### No comprobado
+
+- `Accept` antes de `Load` (G2-O1) **no** falla cerrada. Solo revisa `copied` y `machineUnverified`. Hoy ningún
+  camino lo llama antes de `Load` (el gestor sale de `loadLicense` ya cargado) y no firma nada. No lo cambié porque
+  queda fuera del encargo.
+- `CLOUD_IDENTITY_CHANGED` no lo provoqué de punta a punta (una identidad nueva entre el desafío y la firma de un
+  `POST cloud/link` real). Lo probé con `cloudFault` y con un firmante que niega `SignCloud` dentro del ciclo y de
+  `GET cloud/status` (motor simulado y nube simulada).
+- La pantalla del escritorio para los dos códigos nuevos es de la N2.
