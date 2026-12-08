@@ -335,10 +335,26 @@ func errorView(err error) *ErrorView {
 	}
 	var signature *client.SignatureError
 	if errors.As(err, &signature) {
-		view := identityView(signature.Err)
-		return &ErrorView{Code: "identity", Message: view.Message}
+		code, message := signatureProblem(signature.Err)
+		return &ErrorView{Code: code, Message: message}
 	}
 	return &ErrorView{Code: "unexpected", Message: "No se pudo consultar ADEL POS Cloud."}
+}
+
+// signatureProblem es el código y el texto de una firma negada (etapa N1, revisión G2-O2), lo mismo que responden las
+// rutas cloud/*: «identity» con el texto de identityView si la identidad no puede firmar (instalación copiada, sin
+// huella comprobada o sin identidad); «identity_changed» si la identidad cambió entre pedir el desafío y firmar
+// (licensing.ErrCloudPairMismatch); y «signature_failed» con cualquier otra negativa (licensing.ErrNotCloudMessage: un
+// error del programa). Nunca se presenta como una falla del servidor de licencias ni de la identidad.
+func signatureProblem(problem error) (string, string) {
+	switch {
+	case errors.Is(problem, licensing.ErrCopiedInstallation), errors.Is(problem, licensing.ErrMachineUnverified),
+		errors.Is(problem, licensing.ErrIdentityUnavailable):
+		return "identity", identityView(problem).Message
+	case errors.Is(problem, licensing.ErrCloudPairMismatch):
+		return "identity_changed", MessageIdentityChanged
+	}
+	return "signature_failed", MessageSignatureFailed
 }
 
 func optionalInstant(value *time.Time) *string {

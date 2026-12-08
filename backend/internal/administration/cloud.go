@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"local/ad-el-pos/server/internal/cloudsync"
 	"local/ad-el-pos/server/internal/cloudsync/client"
+	"local/ad-el-pos/server/internal/licensing"
 )
 
 // Rutas de «Reportes en línea» (ADEL POS Cloud) de la etapa N1, Fase E (especificación §8.2; guía de integración 1.2 y
@@ -283,7 +284,7 @@ func cloudFault(err error) *Fault {
 	case errors.As(err, &local):
 		return &Fault{Status: 503, Code: "CLOUD_LOCAL_SAVE_FAILED", Message: "La sucursal quedó conectada en ADEL POS Cloud, pero esta computadora no pudo guardarlo. Se completará sola en unos minutos; si no, comunícate con soporte."}
 	case errors.As(err, &signature):
-		return licenseFault(signature.Err)
+		return cloudSignatureFault(signature.Err)
 	case errors.As(err, &transport):
 		if transport.Reason == client.ReasonNotConfigured {
 			return &Fault{Status: 400, Code: "CLOUD_ADDRESS_INVALID", Message: "La dirección de ADEL POS Cloud no es válida: debe empezar con https://."}
@@ -298,6 +299,33 @@ func cloudFault(err error) *Fault {
 		return cloudRejection(apiError)
 	}
 	return &Fault{Status: 503, Code: "CLOUD_UNAVAILABLE", Message: "No se pudo completar la operación de Reportes en línea. Inténtalo de nuevo."}
+}
+
+// cloudSignatureFault es la firma para la nube negada por el gestor de la licencia (etapa N1, revisión G2-O2). Sin
+// identidad, con la instalación copiada o sin la huella comprobada son los códigos de la licencia
+// (IDENTITY_UNAVAILABLE, LICENSE_INSTALLATION_COPIED): es el mismo estado que impide usarla, y el que dice
+// cloud/status en «identity». Cualquier otra negativa es de la firma de la nube y nunca un problema del servidor de
+// licencias, que no interviene:
+//
+//   - CLOUD_IDENTITY_CHANGED (409): la identidad cambió entre pedir el desafío y firmar (licensing.ErrCloudPairMismatch,
+//     una identidad nueva a media operación). No se firmó con otra llave ni salió nada; al reintentar se usa la vigente.
+//   - CLOUD_SIGNATURE_FAILED (500): el mensaje no es de la nube (licensing.ErrNotCloudMessage) o cualquier otro error de
+//     la firma. Es un error del programa: no se envió nada y reintentar no lo arregla.
+func cloudSignatureFault(err error) *Fault {
+	switch {
+	case errors.Is(err, licensing.ErrCopiedInstallation), errors.Is(err, licensing.ErrMachineUnverified),
+		errors.Is(err, licensing.ErrIdentityUnavailable):
+		return licenseFault(err)
+	case errors.Is(err, licensing.ErrCloudPairMismatch):
+		return &Fault{Status: 409, Code: "CLOUD_IDENTITY_CHANGED", Message: "La identidad de esta computadora cambió durante la operación de Reportes en línea. No se envió nada; inténtalo de nuevo.",
+			Details: map[string]string{"reason": "pair_mismatch"}}
+	}
+	reason := "unexpected"
+	if errors.Is(err, licensing.ErrNotCloudMessage) {
+		reason = "not_cloud_message"
+	}
+	return &Fault{Status: 500, Code: "CLOUD_SIGNATURE_FAILED", Message: "No se pudo firmar la operación de Reportes en línea por un error del programa. No se envió nada; comunícate con soporte.",
+		Details: map[string]string{"reason": reason}}
 }
 
 // cloudRejection es la respuesta de la nube distinta de 200: CLOUD_BUSY (rate_limited, con los segundos de espera),

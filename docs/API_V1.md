@@ -1305,7 +1305,11 @@ de este contrato (`openapi.json`) y Android no la usa. El contrato con la nube e
     texto de la nube y «Contacta a soporte.» (la salida, si soporte lo indica, es `POST cloud/new-epoch`). `last_error`
     (`code`, `message`, `at`): el último error, con el texto de la nube.
   - `identity` (`reason`: `copied`, `machine_unverified` o `identity_unavailable`; `message`): la firma se niega y no
-    se envía nada (el mismo estado que impide usar la licencia).
+    se envía nada (el mismo estado que impide usar la licencia). En `remote_error`, la misma negativa lleva el código
+    `identity`. Una firma negada por algo que no es la identidad no cambia `state` ni `identity`: queda en
+    `last_error` (y en `remote_error` si fue al consultar) con su propio código, `identity_changed` (la identidad
+    cambió a media operación; se reintenta en el siguiente ciclo) o `signature_failed` (un error del programa: avisar a
+    soporte). No se envía nada.
   - `clock` (`warning`, `message`): «La fecha u hora de esta computadora está mal. Corrígela para que tus reportes en
     línea sean correctos.».
   - `cloud`: el objeto `cloud` de la última respuesta de la nube (contrato §15.3); en esta pantalla manda sobre
@@ -1364,7 +1368,9 @@ de este contrato (`openapi.json`) y Android no la usa. El contrato con la nube e
   | `CLOUD_UNREACHABLE`                                   | 503      | Sin conexión, plazo agotado o TLS (`details.reason`).                                                                                                                                           |
   | `CLOUD_LOCAL_SAVE_FAILED`                             | 503      | La nube vinculó pero esta computadora no lo pudo guardar: el trabajo de envío la recupera solo con la dirección guardada.                                                                       |
   | `CLOUD_NOT_AVAILABLE`                                 | 503      | La versión no tiene el envío.                                                                                                                                                                   |
-  | `LICENSE_INSTALLATION_COPIED`, `IDENTITY_UNAVAILABLE` | 409, 503 | La firma se niega (los mismos de la licencia).                                                                                                                                                  |
+  | `CLOUD_IDENTITY_CHANGED`                              | 409      | La identidad cambió entre pedir el desafío y firmar (`details.reason: pair_mismatch`): no se firmó con otra llave ni salió nada; al reintentar se usa la vigente.                               |
+  | `CLOUD_SIGNATURE_FAILED`                              | 500      | La firma se negó por un error del programa (`details.reason`: `not_cloud_message` o `unexpected`): no se envió nada; avisar a soporte.                                                          |
+  | `LICENSE_INSTALLATION_COPIED`, `IDENTITY_UNAVAILABLE` | 409, 503 | La firma se niega por la identidad (los mismos de la licencia; `details.reason: machine_unverified` sin huella). Ninguna firma negada responde `LICENSE_SERVER_UNAVAILABLE`.                    |
 
 - **El envío** (para entender el estado): solo en la computadora principal, en segundo plano, cada 5 minutos y sin
   esperar mientras haya lotes; `live` primero y la carga inicial entre envíos; espera creciente de 30 s a 30 min,

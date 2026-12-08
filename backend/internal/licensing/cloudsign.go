@@ -5,8 +5,8 @@ package licensing
 // licencias. Por eso la firma vive aquí, donde vive la llave, y solo firma los dos mensajes de la nube:
 //
 //   - pide la llave a signingIdentity(), que se niega sin identidad, con la instalación copiada o sin la huella del
-//     equipo comprobada (ErrIdentityUnavailable, ErrCopiedInstallation, ErrMachineUnverified): una copia de la carpeta
-//     de datos no puede enviar a la nube con la identidad de la original;
+//     equipo comprobada, también antes de Load (ErrIdentityUnavailable, ErrCopiedInstallation, ErrMachineUnverified):
+//     una copia de la carpeta de datos no puede enviar a la nube con la identidad de la original;
 //   - solo firma un mensaje cuyo primer renglón es exactamente ADELPOS-CLOUD-V1-LINK con 10 renglones, o
 //     ADELPOS-CLOUD-V1-REQ con 12, sin salto final ni renglones vacíos. Nada más pasa: tampoco los mensajes del
 //     servidor de licencias (ADELPOS-LIC-V1, ADELPOS-LICREQ-V1), así que esta función no sirve para firmar ante él;
