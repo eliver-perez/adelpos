@@ -128,6 +128,9 @@ type Service struct {
 	startupCheckpoint bool
 	// statusChecked: ya se consultó GET /status después de arrancar (revisión de la licencia de la nube).
 	statusChecked bool
+	// legacyEpoch es la época en que se guardó por última vez data.legacy_batches_complete de una respuesta de la nube
+	// (GET /status, vincular o un lote): antes de la carga inicial de otra época se vuelve a consultar.
+	legacyEpoch string
 	// identityProblem es la firma negada en el último ciclo (instalación copiada, sin huella o sin identidad).
 	identityProblem error
 }

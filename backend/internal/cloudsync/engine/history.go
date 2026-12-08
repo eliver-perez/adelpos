@@ -126,7 +126,7 @@ func (e *Engine) BuildHistory(ctx context.Context) (bool, error) {
 			return false, err
 		}
 		if plan.epochChanged {
-			_, err := e.startEpoch(ctx, epochStart{reason: ReasonRestore, onlyIfChanged: true})
+			_, _, err := e.startEpoch(ctx, epochStart{reason: ReasonRestore, onlyIfChanged: true})
 			return false, err
 		}
 		if plan.batch == nil && text(plan.nextSource) == text(plan.fromSource) && sameJSON(plan.nextAfter, plan.fromAfter) {

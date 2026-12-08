@@ -41,6 +41,12 @@ type Engine struct {
 	calls       []string
 	startups    []bool
 	accepted    []string
+	// failLink es el error que devuelve Link (nil: ninguno).
+	failLink error
+	// liveParts son las partes que todavía armará BuildLive después de la siguiente (un recorrido por partes), de
+	// livePartBatches lotes cada una: mientras queden, State dice LiveBacklog.
+	liveParts       int
+	livePartBatches int
 }
 
 // NewEngine es un motor sin vincular con una carga inicial de historyPages páginas por época.
@@ -79,6 +85,7 @@ func (engine *Engine) State(context.Context) (engineapi.State, error) {
 	state := engine.state
 	state.PendingLive = len(engine.queue[contract.StreamLive])
 	state.PendingHistory = len(engine.queue[contract.StreamHistory])
+	state.LiveBacklog = engine.liveParts > 0
 	return state, nil
 }
 
@@ -94,16 +101,33 @@ func (engine *Engine) startEpochLocked(reason string) {
 	engine.historyLeft = engine.historyPages
 }
 
-func (engine *Engine) Link(_ context.Context, baseURL string, link engineapi.LinkInfo, legacy []string) error {
+func (engine *Engine) Link(_ context.Context, baseURL string, link engineapi.LinkInfo, legacy []string,
+	cloudEpoch string) (bool, error) {
 	engine.mutex.Lock()
 	defer engine.mutex.Unlock()
 	engine.note("Link")
+	if engine.failLink != nil {
+		return false, engine.failLink
+	}
 	engine.state.Linked, engine.state.CloudURL, engine.state.Link = true, baseURL, link
 	// Como el real: una vinculación nueva empieza sin «Última sincronización».
 	engine.state.LastAcceptedAt = time.Time{}
 	engine.legacy = legacy
 	engine.startEpochLocked("link")
-	return nil
+	if cloudEpoch != "" && engine.state.Epoch == cloudEpoch {
+		// Como el real: la nube ya tiene esta época de este par; la de la vinculación empieza con otra semilla en la misma
+		// operación (contrato 5.7).
+		engine.startEpochLocked("relink_same_epoch")
+		return true, nil
+	}
+	return false, nil
+}
+
+// SetLinkError hace que Link falle sin cambiar nada (nil: vuelve a funcionar).
+func (engine *Engine) SetLinkError(err error) {
+	engine.mutex.Lock()
+	defer engine.mutex.Unlock()
+	engine.failLink = err
 }
 
 func (engine *Engine) Unlink(context.Context) error {
@@ -199,6 +223,14 @@ func (engine *Engine) BuildLive(_ context.Context, _ string, startup bool) (int,
 		engine.queue[contract.StreamLive] = append(engine.queue[contract.StreamLive], engine.batchLocked(contract.StreamLive, false))
 		built++
 	}
+	if built == 0 && engine.liveParts > 0 {
+		// La parte siguiente de un recorrido: lotes como los de la primera.
+		engine.liveParts--
+		for range engine.livePartBatches {
+			engine.queue[contract.StreamLive] = append(engine.queue[contract.StreamLive], engine.batchLocked(contract.StreamLive, false))
+			built++
+		}
+	}
 	if engine.checkpointAfterLoad {
 		engine.checkpointAfterLoad = false
 		engine.queue[contract.StreamLive] = append(engine.queue[contract.StreamLive], engine.batchLocked(contract.StreamLive, false))
@@ -284,6 +316,16 @@ func (engine *Engine) SetLiveToBuild(count int) {
 	engine.mutex.Lock()
 	defer engine.mutex.Unlock()
 	engine.liveToBuild = count
+}
+
+// SetLiveParts simula una diferencia grande que el motor recorre por partes: el siguiente BuildLive arma batches lotes
+// y quedan parts partes más, de batches lotes cada una, mientras State dice LiveBacklog.
+func (engine *Engine) SetLiveParts(parts, batches int) {
+	engine.mutex.Lock()
+	defer engine.mutex.Unlock()
+	engine.liveToBuild = batches
+	engine.liveParts = parts
+	engine.livePartBatches = batches
 }
 
 // SetHistoryComplete marca la carga inicial como cerrada (o abierta).

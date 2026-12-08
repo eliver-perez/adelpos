@@ -17,8 +17,11 @@ type Engine interface {
 	// State es lo que necesitan el trabajo y las rutas.
 	State(ctx context.Context) (State, error)
 	// Link guarda la vinculación y la dirección, y empieza la primera época de esa vinculación: S0, vaciar la salida,
-	// secuencias en 1 y la carga inicial desde cero. legacyComplete es data.legacy_batches_complete de la respuesta.
-	Link(ctx context.Context, baseURL string, link LinkInfo, legacyComplete []string) error
+	// secuencias en 1 y la carga inicial desde cero. legacyComplete es data.legacy_batches_complete de la respuesta y
+	// cloudEpoch, data.epoch (vacío si no viene): si la época calculada es esa (el mismo par vuelve a su sucursal y la
+	// nube conserva sus secuencias), la época empieza con una semilla nueva en la misma operación (contrato 5.7), sin
+	// ningún momento intermedio con la época de la nube y las secuencias en 1. newEpoch dice si fue así.
+	Link(ctx context.Context, baseURL string, link LinkInfo, legacyComplete []string, cloudEpoch string) (newEpoch bool, err error)
 	// Unlink borra la vinculación, descarta los lotes pendientes y vacía la salida.
 	Unlink(ctx context.Context) error
 	// SetLegacyComplete guarda data.legacy_batches_complete de la última respuesta (para la carga inicial).
@@ -74,6 +77,9 @@ type State struct {
 	OutboxRows     int64
 	EpochStartedAt time.Time
 	EpochReason    string
+	// LiveBacklog: el motor recorre por partes una diferencia grande (después de una pausa larga); quedan cambios por
+	// armar aunque no haya lotes live pendientes, así que el trabajo vuelve a armar en cuanto salen los de la parte.
+	LiveBacklog bool
 }
 
 // LinkInfo es la vinculación que devolvió la nube (engine.LinkInfo).

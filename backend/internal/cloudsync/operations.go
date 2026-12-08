@@ -164,26 +164,31 @@ func (service *Service) adoptLink(ctx context.Context, baseURL string, link clie
 	if legacy == nil {
 		legacy = []string{}
 	}
-	if err := service.engine.Link(ctx, baseURL, info, legacy); err != nil {
-		return nil, err
+	// Si la nube conserva la época y las secuencias de este mismo par en esta sucursal (contrato 5.5: data.epoch es la
+	// época de la base), la salida segura es otra época y la carga inicial otra vez (contrato 5.7). El motor lo decide
+	// en la misma transacción en que empieza la época de la vinculación: si algo falla o el programa se detiene, no
+	// queda la base con la época de la nube y las secuencias en 1 (hallazgo R1 del revisor 1).
+	cloudEpoch := ""
+	if data.Epoch != nil {
+		cloudEpoch = *data.Epoch
 	}
-	result := &LinkResult{BaseURL: baseURL}
-	after, err := service.engine.State(ctx)
+	newEpoch, err := service.engine.Link(ctx, baseURL, info, legacy, cloudEpoch)
 	if err != nil {
 		return nil, err
 	}
-	if data.Epoch != nil && *data.Epoch != "" && *data.Epoch == after.Epoch {
-		// La nube conserva la época y las secuencias de este mismo par en esta sucursal (contrato 5.5); el motor empezó
-		// en 1. La salida segura es una época nueva y la carga inicial otra vez (contrato 5.7).
-		if err := service.engine.NewEpoch(ctx, "relink_same_epoch"); err != nil {
-			return nil, err
-		}
-		result.NewEpoch = true
+	result := &LinkResult{BaseURL: baseURL, NewEpoch: newEpoch}
+	if newEpoch {
 		service.logger.Info("cloud_link_new_epoch")
 	}
 	service.clearProgramStops()
 	service.startupCheckpoint = true
 	service.statusChecked = true
+	// La respuesta de vincular (o de GET /status, al recuperarla) trae la lista de lotes completos de la época que
+	// empieza; si no se puede leer la época, se vuelve a consultar antes de la carga inicial.
+	service.legacyEpoch = ""
+	if after, err := service.engine.State(ctx); err == nil {
+		service.legacyEpoch = after.Epoch
+	}
 	run := &cycleRun{state: syncState{LicenseDeliveredSHA256: deliveredSHA}}
 	service.noteContact(run, cloud, clock, &data)
 	if err := service.store.Save(ctx, run.state); err != nil {

@@ -89,6 +89,7 @@ func TestStageN1Upgrade(t *testing.T) {
 	checkStageN1CancellationLines(ctx, t, pool)
 	checkStageN1PhaseC(ctx, t, pool)
 	checkStageN1PhaseE(ctx, t, pool)
+	checkStageN1PhaseG(ctx, t, pool)
 }
 
 // checkStageN1Outbox: la tabla de salida nace vacía, con 97 disparadores en 42 tablas (el detalle contra

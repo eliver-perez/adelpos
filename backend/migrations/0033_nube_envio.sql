@@ -656,3 +656,20 @@ INSERT INTO app.permissions(key, description) VALUES
     ('cloud.manage', 'Administrar Reportes en línea');
 INSERT INTO app.role_permissions(role_id, permission_key)
 SELECT id, 'cloud.manage' FROM app.roles WHERE code = 'administrator';
+
+-- =====================================================================================================================
+-- Fase G · Correcciones de la revisión: el armado live por partes, con tope (hallazgo H1 del revisor 3; guía 4.2 y 11;
+--          contrato 8.5 y 12.3; decisiones N1-GF1-D1 en adelante)
+-- =====================================================================================================================
+
+-- 1. El recorrido por partes de una diferencia grande. Después de una pausa larga del envío (la nube caída, la función
+--    cloud sin pagar, la firma negada), la diferencia D entre la instantánea anterior P y la de un armado S puede tener
+--    cientos de miles de renglones. El motor no la arma de una vez: guarda S como la instantánea objetivo y arma D por
+--    partes en orden de posición, cada parte en su propia instantánea y con su propio tope de renglones y de bytes; D
+--    queda fija (los renglones visibles en S y no en P). live_target_after es la última posición de D ya armada. Al
+--    terminar D, P pasa a ser S y las dos columnas vuelven a NULL. Mientras se recorre D no sale ningún corte de control
+--    (contrato 12.3). Solo las escribe el motor; empezar una época o desvincular las vacía.
+ALTER TABLE app.cloud_state
+    ADD COLUMN live_target_snapshot pg_snapshot,
+    ADD COLUMN live_target_after bigint CHECK (live_target_after >= 0),
+    ADD CONSTRAINT cloud_state_live_target_check CHECK ((live_target_snapshot IS NULL) = (live_target_after IS NULL));
