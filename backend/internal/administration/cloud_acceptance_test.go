@@ -28,8 +28,9 @@ import (
 // Etapa N1, Fase E: las rutas cloud/* de punta a punta (httpapi + administration + cloudsync + PostgreSQL) contra una
 // nube simulada en loopback que verifica cada firma (cloudtest), con el gestor real de la licencia de una instalación de
 // prueba y el motor simulado (cloudsynctest; la Fase C hace el real). Vincular, incluso sin la función cloud y después
-// entregar una licencia que la tenga; el entorno equivocado no gasta la clave; el estado; desconectar; el permiso
-// cloud.manage y la auditoría. La red va después de confirmar la transacción de la petición.
+// entregar una licencia que la tenga; el entorno equivocado no gasta la clave; el estado; la época nueva por indicación
+// de soporte; desconectar; el permiso cloud.manage y la auditoría. La red va después de confirmar la transacción de la
+// petición.
 func TestCloudRoutes(t *testing.T) {
 	cloudRoutesScenario(t, func(*pgxpool.Pool) cloudsync.Engine {
 		return cloudsynctest.NewEngine(1)
@@ -135,11 +136,21 @@ func cloudRoutesScenario(t *testing.T, newEngine func(*pgxpool.Pool) cloudsync.E
 	env.call(supervisor, "GET", "cloud/status", nil, 403, "PERMISSION_DENIED")
 	env.call(supervisor, "POST", "cloud/link", map[string]any{"link_code": "CLD-7K9M-2XQ4-HT6B", "notice_accepted": true}, 403, "PERMISSION_DENIED")
 	env.call(supervisor, "POST", "cloud/unlink", map[string]any{"confirmed": true}, 403, "PERMISSION_DENIED")
-	if audits("access.denied") != denied+3 {
+	env.call(supervisor, "POST", "cloud/new-epoch", map[string]any{"confirmed": true}, 403, "PERMISSION_DENIED")
+	if audits("access.denied") != denied+4 {
 		t.Fatal("las denegaciones de cloud/* no quedaron en la auditoría")
 	}
 	env.call(admin, "GET", "cloud/otra", nil, 404, "NOT_FOUND")
 	env.call(admin, "GET", "cloud/link", nil, 405, "METHOD_NOT_ALLOWED")
+
+	// La época nueva por indicación de soporte: con confirmación, y sin vinculación no hace nada (CLOUD_NOT_LINKED,
+	// auditado).
+	env.call(admin, "GET", "cloud/new-epoch", nil, 405, "METHOD_NOT_ALLOWED")
+	env.call(admin, "POST", "cloud/new-epoch", map[string]any{}, 400, "VALIDATION_ERROR")
+	env.call(admin, "POST", "cloud/new-epoch", map[string]any{"confirmed": true}, 409, "CLOUD_NOT_LINKED")
+	if state, err := sender.State(ctx); err != nil || state.EpochReason != "" || audits("cloud.new_epoch_failed") != 1 {
+		t.Fatalf("época nueva sin vinculación: %+v %v", state, err)
+	}
 
 	// Lo que se revisa sin la red: el aviso aceptado, la clave y la dirección.
 	nube := cloudtest.New(t, cloudtest.Options{})
@@ -237,6 +248,60 @@ func cloudRoutesScenario(t *testing.T, newEngine func(*pgxpool.Pool) cloudsync.E
 		t.Fatalf("al día: %v", upToDate)
 	}
 
+	// sequence_conflict detiene live (por ejemplo, se restauró la carpeta de datos completa); soporte pide una época
+	// nueva: la parada se quita, se audita (las dos épocas y lo que se quitó) y todo se vuelve a mandar con ella.
+	nube.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+		if request.Route == cloudtest.RouteBatches && request.Batch.Stream == "live" {
+			return cloudtest.ErrorReply(409, "sequence_conflict", false, map[string]any{"stream": "live"})
+		}
+		return nil
+	})
+	if simulated, ok := sender.(*cloudsynctest.Engine); ok {
+		simulated.SetLiveToBuild(1)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO app.registers(name) VALUES ('Caja de la época nueva')"); err != nil {
+		t.Fatal(err)
+	}
+	cloud.Cycle(ctx)
+	conflicted := env.call(admin, "GET", "cloud/status", nil, 200, "")
+	if stopped, _ := conflicted["stopped"].(map[string]any); conflicted["state"] != cloudsync.StateStopped ||
+		stopped["scope"] != "live" || stopped["code"] != "sequence_conflict" {
+		t.Fatalf("live detenido: %v", conflicted)
+	}
+	nube.SetHook(nil)
+	previousState, err := sender.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewed := env.call(admin, "POST", "cloud/new-epoch", map[string]any{"confirmed": true}, 200, "")
+	released, _ := renewed["released"].([]any)
+	renewedStatus, _ := renewed["status"].(map[string]any)
+	if len(released) != 1 || released[0].(map[string]any)["scope"] != "live" || released[0].(map[string]any)["code"] != "sequence_conflict" ||
+		renewedStatus["stopped"] != nil || renewedStatus["state"] != cloudsync.StateSending || renewedStatus["last_accepted_at"] == nil ||
+		audits("cloud.new_epoch") != 1 {
+		t.Fatalf("época nueva: %v", renewed)
+	}
+	renewedState, err := sender.State(ctx)
+	if err != nil || renewedState.EpochReason != cloudsync.EpochReasonSupport || renewedState.Epoch == previousState.Epoch {
+		t.Fatalf("la época del motor: %+v %v", renewedState, err)
+	}
+	var epochAudit string
+	if err := pool.QueryRow(ctx, `SELECT after_state::text FROM app.audit_events WHERE action='cloud.new_epoch' AND success`).Scan(&epochAudit); err != nil ||
+		!strings.Contains(epochAudit, cloudsync.EpochReasonSupport) || !strings.Contains(epochAudit, "sequence_conflict") ||
+		!strings.Contains(epochAudit, renewedState.Epoch) || !strings.Contains(epochAudit, previousState.Epoch) {
+		t.Fatalf("auditoría de la época nueva: %s %v", epochAudit, err)
+	}
+	cloud.Cycle(ctx)
+	if live, history := pending(); live != 0 || history != 0 {
+		t.Fatalf("con la época nueva quedaron lotes: %d %d", live, history)
+	}
+	if again := env.call(admin, "GET", "cloud/status", nil, 200, ""); again["state"] != cloudsync.StateUpToDate || again["stopped"] != nil {
+		t.Fatalf("después de la época nueva: %v", again)
+	}
+	if batches := nube.Batches(); batches[len(batches)-1].DataEpoch != renewedState.Epoch {
+		t.Fatal("el último lote no lleva la época nueva")
+	}
+
 	// Desconectar: con confirmación; la nube conserva los datos; se audita.
 	env.call(admin, "POST", "cloud/unlink", map[string]any{}, 400, "VALIDATION_ERROR")
 	unlinked := env.call(admin, "POST", "cloud/unlink", map[string]any{"confirmed": true}, 200, "")
@@ -249,6 +314,7 @@ func cloudRoutesScenario(t *testing.T, newEngine func(*pgxpool.Pool) cloudsync.E
 		t.Fatal("el archivo de la vinculación sigue después de desconectar")
 	}
 	env.call(admin, "POST", "cloud/unlink", map[string]any{"confirmed": true}, 409, "CLOUD_NOT_LINKED")
+	env.call(admin, "POST", "cloud/new-epoch", map[string]any{"confirmed": true}, 409, "CLOUD_NOT_LINKED")
 	if failures := nube.Failures(); len(failures) > 0 {
 		t.Fatalf("la nube simulada rechazó firmas: %v", failures)
 	}
@@ -301,4 +367,5 @@ func TestCloudRoutesWithoutTheEngine(t *testing.T) {
 	}
 	env.call(admin, "POST", "cloud/link", map[string]any{"link_code": "CLD-7K9M-2XQ4-HT6B", "notice_accepted": true}, 503, "CLOUD_NOT_AVAILABLE")
 	env.call(admin, "POST", "cloud/unlink", map[string]any{"confirmed": true}, 503, "CLOUD_NOT_AVAILABLE")
+	env.call(admin, "POST", "cloud/new-epoch", map[string]any{"confirmed": true}, 503, "CLOUD_NOT_AVAILABLE")
 }
