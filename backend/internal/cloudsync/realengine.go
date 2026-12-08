@@ -50,12 +50,14 @@ func (adapter realEngine) State(ctx context.Context) (EngineState, error) {
 		OutboxRows:          state.OutboxRows,
 		EpochStartedAt:      state.EpochStartedAt,
 		EpochReason:         state.EpochReason,
+		LiveBacklog:         state.LiveBacklog,
 	}, nil
 }
 
-func (adapter realEngine) Link(ctx context.Context, baseURL string, link LinkInfo, legacyComplete []string) error {
+func (adapter realEngine) Link(ctx context.Context, baseURL string, link LinkInfo, legacyComplete []string,
+	cloudEpoch string) (bool, error) {
 	return adapter.engine.Link(ctx, baseURL, engine.LinkInfo{LinkID: link.LinkID, BranchName: link.BranchName,
-		AccountName: link.AccountName, LinkedAt: link.LinkedAt}, legacyComplete)
+		AccountName: link.AccountName, LinkedAt: link.LinkedAt}, legacyComplete, cloudEpoch)
 }
 
 func (adapter realEngine) Unlink(ctx context.Context) error {

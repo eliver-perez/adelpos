@@ -116,6 +116,11 @@ const (
 	lockTimeout = "5s"
 	// serializationRetries son los reintentos de la transacción que fija S0 si choca con otra (40001).
 	serializationRetries = 3
+	// liveRowsPerBuild y liveBytesPerBuild son el tope de un armado live: 20 000 renglones de salida y 8 MiB de
+	// registros (dos lotes llenos). liveStepRows son los renglones cuyos registros se leen de una vez.
+	liveRowsPerBuild  = 20000
+	liveBytesPerBuild = 8 << 20
+	liveStepRows      = 1000
 )
 
 // limits son los límites del armado. Las pruebas los bajan para tener muchas páginas y muchos lotes con pocos datos.
@@ -126,11 +131,17 @@ type limits struct {
 	maxBytes int
 	// historyRecords es el máximo de registros de datos de un lote history: deja lugar al corte del historial.
 	historyRecords int
-	// lookupChunk es el máximo de «id» por consulta al leer los registros de la tabla de salida.
-	lookupChunk int
 	// pagesPerTransaction es el máximo de páginas sin ningún registro (filas omitidas del historial anterior) que lee
 	// una transacción de la carga inicial.
 	pagesPerTransaction int
+	// liveRows es el máximo de renglones de salida que arma un armado live, y liveBytes, el máximo de bytes de sus
+	// registros (recordSize): una diferencia mayor se recorre por partes (decisión N1-GF1-D1). Acotan la memoria y la
+	// transacción de un armado aunque la tabla de salida haya crecido sin tope durante una pausa larga.
+	liveRows  int
+	liveBytes int
+	// liveStep son los renglones de salida cuyos registros se leen de una vez (y el máximo de «id» por consulta): lo
+	// más que un armado puede pasar de liveBytes.
+	liveStep int
 }
 
 func defaultLimits() limits {
@@ -138,8 +149,10 @@ func defaultLimits() limits {
 		maxRecords:          contract.MaxRecordsPerBatch,
 		maxBytes:            maxBatchBytes,
 		historyRecords:      contract.MaxRecordsPerBatch - 1,
-		lookupChunk:         contract.MaxRecordsPerBatch,
 		pagesPerTransaction: 50,
+		liveRows:            liveRowsPerBuild,
+		liveBytes:           liveBytesPerBuild,
+		liveStep:            liveStepRows,
 	}
 }
 

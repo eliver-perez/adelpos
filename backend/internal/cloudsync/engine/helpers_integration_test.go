@@ -336,8 +336,8 @@ func newEngine(t *testing.T, records Records) *Engine {
 // link vincula el motor con una vinculación de prueba.
 func link(t *testing.T, e *Engine, legacyComplete []string) {
 	t.Helper()
-	if err := e.Link(context.Background(), "http://127.0.0.1:9/api/v1", LinkInfo{LinkID: newUUID(), BranchName: "Centro",
-		AccountName: "Cuenta de prueba", LinkedAt: time.Now()}, legacyComplete); err != nil {
+	if _, err := e.Link(context.Background(), "http://127.0.0.1:9/api/v1", LinkInfo{LinkID: newUUID(), BranchName: "Centro",
+		AccountName: "Cuenta de prueba", LinkedAt: time.Now()}, legacyComplete, ""); err != nil {
 		t.Fatal(err)
 	}
 }

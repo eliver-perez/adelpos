@@ -10,9 +10,10 @@ package cloudsync
 //  4. la época (Engine.CheckEpoch, al arrancar y antes de armar lotes); la primera vez, GET /status (la revisión de la
 //     licencia que tiene la nube);
 //  5. la licencia vigente, si la nube no la tiene (PUT /license);
-//  6. **live primero**: arma lo nuevo (una vez por ciclo) y envía sus lotes de uno en uno; cuando live está al día, el
-//     siguiente lote de la carga inicial (history), y otra vez live. Sigue sin esperar mientras haya lotes y quede
-//     tiempo en el ciclo; un lote sale de la cola solo con su 200.
+//  6. **live primero**: arma lo nuevo (una vez por ciclo, salvo a media recorrida de una diferencia grande: entonces
+//     cada parte en cuanto salió la anterior) y envía sus lotes de uno en uno; cuando live está al día, el siguiente
+//     lote de la carga inicial (history), con la lista de lotes completos de la nube consultada en esa época, y otra vez
+//     live. Sigue sin esperar mientras haya lotes y quede tiempo en el ciclo; un lote sale de la cola solo con su 200.
 
 import (
 	"context"
@@ -57,6 +58,9 @@ type cycleRun struct {
 	api    *client.Client
 	// dirty: hay que guardar el estado al terminar.
 	dirty bool
+	// liveBacklog: el último armado live de este ciclo fue una parte de una diferencia grande y quedan más (el motor
+	// la recorre por partes, decisión N1-GF1-D1).
+	liveBacklog bool
 }
 
 func (service *Service) runCycle(ctx context.Context) time.Duration {
@@ -134,7 +138,12 @@ func (service *Service) runCycle(ctx context.Context) time.Duration {
 		service.resetForNewEpoch(run)
 	}
 	if !service.statusChecked {
-		if wait, stop := service.checkCloudStatus(ctx, run); stop {
+		// La época de la lista de lotes completos: la del principio del ciclo, salvo que CheckEpoch haya empezado otra.
+		epoch := run.engine.Epoch
+		if changed {
+			epoch = ""
+		}
+		if wait, stop := service.checkCloudStatus(ctx, run, epoch); stop {
 			return wait
 		}
 	}
@@ -171,9 +180,10 @@ func (service *Service) resetForNewEpoch(run *cycleRun) {
 	}
 }
 
-// checkCloudStatus es GET /status, una vez después de arrancar: si la nube tiene una revisión menor de la licencia (o
-// ninguna), se vuelve a entregar (guía 10); y data.legacy_batches_complete para la carga inicial.
-func (service *Service) checkCloudStatus(ctx context.Context, run *cycleRun) (time.Duration, bool) {
+// checkCloudStatus es GET /status, una vez después de arrancar y antes de la carga inicial de cada época nueva: si la
+// nube tiene una revisión menor de la licencia (o ninguna), se vuelve a entregar (guía 10); y
+// data.legacy_batches_complete para la carga inicial (guía 5), que queda como la de epoch (vacía: la época no se sabe).
+func (service *Service) checkCloudStatus(ctx context.Context, run *cycleRun, epoch string) (time.Duration, bool) {
 	response, err := run.api.Status(ctx)
 	if err != nil {
 		out := service.react(ctx, run, err, nil)
@@ -183,6 +193,8 @@ func (service *Service) checkCloudStatus(ctx context.Context, run *cycleRun) (ti
 	service.noteContact(run, response.Cloud, response.Clock, &response.Data)
 	if err := service.engine.SetLegacyComplete(ctx, response.Data.LegacyBatchesComplete); err != nil {
 		service.logger.Warn("cloud_sync_legacy_complete_failed", "reason", err.Error())
+	} else if epoch != "" {
+		service.legacyEpoch = epoch
 	}
 	if license, ok := service.license.CloudLicense(); ok {
 		revision := response.Cloud.LicenseRevision
@@ -274,8 +286,14 @@ func (service *Service) sendNextLive(ctx context.Context, run *cycleRun, builtLi
 		service.logger.Warn("cloud_sync_pending_failed", "stream", contract.StreamLive, "reason", err.Error())
 		return false, &outcome{wait: service.options.Interval}
 	}
+	if batch == nil && *builtLive && run.liveBacklog {
+		// A media recorrida de una diferencia grande (después de una pausa larga): la parte siguiente se arma en cuanto
+		// salió la anterior, sin esperar otro ciclo.
+		*builtLive = false
+	}
 	if batch == nil && !*builtLive {
 		*builtLive = true
+		run.liveBacklog = false
 		count, err := service.engine.BuildLive(ctx, service.license.ServerID(), service.startupCheckpoint)
 		if err != nil {
 			service.logger.Warn("cloud_sync_build_failed", "stream", contract.StreamLive, "reason", err.Error())
@@ -283,7 +301,13 @@ func (service *Service) sendNextLive(ctx context.Context, run *cycleRun, builtLi
 		}
 		service.startupCheckpoint = false
 		if count == 0 {
+			// Sin lotes (nada nuevo, o una parte sin ningún registro que enviar): la siguiente, en otro ciclo.
 			return false, nil
+		}
+		if state, err := service.engine.State(ctx); err != nil {
+			service.logger.Warn("cloud_sync_state_failed", "reason", err.Error())
+		} else {
+			run.liveBacklog = state.LiveBacklog
 		}
 		if batch, err = service.engine.Pending(ctx, contract.StreamLive); err != nil {
 			service.logger.Warn("cloud_sync_pending_failed", "stream", contract.StreamLive, "reason", err.Error())
@@ -307,6 +331,9 @@ func (service *Service) sendNextHistory(ctx context.Context, run *cycleRun, buil
 		return false, &outcome{wait: service.options.Interval}
 	}
 	if batch == nil {
+		if wait, stop := service.ensureLegacyList(ctx, run); stop {
+			return false, &outcome{wait: wait}
+		}
 		built, err := service.engine.BuildHistory(ctx)
 		if err != nil {
 			service.logger.Warn("cloud_sync_build_failed", "stream", contract.StreamHistory, "reason", err.Error())
@@ -324,6 +351,22 @@ func (service *Service) sendNextHistory(ctx context.Context, run *cycleRun, buil
 		return false, nil
 	}
 	return service.sendBatch(ctx, run, batch, builtLive)
+}
+
+// ensureLegacyList: la carga inicial de una época usa data.legacy_batches_complete consultada en esa misma época (guía
+// 5: «antes de armar la carga inicial, consultar el estado»). Si la última lista guardada es de otra (una época nueva
+// dentro del mismo proceso: sequence_gap, la importación del historial, soporte), se consulta GET /status antes de armar.
+// Devuelve stop si el ciclo termina (GET /status falló).
+func (service *Service) ensureLegacyList(ctx context.Context, run *cycleRun) (time.Duration, bool) {
+	state, err := service.engine.State(ctx)
+	if err != nil {
+		service.logger.Warn("cloud_sync_state_failed", "reason", err.Error())
+		return service.options.Interval, true
+	}
+	if !state.Linked || state.HistoryComplete || state.Epoch == service.legacyEpoch {
+		return 0, false
+	}
+	return service.checkCloudStatus(ctx, run, state.Epoch)
 }
 
 // streamStopped: el flujo está detenido (sequence_conflict o batch_id_conflict, guardado) o por un error del programa
@@ -366,9 +409,13 @@ func (service *Service) sendBatch(ctx context.Context, run *cycleRun, batch *Bat
 	run.state.LastErrorMessage = ""
 	run.state.LastErrorAt = nil
 	service.noteContact(run, response.Cloud, response.Clock, &response.Data)
-	if len(response.Data.LegacyBatchesComplete) > 0 {
+	// La lista de lotes completos se guarda tal como viene, también vacía (un lote que dejó de estar completo, por
+	// ejemplo, porque se reemplazó); solo si la respuesta no la trae se conserva la anterior.
+	if response.Data.LegacyBatchesComplete != nil {
 		if err := service.engine.SetLegacyComplete(ctx, response.Data.LegacyBatchesComplete); err != nil {
 			service.logger.Warn("cloud_sync_legacy_complete_failed", "reason", err.Error())
+		} else {
+			service.legacyEpoch = batch.Epoch
 		}
 	}
 	service.logBatchResult(batch, response)

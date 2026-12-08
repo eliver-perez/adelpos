@@ -93,11 +93,27 @@ func TestRelinkSameEpochStartsANewOne(t *testing.T) {
 	if h.store.get().StoppedCode != client.CodeInstallationUnlinked {
 		t.Fatal("la vinculación cerrada en la nube no detuvo el envío")
 	}
-	// La nube (simulada) recuerda la época de este par: data.epoch es la de la base.
+	// La nube (simulada) recuerda la época de este par: data.epoch es la de la base. Un fallo del motor al guardar no
+	// deja nada a medias (R1): la vinculación no se guarda y se puede intentar otra vez.
 	h.engine.ReuseEpoch()
+	h.engine.SetLinkError(errors.New("lock_timeout provocado"))
+	var local *LocalSaveError
+	if _, err := h.service.Link(context.Background(), h.cloud.Address(), "CLD-7K9M-2XQ4-HT6B"); !errors.As(err, &local) {
+		t.Fatalf("el fallo del motor al vincular: %v", err)
+	}
+	h.engine.SetLinkError(nil)
+	batches := h.cloud.Batches()
+	if len(batches) == 0 {
+		t.Fatal("la nube no recibió lotes")
+	}
+	cloudEpoch := batches[len(batches)-1].DataEpoch
 	result := h.link()
-	if !result.NewEpoch || h.engine.Count("NewEpoch:relink_same_epoch") != 1 {
-		t.Fatalf("vincular con la misma época: %+v %v", result, h.engine.Calls())
+	// La época nueva la decide Engine.Link en la misma operación que empieza la de la vinculación, no un NewEpoch
+	// aparte (R1 del revisor 1).
+	state, _ := h.engine.State(context.Background())
+	if !result.NewEpoch || h.engine.Count("NewEpoch:relink_same_epoch") != 0 || state.EpochReason != "relink_same_epoch" ||
+		state.Epoch == cloudEpoch || state.LiveNextSequence != 1 {
+		t.Fatalf("vincular con la misma época: %+v %+v %v", result, state, h.engine.Calls())
 	}
 	if stored := h.store.get(); stored.StoppedCode != "" {
 		t.Fatalf("vincular otra vez no quitó la parada: %+v", stored)

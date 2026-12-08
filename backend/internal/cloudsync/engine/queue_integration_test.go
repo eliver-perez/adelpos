@@ -204,7 +204,8 @@ func TestEngineTakesNoLocks(t *testing.T) {
 		}
 	}
 	step("vincular", func(ctx context.Context) error {
-		return e.Link(ctx, "http://127.0.0.1:9/api/v1", LinkInfo{LinkID: newUUID(), LinkedAt: time.Now()}, nil)
+		_, err := e.Link(ctx, "http://127.0.0.1:9/api/v1", LinkInfo{LinkID: newUUID(), LinkedAt: time.Now()}, nil, "")
+		return err
 	})
 	step("carga y live", func(context.Context) error { settle(t, e, sim); return nil })
 	if !sim.complete {
