@@ -2292,3 +2292,126 @@ desechables del clúster aislado 127.0.0.1:55499 (etiqueta `fy`) y la nube simul
   carga ya no baje es lo que se espera de a lo más dos desafíos por minuto, no una medición.
 - La pantalla de la N2 (no existe) y Windows (solo se compiló y se revisó con `vet`).
 - Dos procesos del servidor: lo guardado es de cada proceso (solo el principal atiende las rutas).
+
+---
+
+## Fase H · Regresión completa (08/12/2026)
+
+Árbol `$SP/wt-reg`, rama `etapa-n1-reg`, en la punta final de la etapa (`98e7c6bc`: todas las fases, la revisión, la
+Fase F, la documentación, los ajustes X e Y y la versión 0.20.0; servidor **0.20.0**, esquema **33**). Etiqueta `reg`.
+Registros en `$SP/reg-logs/`; scripts en `$SP/reg-scripts/` (`pw-iso.py`, el arnés aislado de Playwright;
+`e2e.sh`, la prueba contra la nube local; `count-int.sh`, el conteo de las de integración) y en `$SP/reg-logs/`
+(`go-unit.sh` y `go-int.sh`). Al final, el árbol avanzó con `merge --ff-only` a **`59ba215d`** (la corrección del
+coordinador, abajo) y se repitieron solo Vitest y `cloudsync/engine`. Puertos: Go compartido de Playwright 8511, Go con base limpia 8512, Go sin activar 8513,
+simulador de licencias 8514 y vista previa 8515; la prueba contra la nube local, 8730/8731 (Go) y 8720 (nube). Sin
+commits propios: la regresión no cambió código.
+
+**Condiciones.** Todo dentro de `caffeinate -di`. Corrió **con batería, sin conectar** (46 % a la 01:09, 29 % a la
+01:45, 20 % a las 02:13). La Mac **no se durmió**: `pmset -g log` sin «Sleep», «Wake» ni «DarkWake» desde las 22:39
+del 7/12 (el último despertar, antes de empezar). La pantalla estuvo desbloqueada durante WebKit (`ioreg -n Root -d1 -a` sin
+`CGSSessionScreenIsLocked` al empezar y al terminar). Carga de la Mac de 9 a 18 (10 núcleos): integración, Playwright
+Chromium y la prueba contra la nube local corrieron a la vez (01:15–01:43), además del Safari del propietario.
+**Dentro de la franja de 00:00 a 05:00 de Monterrey** (la regresión empezó a la 01:09): por eso falló
+`TestOperationalReports` (abajo).
+
+**Ningún servidor real.** Los seis Go temporales de Playwright tenían `test_mode: true` y `license_server_url` =
+`https://127.0.0.1:8514` (el simulador `license-test`), bases `adel_pos_test_reg_*` en el clúster aislado 55499; el de
+la nube local, un puerto de loopback sin nadie (8739). `grep -r sicrat` en `$SP/reg-logs/` (registros de todas las
+suites, de los Go temporales, del simulador y de la API de la nube local) y en la carpeta de trabajo de la prueba
+contra la nube local: **ninguna coincidencia**. No se tocó 55432, 8181, 8443 ni 55710.
+
+### Resultados
+
+| Suite                                                                                                                                                                                                                     | Motor     | Pruebas                                                                                                                                                                                                                           | Resultado                                                                                                                                                                        | Tiempo                    |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| `contracts/nube/ORIGEN.md` y `contracts/licencias/ORIGEN.md` (`shasum -a 256 -c`)                                                                                                                                         | —         | 93 + 57 archivos                                                                                                                                                                                                                  | **93 OK y 57 OK**                                                                                                                                                                | < 1 s                     |
+| Referencia de la nube (`go test -C contracts/nube/v1/reference -count=1 ./...`, `GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off`)                                                                                              | Go        | 1 paquete, 30 de primer nivel                                                                                                                                                                                                     | **ok**                                                                                                                                                                           | 0,4 s                     |
+| Verificador de licencias (`go run -C contracts/licencias/v1/verify . ../fixtures/vectors.json`)                                                                                                                           | Go        | 20 licencias, 17 negativos, 10 de revisión, 13 estados, 4 posesión, 3 `.licreq`; V1.1: 8 + 10 licencias, 6 negativos de funciones, 39 evaluaciones, 21 casos v1.0.0, 1 desbloqueo válido, 23 casos de desbloqueo y 1 de reintento | **OK**                                                                                                                                                                           | 5 s                       |
+| `format` (no cambió nada), `format-check` (con `check-legacy-data`, Prettier, `gofmt`, `cargo fmt`) y `sync-metadata.mjs --check`                                                                                         | —         | —                                                                                                                                                                                                                                 | **Aprobados**; árbol sin cambios; md5 de los 23 `docs/etapas/*.md` igual antes y después (y contra `main` solo se agrega `ETAPA_N1_NUBE_ENVIO.md`, sin cambios desde `5b70b383`) | 27 s, 26 s y 0 s          |
+| Go: `go vet ./...` y `-tags=integration`; `go test -race -count=1 ./...`; `GOOS=windows GOARCH=amd64` build, vet y vet `integration`                                                                                      | Go        | 45 paquetes con pruebas, **707** de primer nivel                                                                                                                                                                                  | **Aprobados**, 0 hallazgos y 0 fallas                                                                                                                                            | 61 s                      |
+| Integración `database`, `administration`, `catalog`, `operations`                                                                                                                                                         | Go + PG   | 31, 49, 38 y 45 (2 omitidas: mediciones)                                                                                                                                                                                          | aprobados                                                                                                                                                                        | 35, 341, 32 y 966 s       |
+| Integración `payments`, `reports` (2 omitidas), `designer`, `identity`, `apicontract`, `backupschedule`                                                                                                                   | Go + PG   | 39, 37, 6, 9, 6 y 24                                                                                                                                                                                                              | aprobados                                                                                                                                                                        | 4, 156, 27, 24, 58 y 10 s |
+| Integración `cmd/ad-el-pos-server` (con `TestServiceHostOnMacOS`), `discovery` (1 omitida: mDNS), `legacyimport` (1 omitida: medición), `licensing`, `licenseseats`                                                       | Go + PG   | 9, 8, 30, 104 y 10                                                                                                                                                                                                                | aprobados                                                                                                                                                                        | 70, 6, 18, 28 y 8 s       |
+| Integración `cloudsync/contract`, `cloudsync/records`, `cloudsync`                                                                                                                                                        | Go + PG   | 27, 5 y 33                                                                                                                                                                                                                        | aprobados                                                                                                                                                                        | 8, 18 y 26 s              |
+| Integración `reports/operational`                                                                                                                                                                                         | Go + PG   | 2 (1 omitida: medición)                                                                                                                                                                                                           | **falla** `TestOperationalReports` (4 subpruebas, franja de 00:00–05:00; **igual en `main`**, abajo)                                                                             | 44 s                      |
+| Integración `cloudsync/engine`                                                                                                                                                                                            | Go + PG   | 20 (1 omitida: medición)                                                                                                                                                                                                          | **falla** `TestOutboxExactWithConcurrentWriters` por carga (abajo); sola **3/3** y el paquete completo otra vez **ok**                                                           | 55 s; 48 s                |
+| **Integración: 20 paquetes de la tupla** de `scripts/database.py`, uno por invocación de `$SP/iso.sh`                                                                                                                     | Go + PG   | **532** de primer nivel                                                                                                                                                                                                           | **18/20 a la primera; 19/20 con la repetición de `engine`** (y con 59ba215d); `reports/operational`: No comprobado fuera de la franja (igual en `main`)                          | ≈ 32 min (01:11–01:43)    |
+| `scripts/macos-pkg/test-scripts.sh` (destino falso, sin root)                                                                                                                                                             | —         | 31 comprobaciones                                                                                                                                                                                                                 | **31 ok**, 0 fallas                                                                                                                                                              | 4 s                       |
+| `tsc --noEmit` y `npm run build`                                                                                                                                                                                          | Node      | —                                                                                                                                                                                                                                 | aprobados                                                                                                                                                                        | 12 s y 12 s               |
+| **Vitest**                                                                                                                                                                                                                | Node      | 116 archivos, **1110** pruebas                                                                                                                                                                                                    | **1 falla, de la N1** (`auditActions.test.ts`, abajo); repetida sola, igual                                                                                                      | 19 s                      |
+| `cargo test --locked --offline`                                                                                                                                                                                           | Rust      | 124 aprobadas, 4 ignoradas                                                                                                                                                                                                        | **0 fallas**                                                                                                                                                                     | 24 s                      |
+| **Playwright, suite completa** (arnés aislado `pw-iso.py`: Go compartido, limpio y sin activar más el simulador), sin filtros                                                                                             | Chromium  | 62 (50 especificaciones)                                                                                                                                                                                                          | **62/62** a la primera                                                                                                                                                           | 27,9 min (01:15–01:43)    |
+| **Playwright, suite completa**, lo mismo                                                                                                                                                                                  | WebKit    | 62 (50 especificaciones)                                                                                                                                                                                                          | **62/62** a la primera                                                                                                                                                           | 27,8 min (01:45–02:13)    |
+| **Vitest, después de la corrección 59ba215d**                                                                                                                                                                             | Node      | 116 archivos, **1110** pruebas                                                                                                                                                                                                    | **0 fallas**                                                                                                                                                                     | 16 s (02:13)              |
+| **Integración `cloudsync/engine` completo, después de la corrección 59ba215d**                                                                                                                                            | Go + PG   | 20 (1 omitida: medición)                                                                                                                                                                                                          | **ok** (`TestOutboxExactWithConcurrentWriters`: 1481 confirmadas, 184 deshechas)                                                                                                 | 55 s (02:14)              |
+| **Prueba contra la nube local** (`scripts/nube-local-e2e.py`, escenarios `vincular,dia,respaldo,historial,latencia,atraso,desvincular`, `--atraso-cuentas 1500`, binarios de `98e7c6bc`, nube local de `$SP/nube-local/`) | Go + nube | 7 escenarios                                                                                                                                                                                                                      | **«PRUEBA CONTRA LA NUBE LOCAL: TODO BIEN»**                                                                                                                                     | 9,4 min (01:16–01:25)     |
+
+Los números de pruebas de Go son las de primer nivel que lista `go test -list` con las mismas banderas (`-race`, y
+`-tags=integration` en la integración); las subpruebas no se cuentan. Las omitidas son solo las opcionales de siempre:
+las mediciones (`TestOperationalVolume`, `TestReportsVolumeMeasurement`, `TestStage9HLegacyReportsVolume`,
+`TestLegacyImportVolume` y las dos de la N1, `TestStageN1TriggerCost` y `TestLongPauseBoundedMemory`), la impresora
+física (`TestControlledCUPSPrinter`) y la búsqueda mDNS en vivo (`TestHoldAnnouncementForLiveSearch`).
+
+**La prueba contra la nube local pasó igual que en la Fase F** (sobre el código final, solo datos sintéticos): los
+mismos conteos —1152 registros vigentes después del día, 1153 después de restaurar el respaldo (11 marcados), 2022 con
+el historial sintético (8 años que cuadran) y 10 712 después del atraso de 1500 cuentas—, cortes `match` (1, 2, 3 y
+2), cuarentena 0 y columnas descartadas 0 en cada escenario; vincular rechazó el otro entorno sin gastar la clave; nube
+caída, al día en 31,1 s; lote repetido `duplicate`; desvincular detuvo el envío. Venta medida (mediana / p95 / máximo,
+ms; con la integración y Playwright corriendo a la vez): normal 36,4 / 58,1 / 89,7 (150), colgada 36,9 / 47,4 / 48,7,
+caída 35,6 / 56,8 / 77,8, lenta 34,9 / 52,9 / 61,3 y cortada 42,5 / 76,9 / 115,3 (30 cada una): ninguna venta falló.
+Atraso: 1500 cuentas en 59,6 s con la nube caída, al día 35,7 s después de volver (7879 registros en 3 lotes `live`).
+Al terminar, `nube.sh reiniciar-base --si` («Base adelcloud_local vacía y migrada») y `nube.sh detener`: clúster 55720
+y API 8720 detenidos; ninguna base `adel_pos_test_ff_*` quedó en 55499.
+
+### Fallas y cómo se resolvieron
+
+- **Vitest, `src/services/auditActions.test.ts` › «toda acción que escribe Go tiene un nombre en palabras del
+  restaurante»: defecto de la N1.** La prueba recorre el Go y exige que cada acción de auditoría tenga su nombre en
+  `desktop/src/services/auditActions.ts` (el Registro de movimientos). Faltan las **6 acciones nuevas de la N1**:
+  `cloud.linked` y `cloud.link_failed` (`administration/cloud.go:161`), `cloud.unlinked` y `cloud.unlink_failed`
+  (`:182`), de la Fase E (`91e0fdfb`), y `cloud.new_epoch` y `cloud.new_epoch_failed` (`:214`), de la Fase X
+  (`f316e957`). `cloud.go` no existe en `main` y ninguna fase de la N1 corrió Vitest. Determinista (repetida sola:
+  igual). La regresión no cambió código: lo informó al coordinador, que agregó los seis nombres en `auditActions.ts`
+  (**`59ba215d`**). **Después de la corrección**, en este árbol: Vitest 116 archivos y **1110/1110**.
+- **`TestOperationalReports`** (`reports/operational`): las 4 subpruebas de siempre (`turno_en_arqueo…`,
+  `cierre_definitivo…`, `esperado_y_diferencias…` y `compras_por_periodo…`) fallaron a la 01:37 por la dependencia de
+  la hora conocida desde la 9H (falla entre las 00:00 y las 05:00 de Monterrey: el turno abierto queda fuera de los
+  días comerciales consultados). **No es de la N1**: el `backend` de `main` (`0b96cb53`, `git archive` en
+  `$SP/tmp-reg-main`, borrado al terminar) corrido en el mismo momento con el mismo arnés falla **igual, las mismas 4**
+  (`int_operational_main.log`), y la N1 repetida sola, también. Las otras 12 subpruebas aprobaron.
+- **`TestOutboxExactWithConcurrentWriters`** (`cloudsync/engine`, prueba de la N1, Fase C): «muy poca carga: 151
+  confirmadas, 20 deshechas». La prueba exige al menos 200 transacciones confirmadas en 5 s de 10 escritores para que
+  la comprobación de exactitud valga; corrió a las 01:42, con batería y con Playwright Chromium a la vez (en la Fase C
+  dio 1309 y en la GF1 1152). El vigilante no vio ninguna escritura esperar al envío. Sola, tres veces seguidas:
+  **3/3** (1137, 631 y 1845 confirmadas; cada renglón en exactamente un lote); el paquete `engine` completo otra vez:
+  **ok** (1533 confirmadas). No es un defecto del producto: es un mínimo de carga que depende de la máquina; frágil
+  con carga. El coordinador lo ajustó en **`59ba215d`** (escribe 8 s y exige al menos 100 confirmadas y 5 deshechas, antes
+  5 s y 200/10); **después de la corrección**, el paquete `engine` completo: **ok** (1481 confirmadas).
+- Nada más falló.
+
+### No comprobado
+
+- **`TestOperationalReports` fuera de la franja: No comprobado (franja 00:00–05:00, igual en `main`).** Toda la
+  regresión corrió de madrugada (la última repetición, a las 02:14 de Monterrey); se comprobó que `main` falla igual a
+  la misma hora, no que la N1 apruebe después de las 05:00.
+- **El lector del sistema anterior con Docker real** (`ADEL_TEST_DOCKER=1`): no se corrió (la N1 no toca el lector).
+- **Android**: no es de esta regresión (la N1 no cambia `android/`, `android-core/` ni `cocina/`).
+- **El `.pkg` 0.20.0** no se compiló aquí: solo sus scripts con destino falso.
+- Las mediciones opcionales (arriba) y la impresora física.
+- **Después de `59ba215d`** solo se repitieron Vitest y `cloudsync/engine` (lo que cambia el commit); las demás
+  suites corrieron sobre `98e7c6bc`. El commit solo toca `auditActions.ts` y una prueba de integración.
+
+### Para el coordinador
+
+1. Las dos fallas atribuibles a la N1 quedaron resueltas con `59ba215d` y comprobadas aquí.
+2. Repetir `reports/operational` una vez después de las 05:00 de Monterrey (falla igual en `main` dentro de la
+   franja; no es de la N1).
+
+### Correcciones de la regresión (coordinador)
+
+- `59ba215d`: los nombres de las seis acciones de auditoría `cloud.*` en `desktop/src/services/auditActions.ts` (el único defecto de la N1 que encontró la regresión: ninguna fase había corrido Vitest) y `TestOutboxExactWithConcurrentWriters` con 8 s de escritura y un mínimo de 100 confirmadas y 5 deshechas (con la Mac cargada y con batería, 5 s dieron 151 contra un mínimo de 200; sola, de 631 a 1845). Después de la corrección: Vitest 1 110 de 1 110 y `cloudsync/engine` completo, ok.
+
+## Cierre de la etapa
+
+- `etapa-n1` se fusiona en `main` con `--no-ff` y se hace push (8/12/2026). Servidor 0.20.0, esquema 33; meseros 0.5.0 y cocina 0.1.0 sin cambio; sin `.pkg` (sale en la N2), así que la 0033 todavía no se aplica a la instalación real.
+- **Para la N2:** la pantalla «Reportes en línea» (la ruta de estado ya reutiliza 30 s su consulta a la nube), la prueba contra `cloud.sicrat.com`, la documentación para el dueño, el `.pkg`, y los avisos de la Fase F para la nube (el ritmo de la carga inicial, «Turnos de caja» por fecha de apertura y el IVA del historial con 4 decimales). Repetir una vez `reports/operational` fuera de la franja de 00:00–05:00.
