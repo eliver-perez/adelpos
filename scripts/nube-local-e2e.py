@@ -47,7 +47,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -76,6 +76,10 @@ def new_id():
 
 def money(value):
     return Decimal(str(value if value not in (None, "") else "0"))
+
+
+def cents(value):
+    return money(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def percentile(values, fraction):
@@ -165,7 +169,8 @@ class Nube:
             fields = dict(re.findall(r'(\w+)=("[^"]*"|\S+)', line))
             if server_id and fields.get("server_id", "").strip('"') != server_id:
                 continue
-            requests.append((fields.get("method"), fields.get("path"), fields.get("status"), fields.get("time")))
+            requests.append((fields.get("method"), fields.get("path"), fields.get("status"), fields.get("time"),
+                             int(fields.get("ms") or 0)))
         return requests
 
 
@@ -175,7 +180,7 @@ class Nube:
 class Pos:
     """Un servidor Go de AD-EL POS en test_mode, con su base en un clúster aislado."""
 
-    def __init__(self, options, name):
+    def __init__(self, options, name, port=None):
         self.options = options
         self.binary = Path(options.servidor).resolve()
         self.license_tool = Path(options.license_test).resolve()
@@ -184,7 +189,7 @@ class Pos:
         self.config = self.folder / "server.json"
         self.identity = self.folder / "identity"
         self.log_path = self.folder / "server.log"
-        self.port = options.puerto
+        self.port = port or options.puerto
         self.url = f"http://127.0.0.1:{self.port}/api/v1"
         self.database = f"adel_pos_test_ff_{name}_{secrets.token_hex(3)}"
         self.process = None
@@ -492,12 +497,12 @@ class Restaurante:
             "reason": "Devolución de la prueba"})
 
     def discount(self, account_id, value):
-        self.pos.call("POST", f"payments/accounts/{account_id}/discounts", {
+        self.pos.mutate("POST", f"payments/accounts/{account_id}/discounts", {
             "scope": "account", "method": "amount", "value": value, "reason": "Ajuste de la prueba",
             "expected_balance": self.finance(account_id)["balance"]})
 
     def charge(self, account_id, amount):
-        self.pos.call("POST", f"payments/accounts/{account_id}/charges", {
+        self.pos.mutate("POST", f"payments/accounts/{account_id}/charges", {
             "concept": "Servicio a domicilio", "amount": amount, "reason": "Cargo de la prueba",
             "expected_balance": self.finance(account_id)["balance"]})
 
@@ -787,9 +792,9 @@ class Prueba:
 
     # Preparación: un POS nuevo, configurado, con la licencia sin «cloud» y el catálogo.
 
-    def prepare(self, name, timezone="America/Monterrey", seed=True, cloud=False):
+    def prepare(self, name, timezone="America/Monterrey", seed=True, cloud=False, port=None):
         """Un POS nuevo, configurado y activado con una licencia de prueba (sin la función cloud, salvo cloud=True)."""
-        self.pos = Pos(self.options, name)
+        self.pos = Pos(self.options, name, port)
         self.pos.create()
         self.pos.start()
         self.pos.setup("Restaurante de la prueba N1", timezone)
@@ -978,6 +983,7 @@ class Prueba:
         nube.mode("normal")
         resumed = pos.wait_synced(timeout=900, label="después de la nube colgada")
         self.note("red", "colgada", {"segundos_hasta_al_dia": round(resumed, 1)})
+        latency["normal_al_final"] = self.measure(sample)
         # El mismo lote dos veces: el POS se apaga de golpe justo después de que la nube aceptó un lote y antes de que
         # le llegue la respuesta (nube lenta); al arrancar lo reenvía idéntico y la nube responde duplicate.
         duplicate = self.duplicate_batch()
@@ -1001,7 +1007,7 @@ class Prueba:
         killed = False
         while time.time() < deadline:
             requests = nube.api_requests(mark, pos.server_id)
-            if any(method == "POST" and path == "/api/v1/batches" and code == "200" for method, path, code, _ in requests):
+            if any(method == "POST" and path == "/api/v1/batches" and code == "200" for method, path, code, _, _ in requests):
                 pos.stop(kill=True)
                 killed = True
                 break
@@ -1014,6 +1020,9 @@ class Prueba:
         pos.wait_synced(label="después del lote repetido")
         duplicates = [event for event in pos.log_events("cloud_batch_accepted") if event.get("duplicate")]
         check(duplicates, "El lote reenviado no llegó como duplicate")
+        stored = nube.scalar("SELECT count(*) FROM ingest.batches WHERE branch_id = :'p1'::uuid AND stream = :'p2' "
+                             "AND sequence = :'p3'", self.branch_id, duplicates[-1]["stream"], duplicates[-1]["sequence"])
+        check(int(stored) == 1, "La nube guardó el lote repetido dos veces")
         log("Lote repetido: la nube respondió duplicate y no aplicó nada dos veces")
         return {"duplicados": len(duplicates), "aplicados_en_el_duplicado": duplicates[-1].get("applied")}
 
@@ -1083,6 +1092,25 @@ class Prueba:
 
     # Paso 4b: importar el historial con la sucursal vinculada (época nueva a propósito), cortando a media carga.
 
+    def scenario_clean_history(self):
+        """El historial se importa solo en una instalación limpia (sin operación ni catálogo propio, 9H): un segundo
+        POS limpio, con la licencia con «cloud», se vincula a otra sucursal y después importa el historial sintético
+        vinculado (época nueva a propósito), con la conexión cortada a media carga."""
+        saved = (self.pos, self.shop, self.branch_id, self.license)
+        try:
+            self.prepare("limpio", self.options.zona, seed=False, cloud=True, port=self.options.puerto + 1)
+            self.new_branch(self.license["license_id"], "Sucursal del historial sintético")
+            self.pos.call("POST", "cloud/link", {"address": self.nube.address, "link_code": self.link_code(),
+                                                 "notice_accepted": True}, timeout=180)
+            self.pos.wait_synced(label="la instalación limpia vinculada")
+            self.scenario_history()
+        finally:
+            if not self.options.conservar:
+                self.pos.drop()
+            else:
+                self.pos.stop()
+            self.pos, self.shop, self.branch_id, self.license = saved
+
     def scenario_history(self, package=None, passphrase=None, cut=True, scenario="historial"):
         pos, nube = self.pos, self.nube
         if package is None:
@@ -1105,7 +1133,7 @@ class Prueba:
             mark = nube.api_log_size()
             deadline = time.time() + 300
             while time.time() < deadline:
-                sent = [1 for method, path, code, _ in nube.api_requests(mark, pos.server_id)
+                sent = [1 for method, path, code, _, _ in nube.api_requests(mark, pos.server_id)
                         if method == "POST" and path == "/api/v1/batches" and code == "200"]
                 if len(sent) >= 2:
                     break
@@ -1130,20 +1158,48 @@ class Prueba:
         reports = legacy_reports_by_year(self.pos, sorted(figures["ventas"].keys()))
         self.note(scenario, "historial_por_anio_nube", figures)
         self.note(scenario, "historial_por_anio_pos", reports)
+        # La nube guarda los importes del historial a la escala de su columna (el IVA del anterior trae 4 decimales); el
+        # reporte de AD-EL POS suma igual y muestra centavos: se comparan redondeados a centavos.
         problems = []
         for year, values in figures["ventas"].items():
             pos_values = reports.get(year, {})
-            if money(values["neto"]) != money(pos_values.get("neto")):
-                problems.append(f"{year}: neto nube {values['neto']} POS {pos_values.get('neto')}")
-            if money(values["iva"]) != money(pos_values.get("iva")):
-                problems.append(f"{year}: IVA nube {values['iva']} POS {pos_values.get('iva')}")
+            for label, cloud_key, pos_key in (("neto", "neto", "neto"), ("IVA", "iva", "iva")):
+                if cents(values[cloud_key]) != cents(pos_values.get(pos_key)):
+                    problems.append(f"{year}: {label} nube {values[cloud_key]} POS {pos_values.get(pos_key)}")
         for year, values in figures["pagos"].items():
             pos_values = reports.get(year, {})
-            if money(values["importe"]) != money(pos_values.get("cobrado")):
+            if cents(values["importe"]) != cents(pos_values.get("cobrado")):
                 problems.append(f"{year}: pagos nube {values['importe']} POS {pos_values.get('cobrado')}")
         self.note(scenario, "historial_diferencias", problems)
         check(not problems, "El historial por año no cuadra: " + "; ".join(problems))
         log(f"{scenario}: el historial por año cuadra ({len(figures['ventas'])} años)")
+
+    def cut_during_load(self, percent, seconds=40):
+        """Detiene la nube cuando la carga inicial va en «percent» por ciento y la vuelve a iniciar «seconds» después;
+        devuelve cuándo retomó el envío (el primer lote aceptado después) y los segundos perdidos."""
+        pos, nube = self.pos, self.nube
+        deadline = time.time() + 7200
+        status = None
+        while time.time() < deadline:
+            status = pos.cloud_status()
+            if status["history"]["complete"] or status["history"]["percent"] >= percent:
+                break
+            time.sleep(1)
+        check(not status["history"]["complete"], "La carga inicial terminó antes de cortar la conexión")
+        accepted = len(pos.log_events("cloud_batch_accepted"))
+        cut_at = time.time()
+        nube.mode("api-detener")
+        at_cut = dict(pos.cloud_status()["history"])
+        time.sleep(seconds)
+        nube.mode("api-iniciar")
+        back = time.time()
+        while time.time() < deadline and len(pos.log_events("cloud_batch_accepted")) <= accepted + 1:
+            time.sleep(0.5)
+        resumed = time.time()
+        log(f"Carga cortada en {at_cut['percent']} %: la nube volvió a los {seconds} s y el envío retomó "
+            f"{resumed - back:.1f} s después")
+        return {"historial_al_cortar": at_cut, "segundos_nube_caida": round(back - cut_at, 1),
+                "segundos_hasta_retomar": round(resumed - back, 1), "segundos_perdidos": round(resumed - cut_at, 1)}
 
     # Paso 8: un atraso largo con la nube caída.
 
@@ -1200,7 +1256,8 @@ class Prueba:
             thread.join()
         accepted = pos.log_events("cloud_batch_accepted")[accepted_before:]
         live = [event for event in accepted if event.get("stream") == "live"]
-        build = live_build_seconds(accepted)
+        requests = nube.api_requests(mark, pos.server_id)
+        build = live_build_seconds(requests)
         peak = max(value for _, value in samples) if samples else 0
         result = {"cuentas": accounts, "segundos_generar": round(generated, 1), "renglones_de_salida": outbox,
                   "lotes_live": len(live), "registros_live": sum(event.get("records", 0) for event in live),
@@ -1241,18 +1298,21 @@ class Prueba:
         log("Desvinculada desde la nube: el POS dejó de enviar y su estado lo dice")
 
 
-def event_time(event):
-    """El instante de un evento de la bitácora JSON de Go (RFC 3339 con hasta nueve decimales)."""
-    text = re.sub(r"(\.\d{6})\d+", r"\1", event["time"])
-    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
-
-
-def live_build_seconds(accepted):
-    """Segundos entre el lote live que estaba pendiente y el primero del armado nuevo (el armado y su primer envío)."""
-    live = [event for event in accepted if event.get("stream") == "live"]
-    if len(live) < 2:
+def live_build_seconds(requests):
+    """El armado live al volver la nube, visto desde la nube: entre la respuesta al lote que estaba pendiente (el primer
+    lote aceptado) y el inicio de la petición siguiente (el desafío del primer lote del armado nuevo). Incluye anotar
+    el lote aceptado; no incluye enviar."""
+    batches = [index for index, item in enumerate(requests) if item[0] == "POST" and item[1] == "/api/v1/batches"
+               and item[2] == "200"]
+    if not batches or batches[0] + 1 >= len(requests):
         return None
-    return round(event_time(live[1]) - event_time(live[0]), 2)
+    first, following = requests[batches[0]], requests[batches[0] + 1]
+    return round(log_instant(following[3]) - following[4] / 1000 - log_instant(first[3]), 2)
+
+
+def log_instant(text):
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text.strip('"'))
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
 
 
 def import_package(pos, package, passphrase):
@@ -1332,36 +1392,53 @@ def legacy_reports_by_year(pos, years):
         sales, _ = report_totals(pos, "sales.summary", query)
         payments, payments_result = report_totals(pos, "payments.by_method", query)
         result[year] = {"neto": sales.get("net"), "iva": sales.get("tax"), "ventas": sales,
-                        "cobrado": payments.get("net") or payments.get("collected") or payments.get("amount"),
+                        "cobrado": payments.get("collected"),
                         "cobros": payments}
     return result
 
 
 def compare_figures(pos_figures, cloud):
-    """Compara lo que ambos lados calculan igual: neto, IVA, cobros por forma y propina, devoluciones, cierres y
-    cancelaciones. Devuelve las diferencias."""
+    """Compara lo que ambos lados calculan igual: venta neta e IVA, descuentos y cargos, cobrado, propinas y
+    devoluciones, cierres y cortes de caja, cuentas y unidades canceladas. Devuelve las diferencias."""
     problems = []
-    sales = pos_figures["ventas"]
 
     def differ(label, left, right):
         if money(left) != money(right):
             problems.append(f"{label}: POS {left} nube {right}")
 
+    sales = pos_figures["ventas"] or {}
     differ("venta neta", sales.get("net"), cloud["ventas"]["neto"])
     differ("IVA", sales.get("tax"), cloud["ventas"]["iva"])
-    payments = pos_figures["cobros"]
-    collected = sum(money(row["importe"]) for row in cloud["cobros"]["por_forma"].values())
-    differ("cobrado (cobros)", payments.get("amount") or payments.get("collected_amount") or payments.get("gross"),
-           collected)
-    differ("propinas", (pos_figures["propinas"] or {}).get("tip") or (pos_figures["propinas"] or {}).get("amount"),
-           cloud["cobros"]["propina"])
-    differ("devoluciones", (pos_figures["devoluciones"] or {}).get("amount"), cloud["devoluciones"]["importe"])
+    differ("descuentos", sales.get("discount"), cloud["ventas"]["descuento"])
+    differ("cargos", sales.get("charge"), cloud["ventas"]["cargo"])
+    payments = pos_figures["cobros"] or {}
+    differ("cobros", payments.get("payments"), cloud["cobros"]["cobros"])
+    differ("importe cobrado", payments.get("collected"), cloud["cobros"]["importe"])
+    differ("propinas", payments.get("tips"), cloud["cobros"]["propina"])
+    differ("devoluciones", payments.get("refunds"), cloud["devoluciones"]["importe"])
+    for row in pos_figures["cobros_renglones"] or []:
+        side = cloud["cobros"]["por_forma"].get(row.get("method"), {})
+        differ(f"cobrado con {row.get('method')}", row.get("collected"), side.get("importe"))
     shifts = pos_figures["turnos"] or {}
-    differ("esperado en el cierre", shifts.get("expected_mxn"), cloud["cierres"]["esperado_mxn"])
-    differ("contado en el cierre", shifts.get("counted_mxn"), cloud["cierres"]["contado_mxn"])
+    closures = cloud["cierres"]
+    if closures["cierres"]:
+        differ("esperado en los cierres", shifts.get("expected_mxn"), closures["esperado_mxn"])
+        differ("contado en los cierres", shifts.get("counted_mxn"), closures["contado_mxn"])
+        differ("diferencia en los cierres", shifts.get("difference_mxn"), closures["diferencia_mxn"])
+    cuts = pos_figures["cortes"] or []
+    partial = sum(1 for row in cuts if str(row.get("cut", "")).startswith("Corte parcial"))
+    final = sum(1 for row in cuts if str(row.get("cut", "")).startswith("Corte definitivo"))
+    differ("cortes parciales", partial, cloud["cortes_de_caja"].get("partial", 0))
+    differ("cortes definitivos", final, cloud["cortes_de_caja"].get("final", 0))
     voided = pos_figures["cuentas_canceladas"] or {}
-    differ("cuentas canceladas", voided.get("accounts") or len(pos_figures["cuentas_canceladas_renglones"] or []),
+    differ("cuentas canceladas", len(pos_figures["cuentas_canceladas_renglones"] or []),
            cloud["cuentas_canceladas"]["cuentas"])
+    differ("unidades de cuentas canceladas", voided.get("cancelled_units"), cloud["cuentas_canceladas"]["unidades"])
+    differ("importe de cuentas canceladas", voided.get("cancelled_amount"), cloud["cuentas_canceladas"]["importe"])
+    cancelled = pos_figures["productos_cancelados"] or {}
+    units = cloud["unidades_canceladas"].values()
+    differ("unidades canceladas (tres caminos)", cancelled.get("quantity"), sum(item["unidades"] for item in units))
+    differ("importe de unidades canceladas", cancelled.get("amount"), sum(money(item["total"]) for item in units))
     return problems
 
 
@@ -1379,11 +1456,13 @@ def main():
     parser.add_argument("--puerto", type=int, default=8730, help="escucha local del servidor de prueba")
     parser.add_argument("--puerto-licencias", type=int, default=8739, help="loopback sin nadie (licencias)")
     parser.add_argument("--intervalo", default="5s", help="ADEL_TEST_CLOUD_INTERVAL del servidor de prueba")
-    parser.add_argument("--muestras", type=int, default=15, help="ventas medidas en cada estado de la red")
+    parser.add_argument("--muestras", type=int, default=30, help="ventas medidas en cada estado de la red")
     parser.add_argument("--atraso-cuentas", type=int, default=1200, help="cuentas del atraso largo")
     parser.add_argument("--escenarios", default="vincular,dia,respaldo,historial,atraso,desvincular")
     parser.add_argument("--historial-paquete", help="paquete .adelmig (la frase por la entrada estándar)")
     parser.add_argument("--zona", default="America/Monterrey")
+    parser.add_argument("--cortar-en", type=int, default=0,
+                        help="historial-paquete: detener la nube 40 s cuando la carga inicial va en este por ciento")
     parser.add_argument("--conservar", action="store_true", help="no borrar la base ni detener el servidor")
     options = parser.parse_args()
     check(options.pg_port not in FORBIDDEN_PORTS and options.puerto not in FORBIDDEN_PORTS, "Puerto prohibido")
@@ -1405,9 +1484,13 @@ def main():
             started = time.time()
             pos.call("POST", "cloud/link", {"address": test.nube.address, "link_code": test.link_code(),
                                             "notice_accepted": True}, timeout=180)
+            cut = test.cut_during_load(options.cortar_en) if options.cortar_en else None
             elapsed = pos.wait_synced(timeout=14400, label="la carga inicial con el historial")
-            test.note("historial-real", "carga_inicial", {"segundos": round(time.time() - started, 1),
-                                                          "espera": round(elapsed, 1)})
+            total = time.time() - started
+            result = {"segundos": round(total, 1), "espera": round(elapsed, 1), "corte": cut}
+            if cut:
+                result["segundos_sin_el_corte"] = round(total - cut["segundos_perdidos"], 1)
+            test.note("historial-real", "carga_inicial", result)
             log(f"Carga inicial con el historial: {time.time() - started:.1f} s")
             test.check_all("historial-real", legacy=True)
             test.compare_legacy("historial-real")
@@ -1416,7 +1499,7 @@ def main():
             for name in scenarios:
                 log(f"== Escenario {name}")
                 {"vincular": test.scenario_link, "dia": test.scenario_day, "respaldo": test.scenario_restore,
-                 "historial": test.scenario_history, "atraso": test.scenario_backlog,
+                 "historial": test.scenario_clean_history, "atraso": test.scenario_backlog,
                  "desvincular": test.scenario_unlink}[name]()
         log("PRUEBA CONTRA LA NUBE LOCAL: TODO BIEN")
     except Falla as error:
