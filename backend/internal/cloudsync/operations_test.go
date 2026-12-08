@@ -178,7 +178,7 @@ func TestUnlink(t *testing.T) {
 	if err != nil || !result.CloudUnlinked || result.AlreadyUnlinked || h.cloud.Linked(h.manager.ServerID()) {
 		t.Fatalf("desconectar: %+v %v", result, err)
 	}
-	if stored := h.store.get(); stored.LicenseDeliveredSHA256 != "" || stored.LastSyncAt != nil {
+	if stored := h.store.get(); stored.LicenseDeliveredSHA256 != "" || stored.LastContactAt != nil {
 		t.Fatalf("el estado propio no se limpió: %+v", stored)
 	}
 	// Si la nube ya la había cerrada (el dueño desde el portal), desconectar solo borra lo local.
@@ -209,7 +209,7 @@ func TestStatusView(t *testing.T) {
 	h.service.Cycle(context.Background())
 	view, err = h.service.Status(context.Background(), true)
 	if err != nil || view.State != StatePaused || view.Pause == nil || view.Pause.Reason != "unavailable" ||
-		view.LastError == nil || view.LastError.Code != "unavailable" || view.LastSyncAt == nil {
+		view.LastError == nil || view.LastError.Code != "unavailable" || view.LastAcceptedAt == nil {
 		t.Fatalf("en pausa: %+v %v", view, err)
 	}
 	if view.History.SentRecords != 3 || view.History.TotalRecords != 4 || view.History.Percent != 75 || view.History.Complete ||

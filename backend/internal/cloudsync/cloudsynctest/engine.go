@@ -97,6 +97,8 @@ func (engine *Engine) Link(_ context.Context, baseURL string, link engineapi.Lin
 	defer engine.mutex.Unlock()
 	engine.note("Link")
 	engine.state.Linked, engine.state.CloudURL, engine.state.Link = true, baseURL, link
+	// Como el real: una vinculación nueva empieza sin «Última sincronización».
+	engine.state.LastAcceptedAt = time.Time{}
 	engine.legacy = legacy
 	engine.startEpochLocked()
 	return nil
@@ -235,6 +237,8 @@ func (engine *Engine) Accepted(_ context.Context, batch *engineapi.Batch) error 
 	}
 	engine.queue[batch.Stream] = queue[1:]
 	engine.accepted = append(engine.accepted, fmt.Sprintf("%s:%d", batch.Stream, batch.Sequence))
+	// Como el real: el 200 de un lote es la «Última sincronización» (last_accepted_at).
+	engine.state.LastAcceptedAt = time.Now().UTC()
 	if batch.Complete {
 		engine.state.HistoryComplete = true
 		engine.checkpointAfterLoad = true

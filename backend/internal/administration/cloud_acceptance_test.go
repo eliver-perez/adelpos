@@ -232,7 +232,7 @@ func cloudRoutesScenario(t *testing.T, newEngine func(*pgxpool.Pool) cloudsync.E
 	upToDate := env.call(admin, "GET", "cloud/status", nil, 200, "")
 	history, _ := upToDate["history"].(map[string]any)
 	license, _ := upToDate["license"].(map[string]any)
-	if upToDate["state"] != cloudsync.StateUpToDate || upToDate["last_sync_at"] == nil || history["percent"] != float64(100) ||
+	if upToDate["state"] != cloudsync.StateUpToDate || upToDate["last_accepted_at"] == nil || history["percent"] != float64(100) ||
 		license["delivered"] != true {
 		t.Fatalf("al día: %v", upToDate)
 	}

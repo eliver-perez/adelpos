@@ -272,7 +272,7 @@ func checkStageN1CancellationLines(ctx context.Context, t *testing.T, pool *pgxp
 func checkStageN1PhaseE(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	var empty bool
-	if err := pool.QueryRow(ctx, `SELECT last_sync_at IS NULL AND last_contact_at IS NULL AND last_error_code IS NULL
+	if err := pool.QueryRow(ctx, `SELECT last_contact_at IS NULL AND last_error_code IS NULL
             AND last_error_message IS NULL AND last_error_at IS NULL AND paused_until IS NULL AND pause_reason IS NULL
             AND retry_attempts = 0 AND stopped_code IS NULL AND live_stopped_code IS NULL AND history_stopped_code IS NULL
             AND streams_stopped_epoch IS NULL
@@ -280,6 +280,15 @@ func checkStageN1PhaseE(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
             AND license_delivered_sha256 IS NULL AND license_rejected_sha256 IS NULL AND license_rejected_reason IS NULL
         FROM app.cloud_state`).Scan(&empty); err != nil || !empty {
 		t.Fatalf("estado del trabajo de envío: %v %v", empty, err)
+	}
+	// Una sola «Última sincronización»: last_accepted_at de la sección «Fase C», que escribe el motor con el 200 de un
+	// lote. La sección «Fase E» no agrega otra columna con lo mismo (N1-X-D1).
+	var lastColumns string
+	if err := pool.QueryRow(ctx, `SELECT string_agg(column_name::text, ',' ORDER BY column_name)
+        FROM information_schema.columns WHERE table_schema='app' AND table_name='cloud_state'
+            AND data_type='timestamp with time zone' AND column_name LIKE 'last\_%'`).Scan(&lastColumns); err != nil ||
+		lastColumns != "last_accepted_at,last_checkpoint_at,last_contact_at,last_error_at" {
+		t.Fatalf("las horas last_* de cloud_state: %q %v", lastColumns, err)
 	}
 	for name, statement := range map[string]string{
 		"intentos negativos":           "UPDATE app.cloud_state SET retry_attempts=-1",

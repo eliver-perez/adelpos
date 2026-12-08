@@ -45,9 +45,10 @@ type StatusView struct {
 	CloudURL       *string   `json:"cloud_url"`
 	DefaultAddress *string   `json:"default_address"`
 	Link           *LinkView `json:"link"`
-	// LastSyncAt es la «Última sincronización»: el último lote con 200. LastContactAt, la última respuesta de la nube.
-	LastSyncAt    *string `json:"last_sync_at"`
-	LastContactAt *string `json:"last_contact_at"`
+	// LastAcceptedAt es la «Última sincronización»: el último lote con 200 (last_accepted_at del motor, que lo escribe
+	// al confirmarlo). LastContactAt, la última respuesta de la nube.
+	LastAcceptedAt *string `json:"last_accepted_at"`
+	LastContactAt  *string `json:"last_contact_at"`
 	// History es el avance de la carga inicial («Cargando historial: 45 %»).
 	History HistoryView `json:"history"`
 	// PendingBatches son los lotes armados que esperan su 200.
@@ -196,10 +197,7 @@ func (service *Service) fillLocal(view *StatusView, engineState EngineState, sto
 		AccountName: engineState.Link.AccountName,
 		LinkedAt:    contract.FormatInstant(engineState.Link.LinkedAt),
 	}
-	view.LastSyncAt = optionalInstant(stored.LastSyncAt)
-	if view.LastSyncAt == nil && !engineState.LastAcceptedAt.IsZero() {
-		view.LastSyncAt = optionalInstant(&engineState.LastAcceptedAt)
-	}
+	view.LastAcceptedAt = optionalInstant(&engineState.LastAcceptedAt)
 	view.LastContactAt = optionalInstant(stored.LastContactAt)
 	view.History = HistoryView{
 		Started:      engineState.HistoryStarted,

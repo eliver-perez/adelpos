@@ -1294,7 +1294,8 @@ de este contrato (`openapi.json`) y Android no la usa. El contrato con la nube e
     guardada, termina en `/api/v1`) y `default_address` (la de la compilación: `https://cloud.sicrat.com` en la de
     desarrollo y `null` en la de producción).
   - `link` (`link_id`, `branch_name`, `account_name`, `linked_at`): «Conectado a _Cuenta — Sucursal_».
-  - `last_sync_at` («Última sincronización»: el último lote con `200`) y `last_contact_at`.
+  - `last_accepted_at` («Última sincronización»: el último lote con `200`, que el motor anota al confirmarlo) y
+    `last_contact_at` (la última respuesta `200` de la nube a cualquier llamada).
   - `history` (`started`, `sent_records`, `total_records`, `complete` y `percent`, entero de 0 a 100 calculado en Go):
     «Cargando historial: 45 %». `pending_batches` (`live`, `history`).
   - `pause` (`reason`, `until`): el envío espera (la nube no responde, `rate_limited`, `cloud_inactive`,

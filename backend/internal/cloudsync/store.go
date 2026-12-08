@@ -1,9 +1,10 @@
 package cloudsync
 
 // El estado propio del trabajo de envío (las columnas de la sección «Fase E» de la 0033 en app.cloud_state): la última
-// sincronización, el último error, la pausa con su motivo y la espera creciente, lo que dejó de enviarse, lo último que
-// dijo la nube y la entrega de la licencia. El resto de la fila (la vinculación, la época, las secuencias y la carga
-// inicial) es del motor. Vive en la base, como el del motor: al restaurar un respaldo vuelve el de entonces.
+// respuesta de la nube, el último error, la pausa con su motivo y la espera creciente, lo que dejó de enviarse, lo
+// último que dijo la nube y la entrega de la licencia. El resto de la fila (la vinculación, la época, las secuencias, la
+// carga inicial y la «Última sincronización», last_accepted_at) es del motor. Vive en la base, como el del motor: al
+// restaurar un respaldo vuelve el de entonces.
 
 import (
 	"context"
@@ -17,9 +18,8 @@ import (
 
 // syncState son las columnas de la sección «Fase E».
 type syncState struct {
-	// LastSyncAt es el último lote con 200 («Última sincronización», guía 1.3); LastContactAt, la última respuesta 200 de
-	// la nube a cualquier llamada.
-	LastSyncAt    *time.Time
+	// LastContactAt es la última respuesta 200 de la nube a cualquier llamada. La «Última sincronización» (el último lote
+	// con 200) es last_accepted_at del motor (EngineState.LastAcceptedAt), que la escribe al confirmar el lote.
 	LastContactAt *time.Time
 	// LastError es el último error de la nube o del envío: su código, el texto que mandó la nube (ya para mostrarse) y
 	// cuándo pasó.
@@ -75,13 +75,13 @@ func (store pgStore) Load(ctx context.Context) (syncState, error) {
 	defer cancel()
 	var state syncState
 	var cloud []byte
-	err := store.pool.QueryRow(ctx, `SELECT last_sync_at, last_contact_at, coalesce(last_error_code,''),
+	err := store.pool.QueryRow(ctx, `SELECT last_contact_at, coalesce(last_error_code,''),
             coalesce(last_error_message,''), last_error_at, paused_until, coalesce(pause_reason,''), retry_attempts,
             coalesce(stopped_code,''), coalesce(live_stopped_code,''), coalesce(history_stopped_code,''),
             coalesce(streams_stopped_epoch,''), cloud_status,
             clock_warning, quarantined_records, coalesce(license_delivered_sha256,''),
             coalesce(license_rejected_sha256,''), coalesce(license_rejected_reason,'')
-        FROM app.cloud_state`).Scan(&state.LastSyncAt, &state.LastContactAt, &state.LastErrorCode,
+        FROM app.cloud_state`).Scan(&state.LastContactAt, &state.LastErrorCode,
 		&state.LastErrorMessage, &state.LastErrorAt, &state.PausedUntil, &state.PauseReason, &state.RetryAttempts,
 		&state.StoppedCode, &state.LiveStoppedCode, &state.HistoryStoppedCode, &state.StoppedEpoch, &cloud, &state.ClockWarning,
 		&state.QuarantinedRecords, &state.LicenseDeliveredSHA256, &state.LicenseRejectedSHA256, &state.LicenseRejectedReason)
@@ -112,16 +112,16 @@ func (store pgStore) Save(ctx context.Context, state syncState) error {
 	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '"+storeLockTimeout+"'"); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE app.cloud_state SET last_sync_at=$1, last_contact_at=$2,
-            last_error_code=NULLIF($3,''), last_error_message=NULLIF($4,''), last_error_at=$5, paused_until=$6,
-            pause_reason=NULLIF($7,''), retry_attempts=$8, stopped_code=NULLIF($9,''), live_stopped_code=NULLIF($10,''),
-            history_stopped_code=NULLIF($11,''), streams_stopped_epoch=NULLIF($18,''), cloud_status=$12::jsonb,
+	_, err = tx.Exec(ctx, `UPDATE app.cloud_state SET last_contact_at=$1,
+            last_error_code=NULLIF($2,''), last_error_message=NULLIF($3,''), last_error_at=$4, paused_until=$5,
+            pause_reason=NULLIF($6,''), retry_attempts=$7, stopped_code=NULLIF($8,''), live_stopped_code=NULLIF($9,''),
+            history_stopped_code=NULLIF($10,''), streams_stopped_epoch=NULLIF($11,''), cloud_status=$12::jsonb,
             clock_warning=$13, quarantined_records=$14, license_delivered_sha256=NULLIF($15,''),
             license_rejected_sha256=NULLIF($16,''), license_rejected_reason=NULLIF($17,''), updated_at=now()`,
-		state.LastSyncAt, state.LastContactAt, state.LastErrorCode, truncate(state.LastErrorMessage, 500),
+		state.LastContactAt, state.LastErrorCode, truncate(state.LastErrorMessage, 500),
 		state.LastErrorAt, state.PausedUntil, state.PauseReason, state.RetryAttempts, state.StoppedCode,
-		state.LiveStoppedCode, state.HistoryStoppedCode, cloud, state.ClockWarning, state.QuarantinedRecords,
-		state.LicenseDeliveredSHA256, state.LicenseRejectedSHA256, state.LicenseRejectedReason, state.StoppedEpoch)
+		state.LiveStoppedCode, state.HistoryStoppedCode, state.StoppedEpoch, cloud, state.ClockWarning,
+		state.QuarantinedRecords, state.LicenseDeliveredSHA256, state.LicenseRejectedSHA256, state.LicenseRejectedReason)
 	if err != nil {
 		return err
 	}
