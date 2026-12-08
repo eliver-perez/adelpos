@@ -15,7 +15,11 @@ servidor de licencias es un puerto de loopback donde nadie escucha.
 Uso (todo en un directorio temporal; el servidor y su base se borran al terminar salvo --conservar):
 
     python3 scripts/nube-local-e2e.py --nube <carpeta de nube.sh> --trabajo <carpeta nueva> \
-        [--pg-port 55499] [--pg-password …] [--puerto 8730] [--escenarios vincular,dia,respaldo,historial,atraso,desvincular]
+        --servidor <bin/ad-el-pos-server> --license-test <bin/license-test> [--pg-port 55499] [--pg-password …] \
+        [--puerto 8730] [--escenarios vincular,dia,respaldo,historial,latencia,atraso,desvincular]
+
+    Por omisión corren todos menos «latencia» (la venta medida alternando la red). «atraso» y «latencia» se miden mejor
+    en un servidor nuevo: --escenarios vincular,atraso (con GODEBUG=gctrace=1 se informa también el montón de Go).
 
     # La carga inicial con un paquete del sistema anterior (la frase de paso por la entrada estándar):
     python3 scripts/nube-local-e2e.py --nube … --trabajo … --pg-port 55497 --historial-paquete <x.adelmig> \
