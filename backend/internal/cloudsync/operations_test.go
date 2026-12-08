@@ -256,3 +256,102 @@ func TestStatusView(t *testing.T) {
 		t.Fatalf("sin motor: %+v %v", view, err)
 	}
 }
+
+// La época nueva por indicación de soporte (POST cloud/new-epoch), con el motor simulado: sin vinculación no hace nada;
+// quita la parada de un flujo por sequence_conflict (y la de todo por epoch_superseded) y se vuelve a enviar desde 1
+// con la época nueva; con la vinculación cerrada en la nube no hace nada.
+func TestNewEpochBySupport(t *testing.T) {
+	h := newHarness(t, 1)
+	ctx := context.Background()
+	if _, err := h.service.NewEpoch(ctx); !errors.Is(err, ErrNotLinked) || len(h.engine.Calls()) != 0 {
+		t.Fatalf("sin vincular: %v %v", err, h.engine.Calls())
+	}
+	if _, err := New(Options{}).NewEpoch(ctx); !errors.Is(err, ErrDisabled) {
+		t.Fatalf("sin motor: %v", err)
+	}
+	h.link()
+	h.service.Cycle(ctx)
+	lastAccepted, _ := h.engine.State(ctx)
+	if lastAccepted.LastAcceptedAt.IsZero() || !lastAccepted.HistoryComplete {
+		t.Fatalf("la carga inicial: %+v", lastAccepted)
+	}
+
+	// sequence_conflict detiene live (por ejemplo, se restauró la carpeta de datos completa: la época no cambió).
+	conflict := true
+	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+		if request.Route == cloudtest.RouteBatches && request.Batch.Stream == contract.StreamLive && conflict {
+			return cloudtest.ErrorReply(409, "sequence_conflict", false, map[string]any{"stream": "live"})
+		}
+		return nil
+	})
+	h.engine.SetLiveToBuild(1)
+	h.service.Cycle(ctx)
+	if view, _ := h.service.Status(ctx, false); view.Stopped == nil || view.Stopped.Scope != "live" ||
+		view.Stopped.Code != "sequence_conflict" {
+		t.Fatalf("live detenido: %+v", view.Stopped)
+	}
+	previous, _ := h.engine.State(ctx)
+	conflict = false
+	result, err := h.service.NewEpoch(ctx)
+	if err != nil || len(result.Released) != 1 || result.Released[0] != (ReleasedStop{Scope: "live", Code: "sequence_conflict"}) ||
+		result.PreviousEpoch != previous.Epoch || result.Epoch == previous.Epoch || h.engine.Count("NewEpoch:"+EpochReasonSupport) != 1 {
+		t.Fatalf("época nueva: %+v %v", result, err)
+	}
+	if stored := h.store.get(); stored.LiveStoppedCode != "" || stored.StoppedEpoch != "" {
+		t.Fatalf("la parada siguió: %+v", stored)
+	}
+	view, _ := h.service.Status(ctx, false)
+	if view.Stopped != nil || view.State != StateSending || view.LastAcceptedAt == nil {
+		t.Fatalf("estado después de la época nueva: %+v", view)
+	}
+	if state, _ := h.engine.State(ctx); state.EpochReason != EpochReasonSupport || state.Epoch != result.Epoch {
+		t.Fatalf("motivo de la época: %+v", state)
+	}
+	before := len(h.cloud.Batches())
+	h.engine.SetLiveToBuild(1)
+	h.service.Cycle(ctx)
+	first := map[string]int64{}
+	for _, batch := range h.cloud.Batches()[before:] {
+		if batch.DataEpoch != result.Epoch {
+			t.Fatalf("un lote con otra época: %s", batch.DataEpoch)
+		}
+		if _, seen := first[batch.Stream]; !seen {
+			first[batch.Stream] = batch.Sequence
+		}
+	}
+	if first[contract.StreamLive] != 1 || first[contract.StreamHistory] != 1 || h.engine.PendingCount("live") != 0 {
+		t.Fatalf("con la época nueva no se envió desde 1: %v %v", first, h.sent())
+	}
+
+	// epoch_superseded deja de enviar del todo; la época nueva también la quita.
+	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+		if request.Route == cloudtest.RouteBatches {
+			return cloudtest.ErrorReply(409, "epoch_superseded", false, map[string]any{"current_epoch": "otra"})
+		}
+		return nil
+	})
+	h.engine.SetLiveToBuild(1)
+	h.service.Cycle(ctx)
+	if stored := h.store.get(); stored.StoppedCode != "epoch_superseded" {
+		t.Fatalf("epoch_superseded: %+v", stored)
+	}
+	h.cloud.SetHook(nil)
+	result, err = h.service.NewEpoch(ctx)
+	if err != nil || len(result.Released) != 1 || result.Released[0] != (ReleasedStop{Scope: "all", Code: "epoch_superseded"}) {
+		t.Fatalf("época nueva con epoch_superseded: %+v %v", result, err)
+	}
+	h.engine.SetLiveToBuild(1)
+	h.service.Cycle(ctx)
+	if view, _ := h.service.Status(ctx, false); h.store.get().StoppedCode != "" || view.State != StateUpToDate {
+		t.Fatalf("después de quitar epoch_superseded: %+v", view)
+	}
+
+	// La nube cerró la vinculación: una época nueva no serviría (hace falta otra clave) y no se empieza.
+	h.cloud.Unlink(h.manager.ServerID(), "by_owner")
+	h.engine.SetLiveToBuild(1)
+	h.service.Cycle(ctx)
+	if _, err := h.service.NewEpoch(ctx); !errors.Is(err, ErrNotLinked) || h.engine.Count("NewEpoch:"+EpochReasonSupport) != 2 {
+		t.Fatalf("con la vinculación cerrada en la nube: %v", err)
+	}
+	h.noFailures()
+}
