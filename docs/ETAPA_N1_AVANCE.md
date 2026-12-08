@@ -860,3 +860,109 @@ Con el motor simulado (antes de fusionar):
 - No hay una ruta para «época nueva por indicación de soporte» (`sequence_conflict` después de restaurar la carpeta de
   datos): hoy la salida es desconectar y vincular con otra clave (que empieza otra época). Si soporte la necesita, es un
   `POST cloud/new-epoch` pequeño sobre `Engine.NewEpoch`.
+
+---
+
+## Fase X: una sola «Última sincronización» y la época nueva por indicación de soporte
+
+Rama `etapa-n1-x` (con todo lo de la etapa fusionado). Dos ajustes pequeños sobre las fases C y E. Sin datos reales:
+todas las pruebas usan bases desechables del clúster aislado 127.0.0.1:55499 (etiqueta `fx`) y la nube simulada.
+
+### Qué se hizo (archivos)
+
+| Archivo                                                                                                                                                                                 | Qué                                                                                                                                                                                                                                                  |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backend/migrations/0033_nube_envio.sql`, sección «Fase E»                                                                                                                              | Sin `last_sync_at` (repetía `last_accepted_at` de la sección «Fase C»); el comentario dice que la «Última sincronización» es `last_accepted_at` y que soporte puede pedir una época nueva con `POST cloud/new-epoch`                                 |
+| `backend/internal/cloudsync/{store,worker,view}.go`                                                                                                                                     | El estado propio ya no guarda la última sincronización; el estado la toma de `EngineState.LastAcceptedAt` (que el motor escribe en `Accepted`, en la misma transacción que saca el lote). El campo de `GET cloud/status` se llama `last_accepted_at` |
+| `backend/internal/cloudsync/operations.go`                                                                                                                                              | `(*Service).NewEpoch(ctx) (*NewEpochResult, error)`, `EpochReasonSupport = "support_request"`, `ReleasedStop`                                                                                                                                        |
+| `backend/internal/cloudsync/cloudsynctest/engine.go`                                                                                                                                    | El motor simulado imita al real: anota `LastAcceptedAt` en `Accepted`, la limpia en `Link` y guarda `EpochReason` (`link`, `epoch_changed` o el motivo de `NewEpoch`)                                                                                |
+| `backend/internal/administration/cloud.go`                                                                                                                                              | Ruta `POST cloud/new-epoch {confirmed: true}` (`completeCloudNewEpoch`), auditoría `cloud.new_epoch` / `cloud.new_epoch_failed`                                                                                                                      |
+| `backend/internal/licensing/operations.go` (+ `operations_test.go`)                                                                                                                     | El comentario de la clase de `cloud/*` incluye la época nueva (ya era F7 por el prefijo); la fila en la prueba de clases                                                                                                                             |
+| `backend/internal/administration/license_gate_test.go`                                                                                                                                  | `POST cloud/new-epoch` en `localRoutes`                                                                                                                                                                                                              |
+| `backend/internal/httpapi/router.go` (+ `capability_n1_cloud_test.go`)                                                                                                                  | La ruta en el comentario de la capacidad `cloud-link-v1` (sin capacidad nueva)                                                                                                                                                                       |
+| Pruebas: `cloudsync/{operations_test,worker_test,store_integration_test,realengine_integration_test}.go`, `administration/cloud_acceptance_test.go`, `database/stagen1_upgrade_test.go` | Ver «Pruebas»                                                                                                                                                                                                                                        |
+| `docs/API_V1.md`                                                                                                                                                                        | `last_accepted_at` en el estado; `POST cloud/new-epoch` (qué hace, qué quita, respuesta, auditoría); su clase; `CLOUD_NOT_LINKED`                                                                                                                    |
+
+### Decisiones
+
+- **N1-X-D1 · Una sola «Última sincronización»: `last_accepted_at`.** La escribe el motor en `Accepted`, en la misma
+  transacción que saca el lote de la cola. Se quitó `last_sync_at` de la sección «Fase E» de la 0033 (no se ha aplicado
+  en ninguna instalación), del estado propio, del trabajo, de las pruebas y de `docs/API_V1.md`. El campo de
+  `GET cloud/status` también cambió de nombre, de `last_sync_at` a `last_accepted_at`, para que no queden dos nombres para lo mismo. Motivo: la
+  capacidad `cloud-link-v1` es nueva en 0.20.0 y todavía no tiene consumidores (la pantalla es de la N2).
+  - Consecuencia: un `200` de un lote que ya no está en la cola (una época nueva lo descartó) no mueve la última
+    sincronización.
+  - Al desconectar, el motor no limpia la columna, pero el estado sin vinculación no la muestra, y al vincular otra vez
+    `Engine.Link` la pone en `NULL`.
+  - La prueba de subida comprueba que las horas `last_*` de `cloud_state` son exactamente `last_accepted_at`,
+    `last_checkpoint_at`, `last_contact_at` y `last_error_at`.
+- **N1-X-D2 · `POST cloud/new-epoch {confirmed: true}`.**
+  - El permiso es `cloud.manage`, y en la tabla de la licencia es administración (F7, por el prefijo `cloud`).
+  - Va en `completeDeferred`, ya confirmada la transacción de la petición, con el turno local del envío y sin ningún
+    candado consultivo: no pide 7820148312, y el motor y el estado propio escriben `app.cloud_state` en sus
+    transacciones cortas del pool propio. Desde que empieza la época, lo local sigue con su propio plazo aunque la
+    petición se cancele.
+  - No llama a la red: despierta al trabajo.
+  - Usa el motivo `support_request` (queda en `epoch_reason`).
+  - Responde `{released, status}`.
+  - Se audita `cloud.new_epoch`, con `reason`, `previous_epoch`, `epoch` y `released`, o `cloud.new_epoch_failed`, con
+    `code`. Las épocas no son secretas (viajan en cada lote) y sirven para compararlas con la alerta `data_restored` de
+    la nube.
+  - No lleva capacidad nueva: entra en `cloud-link-v1`, que todavía no se publica.
+- **N1-X-D3 · Qué quita la época nueva.**
+  - Quita los flujos detenidos por `sequence_conflict` o `batch_id_conflict` (`live_stopped_code` y
+    `history_stopped_code`, con `streams_stopped_epoch`) y las paradas del programa en memoria, igual que
+    `sequence_gap`.
+  - Quita también **`epoch_superseded`** (`stopped_code`). La época nueva es una que la vinculación no vio, y con su
+    primer lote aceptado pasa a ser la vigente (contrato 11.3). Sin esto, la ruta empezaría una época que nunca se
+    enviaría. **Amplía N1-E-D9**: `epoch_superseded` duraba hasta vincular otra vez o desconectar, y ahora también
+    hasta una época nueva por indicación de soporte.
+  - Con `installation_not_linked` o `installation_unlinked` (la nube cerró la vinculación y hace falta otra clave), o
+    sin vinculación, responde `CLOUD_NOT_LINKED` sin cambiar nada (ni la semilla).
+  - No exige que haya una parada: soporte puede pedirla antes, por ejemplo justo después de restaurar la carpeta de
+    datos.
+
+### Pruebas (resultados reales)
+
+- `iso.sh … fx ./internal/cloudsync` (24 pruebas): ok.
+  - `TestNewEpochBySupport` (motor simulado): sin vincular, `ErrNotLinked` sin tocar el motor. Con live detenido por
+    `sequence_conflict`, devuelve `released` `live:sequence_conflict` y la época cambia con el motivo `support_request`.
+    El estado queda `sending` sin parada y con la última sincronización, y el ciclo siguiente envía live y la carga
+    inicial desde la secuencia 1 con la época nueva. Con `epoch_superseded`, lo quita y el envío queda al día. Con la
+    vinculación cerrada en la nube, `ErrNotLinked` sin época nueva.
+  - `TestRealEngineNewEpochBySupport` (motor real y nube simulada): se simula restaurar la carpeta de datos completa
+    regresando `live_next_sequence` a 1. La nube simulada responde `sequence_conflict` por sus propias reglas y live
+    se detiene. Con otra conexión que tiene el candado 7820148312, `NewEpoch` termina sin esperarlo y quita la parada:
+    época nueva con el motivo `support_request`, cola vacía, secuencias en 1 y la misma `last_accepted_at`. El ciclo
+    siguiente manda todo desde 1 con la época nueva, incluida la venta del lote descartado. Termina al día, con una
+    `last_accepted_at` nueva y sin cuarentena ni firmas fallidas.
+  - `TestPostgresStoreAndLock`: el estado propio guarda y lee todas sus columnas (también `streams_stopped_epoch`) y
+    nunca toca `last_accepted_at`.
+- `iso.sh … fx ./internal/administration -run 'Cloud'`: ok (6 pruebas). `TestCloudRoutes` (motor simulado) y
+  `TestCloudRoutesWithTheRealEngine` comprueban lo siguiente:
+  - `POST cloud/new-epoch` responde 405 con GET, 400 sin `confirmed`, 403 sin el permiso (auditado como denegación) y
+    409 `CLOUD_NOT_LINKED` sin vinculación (auditado como `cloud.new_epoch_failed`, sin época nueva).
+  - Con live detenido por `sequence_conflict` responde 200, con `released` y el estado `sending` sin parada y con
+    `last_accepted_at`. La auditoría lleva el motivo, las dos épocas y el código. Después del ciclo el envío queda
+    `up_to_date` y el último lote lleva la época nueva.
+  - Después de desconectar responde 409.
+  - `TestCloudRoutesWithoutTheEngine` responde 503 `CLOUD_NOT_AVAILABLE`.
+- `iso.sh … fx ./internal/database` (paquete completo, con `TestStageN1Upgrade`): ok.
+- `iso.sh … fx ./internal/apicontract`: ok. `iso.sh … fx ./internal/licensing`: ok. `iso.sh … fx ./internal/httpapi`:
+  ok. `iso.sh … fx ./cmd/ad-el-pos-server`: ok.
+- Unitarias: `./internal/administration` (con `TestEveryOperationHasItsLicenseClass`), `./internal/licensing`,
+  `./internal/httpapi` y `./internal/cloudsync`: ok.
+- `gofmt`, `go vet ./...`, `go vet -tags=integration` de los paquetes tocados, `GOOS=windows GOARCH=amd64 go build ./...`
+  y `go vet` para Windows (también `-tags=integration`) de los paquetes tocados: ok. `./scripts/dev.sh format` y
+  `format-check`: ok.
+
+### No comprobado
+
+- La nube real: la nube simulada no implementa `epoch_superseded` ni la alerta `data_restored`. Que la época nueva
+  pase a ser la vigente después de `epoch_superseded` sale del contrato (11.3), no de una prueba contra la nube.
+- Dos procesos con la misma base. Un ciclo de otro proceso que guarde su estado viejo justo después podría devolver
+  `epoch_superseded`. Las paradas de flujo se quitan solas en el ciclo siguiente, por `streams_stopped_epoch`.
+- Si el motor empieza la época pero el estado propio no se puede guardar, la ruta responde un error (y lo audita como
+  fallido) aunque la época ya empezó. Las paradas de flujo se quitan solas en el ciclo siguiente; `epoch_superseded`
+  no.
+- La pantalla (N2) y Windows (solo se compiló y se revisó con `vet`).
