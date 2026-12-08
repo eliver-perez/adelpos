@@ -192,6 +192,8 @@ type fakeRecords struct {
 	requested [][]string
 	// legacy dice si LegacyCheckpoint arma su corte.
 	legacy bool
+	// check, si no es nil, se llama con la transacción de cada corte antes de armarlo (en la instantánea del armado).
+	check func(ctx context.Context, tx pgx.Tx) error
 }
 
 func (f *fakeRecords) UnitCancellations(ctx context.Context, tx pgx.Tx, ids []string) ([]contract.Record, error) {
@@ -288,6 +290,11 @@ func (f *fakeRecords) checkpointRecord(ctx context.Context, tx pgx.Tx, takenAt t
 }
 
 func (f *fakeRecords) Checkpoint(ctx context.Context, tx pgx.Tx, takenAt time.Time, countTypes []string) (contract.Record, error) {
+	if f.check != nil {
+		if err := f.check(ctx, tx); err != nil {
+			return contract.Record{}, err
+		}
+	}
 	f.mu.Lock()
 	f.requested = append(f.requested, slices.Clone(countTypes))
 	types := append([]string{"sales_recognitions", "payments", "payment_refunds", "cash_movements"}, f.extra...)
@@ -362,7 +369,9 @@ type sentRecord struct {
 
 // cloudSim es una nube simulada: aplica los lotes en orden con las reglas del contrato (8.4, 8.5 y 11.4), revisa cada
 // registro como la nube (CheckRecord: sin cuarentena ni columnas descartadas) y compara cada corte con lo que tiene
-// aplicado hasta su posición en el lote (12.3 y 12.4).
+// aplicado hasta su posición en el lote (12.3 y 12.4). Un lote repetido (el mismo batch_id con los mismos bytes: un 200
+// perdido) no se aplica otra vez; con otros bytes, la prueba falla. Por live, la versión de un registro que cambia crece
+// siempre y nunca se repite con otro contenido (8.5).
 type cloudSim struct {
 	t  *testing.T
 	mu sync.Mutex
@@ -377,6 +386,11 @@ type cloudSim struct {
 	checkpoints []checkpointResult
 	batches     int
 	applied     []appliedBatch
+	// bodies son los cuerpos de los lotes aplicados por batch_id; duplicates, los repetidos que no se aplicaron.
+	bodies     map[string]string
+	duplicates int
+	// liveLast es la última versión y el contenido de cada registro que llegó por live en la época.
+	liveLast map[simKey]simRecord
 }
 
 // appliedBatch es un lote aplicado, con las posiciones de salida que guardaba la cola.
@@ -397,7 +411,8 @@ type checkpointResult struct {
 }
 
 func newCloudSim(t *testing.T) *cloudSim {
-	return &cloudSim{t: t, last: map[string]int64{}, records: map[simKey]simRecord{}, historyHits: map[simKey]int{}}
+	return &cloudSim{t: t, last: map[string]int64{}, records: map[simKey]simRecord{}, historyHits: map[simKey]int{},
+		bodies: map[string]string{}, liveLast: map[simKey]simRecord{}}
 }
 
 // apply aplica un lote aceptado.
@@ -413,10 +428,19 @@ func (s *cloudSim) apply(batch *Batch, positions []int64) {
 		parsed.DataEpoch != batch.Epoch || len(parsed.Records) != batch.RecordCount {
 		s.t.Fatalf("el lote de la cola no coincide con su cuerpo: %+v", batch)
 	}
+	if body, seen := s.bodies[parsed.BatchID]; seen {
+		if body != string(batch.Body) {
+			s.t.Fatalf("el lote %s volvió con otros bytes", parsed.BatchID)
+		}
+		s.duplicates++
+		return
+	}
+	s.bodies[parsed.BatchID] = string(batch.Body)
 	if parsed.DataEpoch != s.epoch {
 		s.epoch = parsed.DataEpoch
 		s.last = map[string]int64{}
 		s.historyHits = map[simKey]int{}
+		s.liveLast = map[simKey]simRecord{}
 		s.complete = false
 	}
 	if parsed.Sequence != s.last[parsed.Stream]+1 {
@@ -453,6 +477,12 @@ func (s *cloudSim) apply(batch *Batch, positions []int64) {
 			if record.Version != 1 {
 				s.t.Fatalf("la carga inicial manda %s %s con versión %d", record.Type, record.ID, record.Version)
 			}
+		} else if rt := contract.LookupRecordType(record.Type); rt != nil && rt.Mutable {
+			if previous, found := s.liveLast[key]; found && record.Version <= previous.version {
+				s.t.Fatalf("%s %s llegó por live con la versión %d después de la %d", record.Type, record.ID, record.Version,
+					previous.version)
+			}
+			s.liveLast[key] = simRecord{version: record.Version, deleted: record.Deleted, data: string(record.Data)}
 		}
 		current, found := s.records[key]
 		if !found || current.epoch != s.epoch || record.Version > current.version {
