@@ -380,26 +380,50 @@ class Pos:
     def outbox_rows(self):
         return int(self.scalar("SELECT count(*) FROM app.cloud_outbox"))
 
+    def local_state(self):
+        """El estado del envío leído de la base de prueba. Se consulta esto y no GET cloud/status en cada vuelta:
+        esa ruta pregunta a la nube cada vez (desafío y estado firmados) y comparte con el envío el límite de
+        desafíos por minuto de la nube (contrato 16.2); consultarla cada segundo frenaría la carga con rate_limited."""
+        row = self.sql(
+            "SELECT link_id IS NOT NULL, history_completed_at IS NOT NULL, history_sent_records, "
+            "coalesce(history_total_records, 0), coalesce(pause_reason, ''), coalesce(stopped_code, ''), "
+            "coalesce(last_error_code, ''), checkpoint_after_history, coalesce(live_stopped_code, '') || "
+            "coalesce(history_stopped_code, ''), (SELECT count(*) FROM app.cloud_batches), "
+            "(SELECT count(*) FROM app.cloud_outbox) FROM app.cloud_state")[0]
+        return {"linked": row[0] == "t", "complete": row[1] == "t", "sent": int(row[2]), "total": int(row[3]),
+                "pause": row[4], "stopped": row[5], "error": row[6], "checkpoint_pending": row[7] == "t",
+                "stream_stopped": row[8], "batches": int(row[9]), "outbox": int(row[10])}
+
+    def wait_state(self, condition, timeout, label):
+        deadline = time.time() + timeout
+        state = None
+        while time.time() < deadline:
+            state = self.local_state()
+            if condition(state):
+                return state
+            time.sleep(1)
+        raise Falla(f"{label}: el envío no llegó al estado esperado: {state}")
+
     def wait_synced(self, timeout=600, label="", extra=None):
-        """Espera a que el envío esté al día: carga inicial completa, sin lotes pendientes, salida vacía y la nube
-        con la misma cantidad de registros dos veces seguidas."""
+        """Espera a que el envío esté al día: carga inicial completa, sin lotes pendientes, la salida vacía y sin
+        corte posterior pendiente, dos veces seguidas; al final, una sola consulta de GET cloud/status."""
         started = time.time()
         deadline = started + timeout
         quiet = 0
+        state = None
         while time.time() < deadline:
-            status = self.call("GET", "cloud/status", timeout=90)
-            pending = status.get("pending_batches") or {}
-            history = status.get("history") or {}
-            done = (status.get("state") == "up_to_date" and not pending.get("live") and not pending.get("history")
-                    and history.get("complete") and self.outbox_rows() == 0 and (extra is None or extra()))
+            state = self.local_state()
+            done = (state["linked"] and state["complete"] and not state["batches"] and not state["outbox"]
+                    and not state["checkpoint_pending"] and not state["stopped"] and not state["stream_stopped"]
+                    and (extra is None or extra()))
             quiet = quiet + 1 if done else 0
             if quiet >= 2:
-                return time.time() - started
+                elapsed = time.time() - started
+                status = self.call("GET", "cloud/status", timeout=90)
+                check(status.get("state") == "up_to_date", f"{label}: el estado dice {status.get('state')}")
+                return elapsed
             time.sleep(1)
-        status = self.call("GET", "cloud/status", timeout=90)
-        raise Falla(f"El envío no quedó al día {label}: estado {status.get('state')}, pendientes "
-                    f"{status.get('pending_batches')}, pausa {status.get('pause')}, error {status.get('last_error')}, "
-                    f"detenido {status.get('stopped')}")
+        raise Falla(f"El envío no quedó al día {label}: {state}")
 
 
 # --- Operación del restaurante por la API real ------------------------------------------------------------------------
@@ -621,6 +645,9 @@ def reception(nube, branch_id):
         "WHERE type='excluded_columns_dropped'")[0]
     checkpoints = dict(nube.sql("SELECT result, count(*) FROM facts.checkpoints WHERE branch_id = :'p1'::uuid "
                                 "GROUP BY 1", branch_id))
+    tables = nube.sql("SELECT CASE WHEN t->>'batch_id' IS NULL THEN 'tablas' ELSE 'tablas_del_historial' END, "
+                      "t->>'result', count(*) FROM facts.checkpoints c, jsonb_array_elements(c.detail->'tables') t "
+                      "WHERE c.branch_id = :'p1'::uuid GROUP BY 1, 2", branch_id)
     alerts = dict(nube.sql("SELECT type, count(*) FROM ops.alerts WHERE branch_id = :'p1'::uuid OR branch_id IS NULL "
                            "GROUP BY 1", branch_id))
     batches = nube.sql(
@@ -631,6 +658,7 @@ def reception(nube, branch_id):
         "alertas_columnas_descartadas": int(dropped_alerts),
         "columnas_descartadas": int(dropped_columns),
         "cortes": {key: int(value) for key, value in checkpoints.items()},
+        "cortes_por_tabla": {f"{kind} {result}": int(count) for kind, result, count in tables},
         "alertas": {key: int(value) for key, value in alerts.items()},
         "lotes": {row[0]: {"lotes": int(row[1]), "registros": int(row[2]), "cuarentena": int(row[3]),
                            "bytes_comprimidos": int(row[4])} for row in batches},
@@ -642,6 +670,8 @@ def check_reception(result, pos=None):
     check(result["columnas_descartadas"] == 0 and result["alertas_columnas_descartadas"] == 0,
           "La nube descartó columnas excluidas")
     check(not result["cortes"].get("mismatch"), f"Cortes de control que no cuadran: {result['cortes']}")
+    check(not any(key.endswith(" mismatch") for key in result["cortes_por_tabla"]),
+          f"Tablas de los cortes que no cuadran: {result['cortes_por_tabla']}")
     for name in ("control_mismatch", "record_quarantined", "record_changed_same_version", "batch_id_conflict",
                  "excluded_columns_dropped"):
         check(not result["alertas"].get(name), f"Alerta inesperada en la nube: {name}")
@@ -839,21 +869,14 @@ class Prueba:
         check(code_status == 409 and error.get("code") == "CLOUD_OTHER_ENVIRONMENT",
               f"Otro entorno: se esperaba 409 CLOUD_OTHER_ENVIRONMENT y llegó {code_status} {error.get('code')}")
         check(other.received == [("GET", "/api/health")], f"La nube de otro entorno recibió {other.received}")
-        before = pos.log_events("cloud_linked")
         status = pos.call("POST", "cloud/link", {"address": self.nube.address, "link_code": code,
                                                  "notice_accepted": True}, timeout=180)
         check(status.get("linked"), "No quedó vinculada")
         log("Vinculada con la misma clave después del rechazo por otro entorno (la clave no se gastó)")
         # Sin «cloud»: la carga inicial espera (cloud_inactive).
-        deadline = time.time() + 120
-        paused = None
-        while time.time() < deadline:
-            status = pos.cloud_status()
-            if (status.get("pause") or {}).get("reason") == "cloud_inactive":
-                paused = status
-                break
-            time.sleep(1)
-        check(paused, f"Sin la función cloud el envío no quedó en pausa: {status.get('state')} {status.get('pause')}")
+        pos.wait_state(lambda state: state["pause"] == "cloud_inactive", 120, "Sin la función cloud")
+        paused = pos.cloud_status()
+        check((paused.get("pause") or {}).get("reason") == "cloud_inactive", "El estado no dice cloud_inactive")
         accepted = len(pos.log_events("cloud_batch_accepted"))
         check(accepted == 0, "Se aceptó un lote sin la función cloud")
         self.note("vincular", "otro_entorno", {"codigo": error.get("code"), "peticiones_a_esa_direccion": len(other.received)})
@@ -928,13 +951,8 @@ class Prueba:
         return values
 
     def wait_paused(self, timeout=150):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            status = self.pos.cloud_status()
-            if status.get("pause") or status.get("last_error"):
-                return status
-            time.sleep(1)
-        raise Falla("El envío no registró la nube caída")
+        state = self.pos.wait_state(lambda state: state["pause"] or state["error"], timeout, "La nube caída")
+        return {"pausa": state["pause"], "ultimo_error": state["error"], "lotes_pendientes": state["batches"]}
 
     def scenario_day(self):
         pos, shop, nube = self.pos, self.shop, self.nube
@@ -955,11 +973,11 @@ class Prueba:
         self.day_operations("Caída")
         latency["caida"] = self.measure(sample)
         down = self.wait_paused()
-        pending_down = pos.cloud_status()["pending_batches"]
+        status = pos.cloud_status()
         nube.mode("api-iniciar")
         resumed = pos.wait_synced(timeout=900, label="después de la nube caída")
-        self.note("red", "caida", {"pausa": down.get("pause"), "ultimo_error": (down.get("last_error") or {}).get("code"),
-                                   "lotes_pendientes": pending_down, "segundos_hasta_al_dia": round(resumed, 1)})
+        self.note("red", "caida", dict(down, estado=status.get("state"), pausa_estado=status.get("pause"),
+                                       segundos_hasta_al_dia=round(resumed, 1)))
         log(f"Nube caída: retomó y quedó al día en {resumed:.1f} s")
         # Conexión cortada (connection reset) a media operación.
         nube.mode("cortar")
@@ -1140,9 +1158,9 @@ class Prueba:
                     break
                 time.sleep(0.2)
             nube.mode("api-detener")
-            status = pos.cloud_status()
-            check(not status["history"]["complete"], "La carga inicial terminó antes de cortar la conexión")
-            cut_at = dict(status["history"])
+            state = pos.local_state()
+            check(not state["complete"], "La carga inicial terminó antes de cortar la conexión")
+            cut_at = {"enviados": state["sent"], "total": state["total"], "lotes_pendientes": state["batches"]}
             time.sleep(40)
             nube.mode("api-iniciar")
             self.note(scenario, "corte_a_media_carga", {"historial_al_cortar": cut_at})
@@ -1180,17 +1198,16 @@ class Prueba:
         devuelve cuándo retomó el envío (el primer lote aceptado después) y los segundos perdidos."""
         pos, nube = self.pos, self.nube
         deadline = time.time() + 7200
-        status = None
-        while time.time() < deadline:
-            status = pos.cloud_status()
-            if status["history"]["complete"] or status["history"]["percent"] >= percent:
-                break
-            time.sleep(1)
-        check(not status["history"]["complete"], "La carga inicial terminó antes de cortar la conexión")
+        state = pos.wait_state(lambda state: state["complete"] or (state["total"] and
+                                                                  state["sent"] * 100 >= percent * state["total"]),
+                               7200, "La carga inicial")
+        check(not state["complete"], "La carga inicial terminó antes de cortar la conexión")
         accepted = len(pos.log_events("cloud_batch_accepted"))
         cut_at = time.time()
         nube.mode("api-detener")
-        at_cut = dict(pos.cloud_status()["history"])
+        state = pos.local_state()
+        at_cut = {"enviados": state["sent"], "total": state["total"],
+                  "percent": int(state["sent"] * 100 / state["total"])}
         time.sleep(seconds)
         nube.mode("api-iniciar")
         back = time.time()
@@ -1309,14 +1326,9 @@ class Prueba:
         nube.admin("desvincular", "--sucursal", self.branch_id)
         account_id = shop.account("Después de desvincular", "Mesa 10", [shop.line("soda", 1)])
         shop.pay(account_id, "cash", "total", received="50")
-        deadline = time.time() + 180
-        status = None
-        while time.time() < deadline:
-            status = pos.cloud_status()
-            if status.get("state") == "stopped":
-                break
-            time.sleep(1)
-        check(status and status.get("state") == "stopped", f"El POS no dejó de enviar: {status and status.get('state')}")
+        pos.wait_state(lambda state: state["stopped"], 180, "Desvincular desde la nube")
+        status = pos.cloud_status()
+        check(status.get("state") == "stopped", f"El POS no dejó de enviar: {status.get('state')}")
         stopped = status.get("stopped") or {}
         check(stopped.get("code") == "installation_unlinked", f"El estado no dice que se desvinculó: {stopped}")
         time.sleep(3 * int(self.options.intervalo.rstrip("s") or 5))
