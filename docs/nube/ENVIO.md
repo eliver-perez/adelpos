@@ -384,6 +384,12 @@ El detalle (cuerpos, respuestas, códigos y auditoría) está en [API_V1.md](../
   clave. Ninguna toma un candado consultivo ni pide 7820148312, y su transacción no escribe `app.cloud_state`.
 - **El permiso `cloud.manage`** («Administrar Reportes en línea», N1-E-D4): solo el rol Administrador de fábrica (0033,
   sección «Fase E», y el asistente), en «Terminales y sistema». Lo piden las cuatro rutas, también el estado.
+- **El estado consulta la nube con moderación** (`cloudsync/remotestatus.go`, N1-Y-D1): cada `GET /api/v1/status` gasta
+  un desafío del mismo límite que los lotes (contrato 16.2), así que `GET cloud/status` reutiliza la respuesta 30 s (un
+  error, 10 s o su `Retry-After` hasta un minuto), en la memoria del proceso y por vinculación y época, con su hora en
+  `remote_checked_at`. Una sola consulta a la vez: las llamadas que llegan mientras tanto esperan la misma. Vincular,
+  desconectar y la época nueva la olvidan. Lo local se lee siempre, y `cloud` y `clock` son los de la respuesta más
+  reciente (la del trabajo o la de la consulta).
 - **La clase en la tabla de la licencia** (`licensing/operations.go`): el estado es una lectura (F6); vincular,
   desconectar y la época nueva son administración (F7). El envío en segundo plano no pasa por la puerta ni ocupa cupo.
 - **La capacidad `cloud-link-v1`** en `GET version` (N1-E-D5). Las rutas son del escritorio: no van en `openapi.json`.
@@ -407,12 +413,23 @@ desechable por paquete: **un paquete por invocación** (dos en la misma base se 
 | `internal/operations`                                       | `TestStageN1CancellationHistory` (los tres caminos); `TestStageN1TriggerCost` (opcional, `ADEL_N1_TRIGGER_COST=1`)                                                                                                                                                                                                                                                                    |
 | `internal/cloudsync/engine`                                 | Exactitud con escritores concurrentes (nada se pierde ni se repite), la carga mientras se opera, los cortes cuadran, el `ctid` contra la llave en `devices`, la época al restaurar con `pg_dump`/`pg_restore`, el recorrido por partes con reinicios y `200` perdidos, que el motor no toma candados; la medición de memoria (opcional, `ADEL_N1_PAUSE_RECORDS`, `ADEL_N1_PAUSE_PAD`) |
 | `internal/cloudsync/records`                                | `unit_cancellation` contra «Modificaciones de cantidades» y «Productos cancelados»; `open_accounts` contra «En curso»; el corte contra conteos y sumas a mano; la hora del corte diario                                                                                                                                                                                               |
-| `internal/cloudsync`                                        | El trabajo y la tabla de respuestas con el motor simulado y la nube simulada; de punta a punta con el motor real (`TestRealEngine*`); la nube colgada sin retrasar una venta; volver a vincular sin ventana; la época nueva por soporte                                                                                                                                               |
+| `internal/cloudsync`                                        | El trabajo y la tabla de respuestas con el motor simulado y la nube simulada; de punta a punta con el motor real (`TestRealEngine*`); la nube colgada sin retrasar una venta; volver a vincular sin ventana; la época nueva por soporte; el estado reutiliza su consulta a la nube                                                                                                    |
 | `internal/administration` (`cloud_acceptance_test.go`)      | Las rutas `cloud/*` con el motor simulado, con el real y sin motor: permiso, auditoría, otro entorno sin gastar la clave, ninguna transacción abierta durante la red                                                                                                                                                                                                                  |
 | `internal/legacyimport` (`cloud_epoch_integration_test.go`) | La importación cambia la época; una que falla, no                                                                                                                                                                                                                                                                                                                                     |
 
 En cada cambio de Go del envío: `gofmt`, `go vet ./...`, `GOOS=windows GOARCH=amd64 go build ./...` y `GOOS=windows go
 vet` de los paquetes tocados (también con `-tags=integration`).
+
+**Contra la nube local** (Fase F, opcional y nunca en una suite): `scripts/nube-local-e2e.py` arranca el servidor Go
+compilado en `test_mode`, con una base `adel_pos_test_*` en un clúster aislado y licencias de `license-test`, y lo hace
+hablar con la nube local por sus rutas `cloud/*` y su trabajo de envío; la operación va por la API real. La nube local
+es un clon del repositorio de ADEL POS Cloud manejado con su `nube.sh`, en sus propios puertos (su clúster y su API en
+loopback, nunca los de AD-EL POS); el guion se niega a una nube que no sea de loopback y a los puertos prohibidos
+(55432, 55710, 8181 y 8443). Escenarios: `vincular`, `dia`, `respaldo`, `historial`, `latencia`, `atraso`,
+`desvincular` e `historial-paquete`; el uso, en su encabezado y en la Fase F del avance. Para no esperar cinco minutos
+por ciclo, el servidor de prueba lee `ADEL_TEST_CLOUD_INTERVAL` (**solo con `test_mode`**; una duración de 1 s a 5 min):
+acorta solo la espera entre ciclos sin nada pendiente; la espera creciente, `Retry-After` y las pausas de una hora no
+cambian. El guion sondea el avance en la base de prueba, no con `GET cloud/status`.
 
 ---
 
@@ -476,3 +493,19 @@ disparador. Por eso la carga lee todo por su llave (sugerencia 1).
   La migración 0033 se aplica a la instalación real con ese `.pkg`.
 - **Lo «No comprobado»** de cada fase está en el [avance](../ETAPA_N1_AVANCE.md): entre otros, el costo y la memoria en
   una computadora de restaurante y en Windows, y leer por llave una tabla muy grande que solo se agrega.
+
+**Para la N2 y la nube** (lo que encontró la Fase F contra la nube local; ningún defecto del envío):
+
+- **El estado se consulta con moderación.** `GET cloud/status` consulta la nube, y cada consulta gasta un desafío del
+  límite que comparten los lotes (60 por minuto por dirección): consultado cada segundo, la carga inicial bajó a 5–12
+  lotes por minuto por las respuestas `429`. Ahora reutiliza su consulta 30 s (§10), pero la pantalla de la N2 no
+  necesita pedirlo más seguido que al abrir y cada 30–60 s, o con un botón.
+- **El ritmo de la carga inicial lo marca el límite de desafíos** de la nube, no AD-EL POS: unos 75 lotes por minuto
+  (unos 5400 registros por segundo con el historial real; la nube tarda unos 0.26 s por lote). Los `429` son normales y
+  el envío espera cada `Retry-After`.
+- **«Turnos de caja» agrupa por la fecha comercial del turno**: la fecha de apertura sin la hora de inicio del día
+  (diseño de la etapa 7), así que un turno que pasa de la medianoche cae en otro día que el periodo. `business_date` de
+  `cash_shifts` viaja a la nube, que puede agrupar igual. Las demás cifras (ventas, cobros, cortes, cancelaciones) son
+  por instante y cuadran con el día comercial.
+- **El IVA del historial anterior llega con 4 decimales** (la escala de su columna): un reporte de la nube debe sumar
+  primero y redondear al final, como AD-EL POS, para dar los mismos centavos.

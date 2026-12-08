@@ -248,6 +248,29 @@ func cloudRoutesScenario(t *testing.T, newEngine func(*pgxpool.Pool) cloudsync.E
 		t.Fatalf("al día: %v", upToDate)
 	}
 
+	// La parte remota del estado se reutiliza (N1-Y-D1): muchas llamadas seguidas hacen una sola consulta a la nube por
+	// intervalo, con su hora en remote_checked_at; el objeto «cloud» es el más reciente (el de la licencia entregada,
+	// no el de la consulta guardada); al vencer, otra consulta.
+	queried := nube.Count(cloudtest.RouteStatus)
+	for range 5 {
+		again := env.call(admin, "GET", "cloud/status", nil, 200, "")
+		cloudNow, _ := again["cloud"].(map[string]any)
+		if again["remote_checked_at"] == nil || again["remote_checked_at"] != paused["remote_checked_at"] || cloudNow["active"] != true {
+			t.Fatalf("estado reutilizado: %v", again)
+		}
+	}
+	if nube.Count(cloudtest.RouteStatus) != queried {
+		t.Fatalf("llamadas seguidas consultaron a la nube: %d", nube.Count(cloudtest.RouteStatus)-queried)
+	}
+	clock.Advance(cloudsync.RemoteStatusReuse)
+	refreshed := env.call(admin, "GET", "cloud/status", nil, 200, "")
+	refreshedRemote, _ := refreshed["remote"].(map[string]any)
+	refreshedCloud, _ := refreshedRemote["cloud"].(map[string]any)
+	if nube.Count(cloudtest.RouteStatus) != queried+1 || refreshed["remote_checked_at"] == paused["remote_checked_at"] ||
+		refreshedCloud["active"] != true {
+		t.Fatalf("al vencer: %v", refreshed)
+	}
+
 	// sequence_conflict detiene live (por ejemplo, se restauró la carpeta de datos completa); soporte pide una época
 	// nueva: la parada se quita, se audita (las dos épocas y lo que se quitó) y todo se vuelve a mandar con ella.
 	nube.SetHook(func(request cloudtest.Request) *cloudtest.Reply {

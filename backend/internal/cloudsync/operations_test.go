@@ -247,15 +247,17 @@ func TestStatusView(t *testing.T) {
 	if view, _ := h.service.Status(context.Background(), false); !view.Delayed || view.DelayedSince == nil || view.Remote != nil {
 		t.Fatalf("transacción larga: %+v", view)
 	}
-	// La nube caída al consultar: se responde lo local con el error.
+	// La nube caída al consultar (ya vencida la respuesta guardada): se responde lo local con el error y su hora.
 	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
 		if request.Route == cloudtest.RouteStatus {
 			return cloudtest.ErrorReply(500, "internal_error", true, nil)
 		}
 		return nil
 	})
+	h.clock.Advance(RemoteStatusReuse)
 	if view, err := h.service.Status(context.Background(), true); err != nil || view.Remote != nil || view.RemoteError == nil ||
-		view.RemoteError.Code != "internal_error" {
+		view.RemoteError.Code != "internal_error" || view.RemoteError.At == nil || view.RemoteCheckedAt == nil ||
+		*view.RemoteError.At != *view.RemoteCheckedAt {
 		t.Fatalf("estado con la nube caída: %+v %v", view, err)
 	}
 	// Dejó de enviar: la nube cerró la vinculación.

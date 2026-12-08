@@ -176,6 +176,8 @@ func (service *Service) adoptLink(ctx context.Context, baseURL string, link clie
 	if err != nil {
 		return nil, err
 	}
+	// Otra vinculación (y otra época): lo guardado de GET /status para la pantalla ya no aplica.
+	service.forgetRemoteStatus()
 	result := &LinkResult{BaseURL: baseURL, NewEpoch: newEpoch}
 	if newEpoch {
 		service.logger.Info("cloud_link_new_epoch")
@@ -290,6 +292,7 @@ func (service *Service) Unlink(ctx context.Context, force bool) (*UnlinkResult, 
 	if err := service.engine.Unlink(local); err != nil {
 		return nil, err
 	}
+	service.forgetRemoteStatus()
 	if err := removeLinkFile(service.options.LinkFile); err != nil {
 		service.logger.Warn("cloud_link_file_not_removed", "reason", err.Error())
 	}
@@ -362,6 +365,7 @@ func (service *Service) NewEpoch(ctx context.Context) (*NewEpochResult, error) {
 	if err := service.engine.NewEpoch(local, EpochReasonSupport); err != nil {
 		return nil, err
 	}
+	service.forgetRemoteStatus()
 	after, err := service.engine.State(local)
 	if err != nil {
 		return nil, err
@@ -400,7 +404,8 @@ func (service *Service) NewEpoch(ctx context.Context) (*NewEpochResult, error) {
 }
 
 const (
-	// remoteTimeout limita la consulta de GET /status desde la pantalla: si la nube tarda, se muestra lo local.
+	// remoteTimeout limita la consulta de GET /status desde la pantalla (remotestatus.go): si la nube tarda, se muestra
+	// lo local.
 	remoteTimeout = 20 * time.Second
 	// localTimeout limita la parte local de vincular y desconectar (el turno y el motor) una vez que la nube respondió.
 	localTimeout = 3 * time.Minute
