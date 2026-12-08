@@ -192,8 +192,6 @@ type fakeRecords struct {
 	requested [][]string
 	// legacy dice si LegacyCheckpoint arma su corte.
 	legacy bool
-	// check, si no es nil, se llama con la transacción de cada corte antes de armarlo (en la instantánea del armado).
-	check func(ctx context.Context, tx pgx.Tx) error
 }
 
 func (f *fakeRecords) UnitCancellations(ctx context.Context, tx pgx.Tx, ids []string) ([]contract.Record, error) {
@@ -290,11 +288,6 @@ func (f *fakeRecords) checkpointRecord(ctx context.Context, tx pgx.Tx, takenAt t
 }
 
 func (f *fakeRecords) Checkpoint(ctx context.Context, tx pgx.Tx, takenAt time.Time, countTypes []string) (contract.Record, error) {
-	if f.check != nil {
-		if err := f.check(ctx, tx); err != nil {
-			return contract.Record{}, err
-		}
-	}
 	f.mu.Lock()
 	f.requested = append(f.requested, slices.Clone(countTypes))
 	types := append([]string{"sales_recognitions", "payments", "payment_refunds", "cash_movements"}, f.extra...)

@@ -85,6 +85,10 @@ func (e *Engine) Accepted(ctx context.Context, batch *Batch) error {
 // salen de uno en uno), así que se pueden volver a codificar con su secuencia nueva. Los registros conservan su orden:
 // el corte, si lo había, sigue al final del segundo. El segundo se queda con complete y con las posiciones de los
 // renglones de salida, que se borran cuando los dos se aceptaron.
+//
+// Lo que vuelve a codificar está acotado: un flujo nunca tiene más pendientes que los de un armado (live arma solo sin
+// lotes live pendientes y con su tope, decisión N1-GF1-D1; history, de uno en uno), y los posteriores se leen y se
+// vuelven a codificar de uno en uno, así que la memoria es la de unos pocos lotes.
 func (e *Engine) Split(ctx context.Context, batch *Batch) error {
 	if batch == nil {
 		return errors.New("falta el lote")
@@ -116,25 +120,23 @@ func (e *Engine) Split(ctx context.Context, batch *Batch) error {
 		if len(parsed.Records) < 2 {
 			return errors.New("un lote de un solo registro no se puede dividir")
 		}
-		// Los pendientes posteriores, del último al primero: cada uno pasa a la secuencia siguiente.
-		rows, err := tx.Query(ctx, `SELECT id, body FROM app.cloud_batches WHERE stream = $1 AND sequence > $2
+		// Los pendientes posteriores, del último al primero: cada uno pasa a la secuencia siguiente. Se leen sus id y
+		// después cada cuerpo por separado.
+		rows, err := tx.Query(ctx, `SELECT id FROM app.cloud_batches WHERE stream = $1 AND sequence > $2
             ORDER BY sequence DESC`, stream, sequence)
 		if err != nil {
 			return err
 		}
-		type later struct {
-			id   int64
-			body []byte
-		}
-		laters, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (later, error) {
-			var item later
-			return item, row.Scan(&item.id, &item.body)
-		})
+		laters, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 		if err != nil {
 			return err
 		}
-		for _, item := range laters {
-			moved, problem := contract.ParseBatch(item.body)
+		for _, id := range laters {
+			var laterBody []byte
+			if err := tx.QueryRow(ctx, "SELECT body FROM app.cloud_batches WHERE id = $1", id).Scan(&laterBody); err != nil {
+				return err
+			}
+			moved, problem := contract.ParseBatch(laterBody)
 			if problem != nil {
 				return problem
 			}
@@ -144,7 +146,7 @@ func (e *Engine) Split(ctx context.Context, batch *Batch) error {
 				return err
 			}
 			if _, err := tx.Exec(ctx, "UPDATE app.cloud_batches SET sequence = $2, body = $3 WHERE id = $1",
-				item.id, moved.Sequence, movedBody); err != nil {
+				id, moved.Sequence, movedBody); err != nil {
 				return err
 			}
 		}
