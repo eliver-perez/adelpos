@@ -966,3 +966,529 @@ todas las pruebas usan bases desechables del clúster aislado 127.0.0.1:55499 (e
   fallido) aunque la época ya empezó. Las paradas de flujo se quitan solas en el ciclo siguiente; `epoch_superseded`
   no.
 - La pantalla (N2) y Windows (solo se compiló y se revisó con `vet`).
+
+---
+
+## Fase G: revisión independiente
+
+Tres revisores independientes, uno por cada punto de la especificación, sobre `etapa-n1` con las fases A a E y los ajustes X (un primer intento se detuvo por el límite de uso sin dejar nada; los tres empezaron de nuevo). Resumen: **ningún defecto**; un riesgo de memoria (G3-H1) y un riesgo de ventana al volver a vincular (G1-R1), más observaciones. Las correcciones están en «Correcciones de la revisión», más abajo.
+
+# Fase G · Revisor independiente 1: exactitud de la tabla de salida y de la carga inicial
+
+Revisor G1, punto 1 de la especificación §0: «la exactitud de la tabla de salida (diferencia de instantáneas) y de la
+carga inicial: no perder ni duplicar». Trabajé en el árbol de solo lectura `wt-g1` (rama `etapa-n1-g1`, con las fases A
+a E fusionadas; la fase X no está). **No cambié el repositorio ni hice commits.** Las pruebas desechables las escribí en
+el árbol, las corrí en el clúster aislado 55499 y después las borré.
+
+### Resultado
+
+**No encontré ninguna pérdida ni ningún duplicado.** La diferencia de instantáneas, la carga inicial por llave, la
+época, la cola y el trabajo son exactos en todos los casos que revisé y que probé, también con reinicios y con épocas
+nuevas a media carga. Hallazgos: **ningún defecto**, **un riesgo** (R1: su consecuencia la confirmé con una prueba; que
+ocurra la ventana es plausible) y **cuatro observaciones** (O1 a O4).
+
+### Hallazgos
+
+### R1 · Riesgo (consecuencia confirmada con una prueba; la ventana, plausible): entre `Engine.Link` y `NewEpoch` al volver el mismo par
+
+- **Dónde:** `backend/internal/cloudsync/operations.go:165-181` (`adoptLink`).
+- **Qué pasa:** cuando la nube conserva la vinculación del mismo par y `data.epoch` es la época de la base (contrato
+  5.5 y 5.7), el código hace pasos separados:
+  1. `Engine.Link` confirma la época E con las dos secuencias en 1 (su propia transacción).
+  2. `Engine.State` lee la época.
+  3. `Engine.NewEpoch` cambia la semilla (otra transacción).
+- **El escenario:** `State` o `NewEpoch` fallan (por ejemplo, `lock_timeout` de 5 s sobre la fila de
+  `app.cloud_state`), o el programa se detiene entre el paso 1 y el 3. La instalación queda vinculada con la época E de
+  la nube y las dos secuencias en 1. Pasa igual en `recoverLink`, que también usa `adoptLink`.
+- **Lo que produce:**
+  - Los siguientes lotes de cada flujo salen con la secuencia 1 en una época donde la nube ya aceptó otras, y la nube
+    responde `409 sequence_conflict`.
+  - Los flujos se detienen con «Contacta a soporte».
+  - `Link` no deja volver a vincular sin desconectar antes (`ErrAlreadyLinked`, porque `StoppedCode` no es de
+    desvinculación). Se sale con «Desconectar» y una clave nueva, o con una época nueva por indicación de soporte (la
+    ruta de la fase X, que no está en este árbol).
+- **Alcance:** no se pierde ningún dato, pero el envío se detiene hasta que alguien intervenga. La probabilidad es
+  baja.
+- **Confirmado:** la prueba desechable `TestG1RelinkWindowWithoutNewEpoch` usa el motor real, la nube de `cloudtest` y
+  la licencia de `licensingtest`. Pasos:
+  1. Vincula y termina la carga inicial.
+  2. Hace el primer paso de `adoptLink` (`Engine.Unlink` local y `Engine.Link` con la misma vinculación) y no corre
+     `NewEpoch`.
+  3. Hace una venta y corre un ciclo.
+
+  Resultado:
+  - La época quedó igual, con las secuencias en 1.
+  - `live_stopped_code` y `history_stopped_code` quedaron en `sequence_conflict`.
+  - `Service.Link` responde «esta sucursal ya está conectada».
+
+- **Lo que no confirmé:** que la ventana ocurra de verdad, es decir, un fallo de `State` o de `NewEpoch`, o una caída
+  justo ahí.
+- **Salida sin ventana:** decidir la semilla nueva dentro de la misma transacción de `startEpoch`, comparando ahí la
+  época calculada con `data.epoch`.
+
+### O1 · Observación: la lista de lotes completos puede estar vieja en una época nueva, sin consecuencia
+
+- **Dónde:**
+  - `backend/internal/cloudsync/worker.go:369`: solo se guarda `data.legacy_batches_complete` si la lista no viene
+    vacía.
+  - `worker.go:136-140`: `GET /status` se consulta una sola vez por proceso (`statusChecked`).
+- **El escenario:** empieza una época nueva dentro del mismo proceso (`sequence_gap` o la semilla que cambia la
+  importación). La carga inicial usa la última lista no vacía, que puede estar vieja.
+- **Por qué no pierde nada:**
+  - La lista solo contiene lotes que la nube tuvo completos, y la nube nunca borra filas `legacy_*`.
+  - El renglón de `legacy_import_batches` se manda siempre, así que la nube vuelve a dejar vigente el lote al
+    cerrar la carga (contrato 11.5).
+  - Lo peor que pasa es que se reenvían filas de más.
+- Lo anoto porque la guía (§5) pide consultar el estado antes de cada carga inicial.
+
+### O2 · Observación: `Split` después de un 200 perdido
+
+- **Dónde:** `backend/internal/cloudsync/engine/queue.go:88-190` y `react.go:129-143`.
+- **Qué hace hoy:** `Split` vuelve a codificar los lotes posteriores con el mismo `batch_id`. Es correcto porque esos
+  lotes nunca salieron: un flujo se envía de uno en uno.
+- **El caso de borde:**
+  1. Un lote recibió `200` en la nube, pero la respuesta se perdió.
+  2. Al reenviarlo, un intermediario responde `413` (por ejemplo, porque su límite cambió entre los dos intentos).
+  3. El código lo divide en dos lotes con `batch_id` nuevos y la misma secuencia.
+  4. La nube responde `sequence_conflict`, y el flujo se detiene hasta soporte.
+- **Alcance:** no pierde nada. Requiere un `413` que no venga de la nube (la nube no lo da con lotes de 4 MiB o
+  menos).
+
+### O3 · Observación: la prueba de las tablas que solo se agregan no vigila `DELETE`
+
+- **Dónde:** `backend/internal/database/cloud_append_only_test.go`.
+- **Qué vigila:** `TestCloudAppendOnlyTablesNeverUpdated` detecta `UPDATE` y `ON CONFLICT … DO UPDATE`. Su detector
+  acepta `DELETE` a propósito: en la línea 158, `"DELETE FROM app.payments"` espera cero hallazgos.
+- **Lo que no vigila:** las 14 tablas que solo se agregan (y `restaurant_item_units`, de donde sale
+  `unit_cancellation`) no tienen disparador de `DELETE`, y su tipo no admite `deleted: true`. Un `DELETE` futuro
+  dejaría el registro en la nube sin aviso; solo quedaría marcado en la siguiente época.
+- **Hoy:** no hay ninguno. Lo busqué con `grep` en `internal/` y en `migrations/`: los únicos `DELETE` sobre tablas
+  del contrato son los del catálogo (que tiene disparador de `DELETE`) y las filas `legacy_*` que borra la importación
+  (con época nueva).
+
+### O4 · Observación: el orden de las fuentes de la carga depende del binario
+
+- **Dónde:** `backend/internal/cloudsync/engine/history.go:62-85` y `history.go:259-268`.
+- **Cómo se guarda la posición:** la posición de la carga se guarda por nombre de fuente (`history_table`) y el orden
+  sale de `record-types.json` del binario.
+- **El caso:** se actualiza AD-EL POS a media carga a una versión 1.x que agrega un tipo **antes** de la fuente en
+  curso. Esa carga no leería el tipo nuevo: solo saldría lo que pase por `live`.
+- **Hoy:** no aplica (el contrato v1.0.0 es fijo). Para entonces conviene una época nueva al cambiar la lista de tipos
+  (la guía §6 ya lo sugiere: «cuando lo que debe viajar por history cambió»).
+
+### Lo que revisé y encontré correcto
+
+**Migración 0033**
+
+- Comparé con un script propio los disparadores contra `record-types.json` en las 41 tablas con tipo:
+  - El `WHEN` del `UPDATE` es exactamente `columns`, con las mismas columnas en `OLD` y en `NEW`.
+  - La función del id es la de la regla del tipo.
+  - Los 27 tipos que cambian tienen `INSERT`, `UPDATE` y `DELETE`.
+  - Los 14 que solo se agregan tienen solo `INSERT`.
+  - Las once `legacy_*` no tienen disparador.
+  - Resultado: cero diferencias.
+- Formatos:
+  - Los decimales tienen escala fija (todo `numeric(p,s)`), así que un `UPDATE` de `1.0` a `1.00` no cambia lo que
+    viaja.
+  - Las llaves nunca cambian: no hay `UPDATE` de `id`, de `code` de `establishment_features` ni de las llaves
+    compuestas.
+  - `users.support` y `roles.reserved` nunca cambian.
+  - No hay `TRUNCATE` ni `session_replication_role` en el código.
+  - `pg_current_xact_id()` es el de la transacción principal también dentro de un punto de guardado.
+
+**Lectura `live`** (`engine/live.go`)
+
+- Confirmé con una prueba que, en `REPEATABLE READ`, `pg_current_snapshot()` es la instantánea de la transacción
+  aunque se pida después de otras consultas. La S guardada es exactamente la de la lectura.
+- La diferencia `xid >= xmin(anterior) AND NOT visible(anterior)` no pierde nada: un `xid` menor que `xmin` ya terminó.
+- Con lotes `live` pendientes no se lee, así que nunca hay dos lecturas sin enviar.
+- La versión es la posición mayor más 1. Para un mismo renglón, las posiciones siguen el orden de confirmación (el
+  candado de fila, o el índice único en un borrar y volver a crear).
+- La versión de `history` es 1. `live` usa la posición más 1, que es al menos 2.
+- Los varios renglones de un mismo registro se juntan en uno.
+- Un registro que ya no existe:
+  - De un tipo que cambia, sale con `deleted: true`.
+  - De un tipo que solo se agrega, sale como renglón sin registro.
+- La identidad de soporte va como `Withheld` (no se manda borrada).
+- Los renglones sin registro van en el último lote, o se borran al guardar si no hubo lote.
+- Al guardar se comprueba la época, la instantánea anterior y la secuencia.
+
+**Carga inicial** (`engine/history.go`)
+
+- Ninguna tabla se lee por `ctid`: todas van por su llave primaria, comparada como fila, o por `sequence` en los dos
+  libros (identidad, nunca nula).
+- La relectura de la página que no cabe usa la misma instantánea.
+- El lote y la posición se guardan juntos.
+- Hay un solo lote `history` a la vez.
+- `complete: true` va solo cuando no queda ninguna fuente:
+  - El lote `complete` nunca queda vacío (`payment_settings`).
+  - Al dividirlo, `complete` se queda en la segunda mitad.
+- Las fuentes leídas en más de una transacción quedan anotadas para el corte.
+
+**`unit_cancellation`** (`records/cancellations.go`)
+
+- Una sola fuente para todos los caminos: el disparador de la unidad que pasa a `cancelled`.
+- Las uniones internas están garantizadas por llaves foráneas: ninguna unidad se cae.
+- Las uniones laterales dan a lo más un renglón, así que `done` de la página es exacto.
+- El contenido no cambia después de cancelar:
+  - Las unidades canceladas no se transfieren ni se fusionan.
+  - La cocina solo libera unidades activas.
+- Lo que llega por `live` y por `history` en la misma época es igual. La prueba de la Fase D cubre los tres caminos,
+  la cancelación anterior a la etapa y la de para llevar.
+
+**El corte posterior a la carga**
+
+- Va en una lectura `live` posterior al `200` del lote `complete`.
+- Va después de todos los cambios de esa misma instantánea y al final de su último lote.
+- `Split` lo deja al final.
+
+**Época** (`engine/state.go`)
+
+- S0, borrar lo que S0 ve, descartar la cola y reiniciar las secuencias y la carga ocurren en una sola transacción
+  `REPEATABLE READ`. Un choque (40001) se reintenta.
+- Los renglones de transacciones abiertas en S0 salen por `live`.
+- La época se comprueba en la misma instantánea de cada armado.
+- La importación cambia la semilla en su propia transacción.
+- En la nube, la época es por vinculación (`ingest.epochs.link_id`): volver a vincular después de desconectar no deja
+  versiones viejas vigentes.
+
+**Cola y trabajo** (`engine/queue.go`, `worker.go`, `react.go`)
+
+- Solo un `200` saca un lote de la cola (`Accepted`), y borra solo sus renglones.
+- `Split` es una sola transacción.
+- Ningún código de error borra un lote.
+- `sequence_gap` empieza una época nueva solo si la nube espera un lote anterior al pendiente más antiguo.
+- Un `Accepted` que falla deja el lote para reenviarlo (`duplicate`).
+- Vincular, desconectar y el ciclo van con el turno, así que `PurgeUnlinked` no puede cruzarse con `Link` en el
+  proceso.
+- Una observación menor: el `200` no se compara con el flujo y la secuencia del lote. Con una nube que cumple el
+  contrato no importa.
+
+### Pruebas que corrí (clúster aislado 55499, `iso.sh … g1`, con `-race`)
+
+| Prueba                                                                     | Resultado                            |
+| -------------------------------------------------------------------------- | ------------------------------------ |
+| `./internal/cloudsync/engine` completo (base)                              | ok, 33.9 s                           |
+| `./internal/cloudsync/` y `./internal/cloudsync/records`                   | ok, 14.8 s y 13.6 s                  |
+| `./internal/database -run 'TestCloudOutbox\|TestCloudAppendOnly\|StageN1'` | ok, 8.3 s                            |
+| Desechable `TestG1CurrentSnapshotIsTransactionSnapshot`                    | PASS                                 |
+| Desechable `TestG1EdgeCasesWithRestartsAndEpochs` (dos corridas)           | PASS y PASS, 11.2 s cada una         |
+| Desechable `TestG1RelinkWindowWithoutNewEpoch` (paquete `cloudsync`)       | PASS; confirma la consecuencia de R1 |
+
+**`TestG1CurrentSnapshotIsTransactionSnapshot`:** una transacción confirma entre la primera consulta y
+`pg_current_snapshot()`, y no es visible en la S que se guarda.
+
+**`TestG1EdgeCasesWithRestartsAndEpochs`:**
+
+- **Escritores:** 8 durante 10 s, con:
+  - puntos de guardado deshechos y confirmados;
+  - registros creados y borrados en la misma transacción;
+  - varios cambios del mismo registro en una transacción;
+  - `inventory_stock` borrado y vuelto a crear (en la misma transacción y en otra);
+  - `ON CONFLICT … DO UPDATE`;
+  - cambios solo de columnas que no viajan y `UPDATE` sin ningún valor distinto;
+  - 10 % de transacciones deshechas.
+- **Vinculación y tamaños:** se vincula con los escritores activos (S0 con transacciones abiertas); páginas de 23
+  registros y lotes de 31.
+- **Reinicios del programa** (motor y pool nuevos):
+  - entre armar y guardar;
+  - entre enviar y confirmar: la nube ya aplicó el lote y el 200 se pierde. La nube simulada exige el mismo `batch_id`
+    con los mismos bytes.
+- **Épocas nuevas a media carga:** tres (dos por la semilla cambiada en otra transacción y una a propósito).
+
+| Corrida | Transacciones confirmadas | Puntos de guardado deshechos | 200 perdidos y reenviados idénticos | Lecturas sin guardar |
+| ------- | ------------------------- | ---------------------------- | ----------------------------------- | -------------------- |
+| 1       | 3193                      | 694                          | 88                                  | 83                   |
+| 2       | 3311                      | 725                          | 74                                  | 76                   |
+
+En las dos corridas, al final:
+
+- la nube simulada tiene exactamente la base (los mismos registros con el mismo contenido, y nada de más);
+- nada llegó dos veces por `history` en la última época;
+- la tabla de salida y la cola quedaron vacías.
+
+### No comprobado
+
+- De R1, que la ventana se abra en la práctica (un fallo de `State` o de `NewEpoch`, o una caída entre los dos pasos):
+  lo simulé saltándome `NewEpoch`, no provocando el fallo.
+- No probé contra la nube local real (`127.0.0.1:55710`) ni con los registros propios de verdad bajo escritores
+  concurrentes: mis pruebas usan los registros simulados del paquete del motor. `unit_cancellation` real lo revisé
+  leyendo el código y con la prueba existente de la Fase D.
+- No probé dos procesos del servidor sobre la misma base. Por el código, las comprobaciones del estado antes de guardar
+  lo cubren.
+- No revisé la firma ni el efecto en la venta: son los puntos 2 y 3.
+
+# Fase G, revisor 2: la función de firma
+
+Revisión independiente del punto 2 de la Fase G (la función de firma de la nube). Árbol de solo lectura `wt-g2` (rama
+`etapa-n1-g2`, último commit `0ae25ccb`, con los ajustes X). No se cambió código ni se commiteó nada; las pruebas propias
+fueron archivos desechables (`g2_review_test.go` en `internal/licensing`, `internal/cloudsync/client` e
+`internal/administration`, y una prueba de producción con un overlay en `g2-tmp/`), ya borrados.
+
+Revisado: `licensing/cloudsign.go` (`SignCloud`, `CloudIdentity`, `cloudMessagePair`), `licensing/cloudlicense.go`
+(`CloudLicense`, `OnLicenseAccepted`, `announceAccepted`), `signingIdentity()`, `Accept`, `Load`/`checkMachine` y
+`SwitchInstallation` en `licensing/manager.go`, los otros mensajes que firma la misma llave (`protocol.go`, `offline.go`,
+`machine_record.go`), todo `internal/cloudsync/client` (`client.go`, `address*.go`, `errors.go`, `responses.go`),
+`cloudsync/contract/messages.go`, las llamadas al cliente en `cloudsync` (`service.go`, `operations.go`, `worker.go`,
+`react.go`, `view.go`, `linkfile.go`), `administration/cloud.go` (incluida la ruta `POST cloud/new-epoch` de los ajustes X)
+y la conexión en `cmd/ad-el-pos-server` (`cloud.go`, `license.go`, `main.go`). Contra el contrato §2.1, §3, §4, §5, §6 y
+§16.1, la guía §1.2, §3 y §8 y la especificación §2.1, §7 y §8.
+
+### Hallazgos
+
+**No encontré ningún defecto ni ningún riesgo en la función de firma.** Solo dos observaciones:
+
+### G2-O1 (observación, confirmada): antes de `Load`, una instalación copiada sí firmaría
+
+- **Dónde:** `backend/internal/licensing/manager.go:1025-1037` (`signingIdentity`) y `manager.go:200-231` (`NewManager`).
+  `copied` y `machineUnverified` empiezan en falso y solo los pone `checkMachine` (`manager.go:323-350`), que corre
+  dentro de `Load`.
+- **Escenario:** un gestor creado con la identidad y la llave de una carpeta copiada (otra huella), sin llamar todavía
+  a `Load`. `SignCloud` (y `CloudIdentity`) firman. Después de `Load`, se niegan con `ErrCopiedInstallation`.
+- **Por qué no es un defecto hoy:** en producción no hay ningún camino que firme antes de `Load`. `loadLicense`
+  (`cmd/ad-el-pos-server/license.go:59-63`) llama a `Load` antes de devolver el gestor, y el envío se conecta después
+  (`main.go:277` y luego `main.go:294`). Además, `Load` llama siempre a `checkMachine`, aunque falle a medias. Viene
+  de la L1 (también vale para el cliente de licencias); lo anoto porque la garantía «una copia no firma» depende de
+  ese orden y no del gestor mismo.
+- **Cómo lo confirmé:** prueba desechable `TestG2SignCloudBeforeLoad` (huella simulada de otro equipo). Antes de
+  `Load`: `<nil>`. Después de `Load`: `esta instalación se copió de otra computadora…`
+
+### G2-O2 (observación, confirmada): una firma negada por el par o por el formato se informa como falla del servidor de licencias
+
+- **Dónde:** `backend/internal/administration/cloud.go:285-286` (`cloudFault` → `licenseFault(signature.Err)`) y
+  `backend/internal/administration/license.go:578` (el caso por omisión). También `backend/internal/cloudsync/view.go:310-318`
+  (`identityView`) y `view.go:336-339` (`errorView`).
+- **Escenario:** `SignCloud` responde `ErrCloudPairMismatch`, porque la identidad cambió entre `CloudIdentity` y la
+  firma, o `ErrNotCloudMessage`, que sería un error del programa. Entonces `POST cloud/link` responde
+  **503 `LICENSE_SERVER_UNAVAILABLE`**, «No se pudo completar la operación de la licencia. Inténtalo de nuevo.», con
+  `details.reason: unexpected`. Ese código no está en la lista de `cloud/*` de `docs/API_V1.md:1367`, que solo trae
+  `LICENSE_INSTALLATION_COPIED` e `IDENTITY_UNAVAILABLE`. En el estado remoto, la misma negativa sale como
+  «La identidad de esta computadora no está disponible».
+- **Alcance:** en la práctica es casi inalcanzable. `license/identity/regenerate` solo se permite con la instalación
+  copiada (`administration/license.go:474`), y entonces `CloudIdentity` ya se niega antes. El resultado es seguro:
+  no se firma nada con otra llave y no sale ninguna petición. Solo el texto confunde.
+- **Cómo lo confirmé:** prueba desechable `TestG2CloudFaultForSignatureRefusals`, que llama a `cloudFault` con
+  `&client.SignatureError{Err: licensing.ErrCloudPairMismatch}` y `ErrNotCloudMessage`. Las dos dan
+  `503 LICENSE_SERVER_UNAVAILABLE map[reason:unexpected]`. `ErrCopiedInstallation` da `409 LICENSE_INSTALLATION_COPIED`.
+
+### Revisado y correcto
+
+- **Solo firma los dos mensajes de la nube** (`cloudsign.go:86-103`). El primer renglón debe ser exactamente
+  `ADELPOS-CLOUD-V1-LINK` con 10 renglones, o `ADELPOS-CLOUD-V1-REQ` con 12. Rechaza un salto final, un `\r` en
+  cualquier parte, renglones vacíos y las combinaciones cruzadas (LINK con 12 renglones o REQ con 10).
+  - Las pruebas del repositorio (`TestSignCloudRejectsAnythingElse`) cubren 22 casos más los vectores negativos.
+  - Agregué los otros dos mensajes que firma la misma llave: el registro de la huella
+    (`ADELPOS-EQUIPO-REGISTRO-V1`, también relleno hasta 12 renglones) y el mensaje exacto de un `.licreq`
+    (`ADELPOS-LICREQ-V1\n` + payload). Los dos dan `ErrNotCloudMessage` (`TestG2SignCloudRejectsOtherOwnMessages`,
+    `PASS`).
+  - Los cuatro formatos que firma la llave tienen primeros renglones distintos y fijos: `ADELPOS-LIC-V1`,
+    `ADELPOS-LICREQ-V1`, `ADELPOS-EQUIPO-REGISTRO-V1` y los dos de la nube. Ninguna firma de la nube puede servir para
+    otro protocolo, ni al revés.
+- **Siempre pasa por `signingIdentity()`.** `SignCloud` y `CloudIdentity` piden la identidad y la llave en la misma
+  toma del mutex. El cliente solo conoce la interfaz `Signer`, así que en el envío no hay otro camino a la llave.
+  - El cliente llama a `CloudIdentity` antes de pedir el desafío, así que una copia ni siquiera pide un desafío.
+  - Fuera de las pruebas, ningún código llama a `SignProof` ni a `ed25519.Sign` para la nube. `cloudtest`,
+    `cloudsynctest` y `licensingtest` no entran en el binario del servidor; solo los mencionan comentarios.
+- **El par de los encabezados es el de la identidad que firmó** (`client.go:270-279` y `412-418`). `SignCloud` compara
+  el par del mensaje (renglones 6-7 en LINK, 9-10 en REQ, que son los del contrato) con la identidad del mismo
+  momento, y devuelve ese par.
+  - Prueba de carrera `TestG2SignCloudRaceWithSwitch` con `-race`: 4 hilos firmando mientras `SwitchInstallation`
+    alterna A↔B 80 veces. Resultado: 322 firmas, todas verifican con la llave del par del mensaje y devuelven ese par;
+    62 negadas con `ErrCloudPairMismatch`; sin carreras; `PASS`.
+- **La llave privada no sale de `licensing`.** `signingIdentity` no se exporta y `Options` vive dentro del gestor.
+  `Installation` solo tiene `ServerID` y `PublicKey`, y `CloudSignature` solo la firma y el par. Los errores son
+  textos fijos, y las bitácoras del cliente y del envío solo registran método, ruta, código y motivo. La auditoría de
+  `cloud/*` no guarda la clave de conexión. La llave pública sale de la privada (`localsetup/license_key.go:114`), así
+  que el par y la llave siempre corresponden.
+- **Lo firmado es lo que viaja** (§5.3, §6.1, §6.2, §6.3 paso 1). Prueba `TestG2IndependentVerifier`:
+  - Usé un servidor en loopback con un verificador propio escrito desde el contrato, sin usar
+    `cloudsync/contract`. Arma el mensaje con lo que llega: la línea de la petición (`RequestURI`), los bytes crudos
+    del cuerpo, `Content-Encoding`, los encabezados y el host calculado según §3.3.
+  - Corrí vincular, estado, licencia, lote con gzip y desvincular: todas las firmas verifican. La firma del lote cubre
+    los bytes comprimidos, y el lote descomprimido es el original.
+  - Variantes de la dirección: sin prefijo, `LOCALHOST` en mayúsculas, prefijo `/preña` escapado y sin escapar,
+    `; = : @ + ! $`, `%2F` y `//`. Resultado: `PASS` 7/7.
+  - El desafío de vincular es `link` y el de las peticiones es `request`, siempre con el par de la identidad.
+    Vincular no lleva encabezados de firma. Sin cuerpo no hay `Content-Type`; con cuerpo es `application/json`.
+  - El reintento con `challenge_invalid` pide otro desafío y vuelve a firmar con otra hora (`client.go:359-374`). Lo
+    cubren las pruebas del repositorio.
+  - Los límites de tamaño (4 MiB del lote tal como viaja, 32 MiB descomprimido, 64 KiB del resto, 16 KiB de
+    `license_jws`) son los de §16.1.
+- **La guarda de loopback en `test_mode`** (`client.go:115-190`).
+  - `New` rechaza un host que no sea `localhost` ni una IP de loopback (`remote_not_allowed`), y el `Control` de la
+    conexión revisa la IP ya resuelta. No hay proxy y no se siguen las redirecciones, así que la firma nunca viaja a
+    otro host.
+  - Una dirección vacía nunca toma la de la compilación dentro del cliente (`not_configured`).
+  - `test_mode` llega de `cfg.TestMode`/`ADEL_TEST_MODE` a `serveHTTP` → `newCloudSync` → `Options.TestMode` → cada
+    cliente. Todas las pruebas del repositorio que crean el servicio o el cliente usan `TestMode: true`.
+  - En la compilación de producción, que probé con llaves simuladas por overlay sin tocar la carpeta
+    (`TestG2ProductionAddress`, `PASS`): una dirección vacía da `ErrAddressRequired`; `http://localhost`,
+    `http://127.0.0.1` y `http://[::1]` se rechazan; y en `test_mode` un https remoto da `remote_not_allowed`.
+- **`CloudLicense`** devuelve `state.License`, que siempre se asigna junto con `manager.license`: en `loadLicense`,
+  `Accept` y `SwitchInstallation`. No lee `vigente.lic`, y da falso con la instalación copiada, sin huella o sin
+  identidad.
+- **`OnLicenseAccepted`** solo se llama desde `Accept` (en línea y con archivo), después de guardar. Una licencia
+  rechazada, la misma otra vez o una que no se pudo guardar no avisa. El aviso es `Service.Wake`, que nunca bloquea
+  ni llama al gestor, y los avisos se copian fuera de su mutex.
+- **`POST cloud/new-epoch`** (ajustes X) no firma ni llama a la red.
+
+### Pruebas corridas (resultado real)
+
+- `go test -race ./internal/cloudsync/client/ ./internal/cloudsync/contract/ ./internal/licensing/` (con mis pruebas
+  desechables): `ok`.
+- `iso.sh … g2 ./internal/cloudsync -run 'TestRealEngineEndToEnd|TestRealEngineNewEpochBySupport'`: `PASS` (la nube
+  simulada verifica cada firma).
+- `iso.sh … g2 ./internal/administration -run TestCloudRoutes`: `TestCloudRoutes`,
+  `TestCloudRoutesWithTheRealEngine` y `TestCloudRoutesWithoutTheEngine` dan `PASS`.
+- `GOOS=windows GOARCH=amd64 go vet ./internal/cloudsync/client/ ./internal/licensing/`: sin avisos.
+- Bases del clúster 55499 borradas por `iso.sh`: comprobé que no quedó ninguna `adel_pos_test_g2_*`.
+
+### No comprobado
+
+- No probé contra una nube real ni contra la referencia del contrato corriendo como servidor. El verificador propio
+  sigue el texto del contrato.
+- No probé con TLS el caso de `test_mode` con `localhost` resuelto a una dirección que no es de loopback: el código lo
+  cubre con el `Control` de la conexión, pero no lo simulé.
+
+# Fase G · Revisor independiente 3: que nada del envío detenga, haga fallar o vuelva más lenta una venta
+
+Revisor: G3 (punto 3 de la especificación §0). Árbol de solo lectura `wt-g3` (rama `etapa-n1-g3`, último commit
+`0ae25ccb`, con las fases A a E y X fusionadas). Sin cambios en el repositorio: las pruebas desechables
+(`zz_g3_*_integration_test.go`) se escribieron en el árbol del revisor sin commitear y se borraron al terminar.
+
+### Qué revisé y encontré correcto
+
+- **Los disparadores** (0033, secciones 1 a 3): las siete funciones solo hacen un `INSERT` en `app.cloud_outbox` con
+  `TG_ARGV[0]`, el id del renglón (`::text` de una llave primaria, `code` con su `CHECK`, o `item_id:warehouse_id`) y el
+  borrado. Todas las columnas que usan son llaves primarias (`NOT NULL`), así que `record_id NOT NULL` no puede fallar;
+  sin `EXCEPTION` (no abren subtransacciones), sin búsquedas, sin candados, con el esquema calificado (no dependen de
+  `search_path`) y sin `SECURITY DEFINER` (el rol de la aplicación es el dueño de todo; no hay `GRANT` ni otro rol). La
+  tabla de salida no tiene `CHECK` ni llaves foráneas, y su posición es una identidad (sin espera). `pg_current_xact_id()`
+  da el xid de la transacción de nivel superior también dentro de un `SAVEPOINT` (`runProtected`), y el renglón se
+  deshace con él. Los `WHEN` de los `UPDATE` se evalúan sin llamar a la función. Una venta solo puede esperar en la tabla
+  de salida a un candado `ACCESS EXCLUSIVE`: no hay `TRUNCATE`, `LOCK TABLE` ni DDL en tiempo de ejecución en todo
+  `backend/` (búsqueda), y el motor vacía con `DELETE`.
+- **La historia de las cancelaciones** (`operations/cancellation_lines.go` y sus tres llamadores): una sola sentencia
+  en la transacción que ya tiene 7820148305; ningún candado nuevo. Revisé que sus restricciones no puedan fallar en los
+  tres caminos: `quantity_before` es el número de unidades activas de la versión (`heldUnits` exige al menos una;
+  `cancelledLines` agrupa por versión, así que la llave `(event_id, version_id)` no se repite y cada versión trae al
+  menos una unidad); `unit_ids` nunca es `nil` (se arma con `make`) ni pasa de `quantity_before`; el evento se inserta
+  antes; `item_id` sale de la misma versión (la llave foránea compuesta coincide); el nombre de la unión solo existe si
+  existe su id (`UnionNameSQL` es `UnionIDSQL` más `state='open'`, y el índice único parcial de miembros impide dos
+  filas). Las tablas a las que apunta nunca se borran (búsqueda de `DELETE` en `backend/`). Son los únicos tres caminos
+  que cancelan unidades (búsqueda de `state='cancelled'`).
+- **La semilla en la importación** (`legacyimport/write.go:270-279`, `epoch.RenewSeed` en la `:276`): va **antes** de
+  `takeOperationLocks` (`:282`). Mientras espera la fila de `cloud_state` (si el motor la tiene), la importación solo tiene
+  7820148310, la fila de su lote vigente, `ShareUpdateExclusive` de las `legacy_*` (por `ANALYZE`) y renglones sin
+  confirmar: nada que pida una venta. Después tiene la fila y espera 7820148305 (30 s, como antes de la N1); el motor y
+  el estado propio la esperan a ella con `lock_timeout` de 5 s y no tienen nada que ella pida. Ningún ciclo de espera.
+- **El pool propio y 7820148312** (`store.go:140-213`): dos conexiones copiadas de la configuración del pool de las
+  peticiones (que no cambia); `pg_try_advisory_lock` de sesión, sin esperar, en una conexión que se retiene todo el
+  ciclo y se cierra (no vuelve al pool) si no se puede soltar. Nada en el envío pide otro candado consultivo, y nada más
+  pide 7820148312. Nadie retiene una conexión del pool propio mientras espera otra (el motor usa una conexión a la vez;
+  las rutas usan una y la sueltan), así que el pool de dos no se interbloquea.
+- **Las escrituras del estado y de la cola**: el motor escribe solo `app.cloud_*` en transacciones cortas con
+  `lock_timeout` de 5 s; `pgStore.Save` igual; sus lecturas son `REPEATABLE READ READ ONLY` (solo `AccessShareLock`,
+  que no choca con ninguna escritura de una venta). Una venta nunca toca `cloud_state` ni `cloud_batches`, y nunca
+  modifica un renglón de salida (solo inserta), así que los `DELETE` del motor no la hacen esperar ni ella a ellos.
+  Ninguna transacción del motor queda abierta durante una llamada a la red (el motor no llama a la red; el trabajo
+  llama al motor entre peticiones).
+- **Las rutas `cloud/*`** (`administration/cloud.go`): dentro de la transacción de la petición solo se valida (sin red
+  ni base); la red va en `completeDeferred`, después de confirmar (`http.go:130-131`), y la auditoría en una
+  transacción corta aparte con un `INSERT` simple. `cloud/link` llama a la red sin el turno; `cloud/unlink` la llama con
+  el turno local tomado (un canal en memoria, no un candado de la base); `cloud/new-epoch` no llama a la red. La clase
+  de la licencia (`licensing/operations.go`) no pide cupo (7820148311).
+- **La entrega de la licencia**: `Accept` llama a `announceAccepted` con el mutex del gestor tomado, que copia los avisos
+  con otro mutex y llama a `Service.Wake`, un envío sin espera a un canal de uno. No puede bloquear la aceptación ni
+  invierte el orden de los dos mutex. Lo que el trabajo pide al gestor (`SigningProblem`, `CloudLicense`, `ServerID`,
+  `SignCloud`, `Status`) son lecturas cortas en memoria con su mutex, sin disco ni red.
+- **El orden de los candados** frente a `CLAUDE.md` §3: el envío no toma 7820148301–7820148311; las únicas esperas que
+  agrega son de la fila de `cloud_state` (motor, estado propio, importación) y de renglones de `cloud_batches` (solo el
+  motor), con el orden de arriba. Las tablas del contrato solo reciben `AccessShareLock` del motor. No encontré ningún
+  ciclo con una venta, un cobro, la cocina, el inventario, la importación, los respaldos ni «Quitar datos de prueba».
+- **Las variables del `Service` sin mutex** (`identityProblem`, `startupCheckpoint`, `statusChecked`): solo se escriben y
+  leen con el turno tomado (el ciclo, `Link` y la recuperación); `Status` lee `SigningProblem()` del gestor, no esas
+  variables. Sin carreras.
+- **El apagado**: el trabajo usa el contexto de los trabajadores; lo que guarda al final usa `WithoutCancel` con 10 s.
+
+### Hallazgos
+
+### H1 · Riesgo (crecimiento confirmado; la caída, extrapolada): después de una pausa larga, `BuildLive` arma en memoria todo lo acumulado
+
+- **Dónde:** `backend/internal/cloudsync/engine/live.go:88` (`BuildLive`) → `:122` (`readLive`): `:149` `readChanges`
+  lee **todos** los renglones nuevos sin límite, `:153` `changedRecords` arma cada registro y `:212` `liveBatches`
+  codifica **todos** los lotes en memoria; `:424-465` (`saveLive`) los guarda todos en **una** transacción. Mientras haya
+  un lote `live` sin 200, `readLive` no lee nada (`:135`), y el trabajo no llega a `BuildLive` con una pausa vigente, la
+  firma negada o el envío detenido (`worker.go:95`, `:105`, `:115`, `:269`). Con vinculación nadie vacía la tabla de
+  salida (`PurgeUnlinked` solo sin vinculación, `worker.go:72`; `state.go:432`).
+- **Escenario:** la sucursal sigue vinculada y la nube deja de aceptar lotes por mucho tiempo **sin que empiece otra
+  época**: `cloud_inactive` o `account_suspended` (el dueño deja de pagar la función: pausa de una hora que se repite
+  indefinidamente, `react.go:97-100`), la nube caída o sin internet en el restaurante por días o semanas (espera
+  creciente), o la firma negada hasta reiniciar (`machine_unverified`). La tabla de salida crece sin tope. Cuando la nube
+  vuelve a aceptar el lote pendiente, el siguiente `BuildLive` lo arma todo de una vez. (Con `sequence_conflict`,
+  `epoch_superseded` o una desvinculación desde la nube también crece, pero la salida es una época nueva o vincular otra
+  vez, que la vacía con S0.)
+- **Medido** (prueba desechable `TestG3LongPauseBuildLive`, sin `-race`, esta Mac; registros de `catalog_categories`
+  con ~800 bytes de `data`; la vinculación y la carga inicial hechas antes):
+
+  | Registros acumulados | Lotes | Cuerpos guardados en **una** transacción | `BuildLive` | Pico del montón |
+  | -------------------- | ----- | ---------------------------------------- | ----------- | --------------- |
+  | 20 000               | 5     | 16.5 MiB                                 | 0.34 s      | 99 MiB          |
+  | 100 000              | 22    | 82.3 MiB                                 | 1.6 s       | 388 MiB         |
+  | 300 000              | 64    | 247.3 MiB                                | 5.6 s       | **1.33 GiB**    |
+
+  Unos 4.4 KiB de montón por registro, lineal. En esta Mac una «venta» concurrente (7820148305 y un `INSERT` con
+  disparador cada 20 ms) **no** se retrasó (p99 3.5 ms contra 3.9 ms sin envío).
+
+- **Por qué importa para una venta:** ese montón es el del servidor Go que atiende todas las ventas. Con ~11 renglones de
+  salida por venta típica (medición de la Fase B; unos 10 registros distintos por cuenta), 300 000 registros son unos
+  dos o tres meses de un restaurante de ~300 cuentas al día, y un año se acerca al millón (~4 GiB extrapolando). En una
+  computadora de restaurante de 4–8 GiB eso es intercambio a disco (todas las peticiones más lentas mientras dura) o el
+  proceso terminado por falta de memoria; y entonces el servicio lo relanza, el primer ciclo arranca enseguida y vuelve
+  a armar lo mismo, porque nada se consume hasta que `saveLive` confirma: un ciclo de caídas que deja sin servidor a las
+  terminales. Escribir cientos de MiB en una transacción también pesa en un disco lento.
+- **Agravante (plausible, no medido):** con cientos de lotes `live` en la cola, un `payload_too_large` (un límite menor
+  en el camino, N1-C-D4) hace que `Split` (`queue.go:120-150`) lea, decodifique y vuelva a codificar **todos** los lotes
+  posteriores de ese flujo en una transacción; si el límite afecta a todos, eso se repite por cada lote (trabajo
+  cuadrático, del orden de GiB escritos).
+- **Crecimiento en disco, sin costo para la venta** (medido, `TestG3BigOutboxTriggerCost`): con 2 000 000 renglones en
+  la tabla de salida (264 MB con índices) un `INSERT` con disparador tardó una mediana de 81 µs contra 66 µs con la
+  tabla vacía (p99 209 µs contra 178 µs): los dos índices crecen por la derecha. Solo el disco y los respaldos crecen.
+
+### O1 · Observación (descartada en la prueba): el truncado de `VACUUM` sobre la tabla de salida
+
+Al vaciarse la tabla de salida, `autovacuum` intenta truncar las páginas finales con `ACCESS EXCLUSIVE`, que un
+`INSERT` de un disparador tendría que esperar. En la prueba desechable `TestG3VacuumTruncateStall` (300 000 renglones
+borrados y `VACUUM` con 1 o 4 «ventas» concurrentes, cinco vueltas cada una) el truncado **nunca ocurrió** (las ventas
+ocupan la última página) y ninguna venta pasó de 46 ms (p99 entre 1.5 y 14 ms). PostgreSQL además lo intenta sin
+esperar y lo suelta cada 20 ms si alguien espera. No lo considero un riesgo.
+
+### Pruebas que corrí
+
+Todas en el clúster aislado 127.0.0.1:55499, base desechable `adel_pos_test_g3_*` (borrada al terminar).
+
+| Prueba                                                                                                             | Cómo                                     | Resultado               |
+| ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- | ----------------------- |
+| `TestEngineTakesNoLocks`, `TestOpenTransactionAcrossS0` (engine)                                                   | `iso.sh` (`-race`)                       | PASS, `ok` 3.4 s        |
+| `TestSlowCloudNeverDelaysASale`, `TestRealEngineSlowCloudNeverDelaysASale`, `TestPostgresStoreAndLock` (cloudsync) | `iso.sh` (`-race`)                       | PASS, `ok` 9.9 s        |
+| `TestLegacyImportRenewsCloudEpoch` (legacyimport)                                                                  | `iso.sh` (`-race`)                       | PASS, `ok` 2.1 s        |
+| `TestCloudOutboxTriggerBehavior`, `TestCloudOutboxTriggersMatchRecordTypes` (database)                             | `iso.sh` (`-race`)                       | PASS, `ok` 2.8 s        |
+| `TestG3LongPauseBuildLive` (desechable) con 20 000, 100 000 y 300 000 registros                                    | copia de `iso.sh` sin `-race` (medición) | PASS; cifras en H1      |
+| `TestG3BigOutboxTriggerCost` (desechable)                                                                          | copia de `iso.sh` sin `-race`            | PASS; cifras en H1      |
+| `TestG3VacuumTruncateStall` (desechable), con 4 y con 1 escritor                                                   | copia de `iso.sh` sin `-race`            | PASS; sin truncado (O1) |
+
+Las mediciones van sin `-race` (con él las cifras de memoria y tiempo no dicen nada); la copia de `iso.sh` solo quitaba
+`-race` y usaba el mismo clúster, el mismo nombre de base y el mismo borrado. Al terminar: ninguna base
+`adel_pos_test_g3_*` en el clúster, el árbol `wt-g3` sin cambios (`git status` limpio) y solo queda el reproductor de H1
+en `g3-tmp/reproductor/zz_g3_pause_integration_test.go` (paquete `engine`; se corre con `G3_N=<registros>`), para quien
+corrija H1; se puede borrar.
+
+### No comprobado
+
+- H1 en una computadora de restaurante (memoria, disco lento, Windows) y por encima de 300 000 registros: la caída por
+  falta de memoria y el ciclo de caídas están extrapolados de la medición lineal y de la lectura del código.
+- El agravante de `Split` con muchos lotes en la cola: solo leído.
+- El costo de la carga inicial completa (CPU de gzip y lecturas continuas) en una computadora lenta mientras se vende:
+  no se midió; en el código, el trabajo usa una sola rutina y una conexión a la vez.
+- La importación del historial esperando la fila de `cloud_state` mientras el motor la tiene: comprobado solo por
+  lectura del código (qué candados tiene cada uno en ese momento), no con una prueba.
