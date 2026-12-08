@@ -8,9 +8,9 @@ nube con su base y su orden «admin».
 
 La nube local es la de las pruebas (un clon de ADEL POS Cloud con su propio clúster): una carpeta con «nube.sh»
 (iniciar, detener, api-iniciar, api-detener, lenta, cortar, colgar, normal, admin, url) y su registro
-«registros/api.log». Nunca se usa cloud.sicrat.com ni licensing.sicrat.com: la dirección de la nube es siempre
-http://127.0.0.1:<puerto>, el servidor de pruebas solo habla con loopback y su servidor de licencias es un puerto local
-sin nadie.
+«registros/api.log». Nunca se usan la nube ni el servidor de licencias reales: la dirección de la nube es siempre
+http://127.0.0.1:<puerto> (el guion se niega a otra), el servidor de pruebas solo habla con loopback (test_mode) y su
+servidor de licencias es un puerto de loopback donde nadie escucha.
 
 Uso (todo en un directorio temporal; el servidor y su base se borran al terminar salvo --conservar):
 
@@ -115,6 +115,7 @@ class Nube:
         check(self.script.exists(), f"No está {self.script}")
         self._dsn = None
         self.address = "http://127.0.0.1:8720"
+        check(re.fullmatch(r"http://127\.0\.0\.1:\d+", self.address), "La nube de las pruebas solo es de loopback")
 
     def run(self, *args, check_ok=True):
         result = subprocess.run([str(self.script), *args], capture_output=True, text=True, cwd=self.folder)
@@ -244,7 +245,7 @@ class Pos:
             "test_mode": True,
             "backup_directory": str(self.folder / "backups"),
             "postgres_bin": str(Path(self.options.pg_bin).resolve()),
-            # Un servidor de licencias de loopback donde nadie escucha: nunca licensing.sicrat.com.
+            # Un servidor de licencias de loopback donde nadie escucha: nunca el real.
             "license_server_url": f"https://127.0.0.1:{self.options.puerto_licencias}",
         }
         with open(self.config, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
@@ -1269,6 +1270,35 @@ class Prueba:
             f"en {result['lotes_live']} lotes live; memoria {baseline} → pico {peak} KiB")
         self.check_all("atraso", legacy=True)
 
+    # Paso 3, con más detalle: la misma venta alternando la red, para separar el efecto de la red del ruido de la máquina.
+
+    def scenario_latency(self):
+        pos, shop, nube = self.pos, self.shop, self.nube
+        pos.wait_synced(label="antes de medir")
+        if shop.shift_id is None:
+            shop.open_shift("500")
+        sample = self.options.muestras
+        blocks = ["normal", "colgada", "normal", "caida", "normal", "lenta", "normal", "cortada", "normal"]
+        modes = {"colgada": ("colgar",), "lenta": ("lenta", "3s"), "cortada": ("cortar",)}
+        latency = {}
+        for block in blocks:
+            if block == "caida":
+                nube.mode("api-detener")
+            elif block in modes:
+                nube.mode(*modes[block])
+            # Trabajo para el envío en este estado (y que lo intente mientras se mide).
+            self.day_operations(f"Medición {block}")
+            time.sleep(2)
+            latency.setdefault(block, []).extend(self.measure(sample))
+            if block == "caida":
+                nube.mode("api-iniciar")
+            elif block in modes:
+                nube.mode("normal")
+        pos.wait_synced(timeout=900, label="después de medir")
+        result = {name: latency_summary(values) for name, values in latency.items()}
+        self.note("latencia", "venta_ms", result)
+        log("Venta medida (mediana ms): " + ", ".join(f"{name} {value['mediana_ms']}" for name, value in result.items()))
+
     # Paso 5: desvincular desde la nube.
 
     def scenario_unlink(self):
@@ -1500,7 +1530,7 @@ def main():
                 log(f"== Escenario {name}")
                 {"vincular": test.scenario_link, "dia": test.scenario_day, "respaldo": test.scenario_restore,
                  "historial": test.scenario_clean_history, "atraso": test.scenario_backlog,
-                 "desvincular": test.scenario_unlink}[name]()
+                 "desvincular": test.scenario_unlink, "latencia": test.scenario_latency}[name]()
         log("PRUEBA CONTRA LA NUBE LOCAL: TODO BIEN")
     except Falla as error:
         log(f"FALLA: {error}")

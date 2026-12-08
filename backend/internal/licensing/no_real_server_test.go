@@ -81,7 +81,9 @@ func isAutomatedTestFile(relative string) bool {
 	case strings.HasPrefix(relative, "desktop/playwright"):
 		return true
 	case relative == "scripts/browser-tests.py", relative == "scripts/android-e2e.sh", relative == "scripts/database.py",
-		relative == "scripts/server-process.py", relative == "scripts/macos-pkg/test-scripts.sh":
+		relative == "scripts/server-process.py", relative == "scripts/macos-pkg/test-scripts.sh",
+		// Etapa N1, Fase F: las pruebas contra la nube local.
+		relative == "scripts/nube-local-e2e.py":
 		return true
 	case strings.HasPrefix(relative, "config/") && strings.HasSuffix(name, ".json") && !strings.HasPrefix(relative, "config/licencias/"):
 		return true
