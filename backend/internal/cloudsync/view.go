@@ -1,8 +1,9 @@
 package cloudsync
 
 // El estado para la pantalla «Reportes en línea» (guía 1.3; la pantalla es de la N2): lo local (el motor y el estado
-// propio del envío) y, si se pide y hay vinculación, lo que responde GET /status. Go calcula todo lo que se muestra,
-// también el porcentaje de la carga inicial; la pantalla no calcula nada.
+// propio del envío), siempre al momento, y, si se pide y hay vinculación, lo que responde GET /status, que se reutiliza
+// unos segundos (remotestatus.go). Go calcula todo lo que se muestra, también el porcentaje de la carga inicial; la
+// pantalla no calcula nada.
 
 import (
 	"context"
@@ -58,10 +59,12 @@ type StatusView struct {
 	LastError      *ErrorView  `json:"last_error"`
 	// Identity: el envío está detenido por la identidad (el mismo estado que impide usar la licencia).
 	Identity *IdentityView `json:"identity"`
-	// Clock es el aviso de hora de la última respuesta (contrato 14).
+	// Clock es el aviso de hora de la última respuesta (contrato 14): la más reciente entre la del trabajo de envío y la
+	// de Remote.
 	Clock ClockView `json:"clock"`
 	// Cloud es el objeto «cloud» de la última respuesta de la nube, tal como llegó (contrato 15.3): manda sobre lo que
-	// AD-EL POS evalúa con su licencia (guía 1.3).
+	// AD-EL POS evalúa con su licencia (guía 1.3). Es el de la respuesta más reciente: la última del trabajo de envío
+	// (un lote, la licencia) o la de Remote.
 	Cloud json.RawMessage `json:"cloud"`
 	// QuarantinedRecords es data.quarantined_records: un error del programa que se avisa a soporte.
 	QuarantinedRecords int64 `json:"quarantined_records"`
@@ -71,9 +74,12 @@ type StatusView struct {
 	DelayedSince *string `json:"delayed_since"`
 	// License es la entrega de la licencia vigente a la nube.
 	License LicenseDeliveryView `json:"license"`
-	// Remote es lo que respondió GET /status ahora (null si no se consultó o falló: ver RemoteError).
-	Remote      *client.StatusResponse `json:"remote"`
-	RemoteError *ErrorView             `json:"remote_error"`
+	// Remote es lo que respondió GET /status (null si no se consultó o falló: ver RemoteError, con su hora en At). Se
+	// reutiliza unos segundos (RemoteStatusReuse; un error, menos): RemoteCheckedAt es la hora de esa consulta, null si
+	// no se consultó.
+	Remote          *client.StatusResponse `json:"remote"`
+	RemoteError     *ErrorView             `json:"remote_error"`
+	RemoteCheckedAt *string                `json:"remote_checked_at"`
 }
 
 // LinkView es la vinculación guardada.
@@ -140,8 +146,10 @@ type LicenseDeliveryView struct {
 	RejectedReason *string `json:"rejected_reason"`
 }
 
-// Status arma el estado. Con remote y una vinculación vigente, consulta también GET /status (con su propio plazo: si la
-// nube tarda o falla, se responde lo local con RemoteError).
+// Status arma el estado. Lo local se lee siempre. Con remote y una vinculación vigente, también GET /status: la respuesta
+// guardada si es de esta vinculación y época y no venció (RemoteStatusReuse; un error, remoteErrorReuse), o una
+// consulta con su propio plazo (si la nube tarda o falla, se responde lo local con RemoteError). Solo devuelve un error
+// si falla lo local o si el contexto termina.
 func (service *Service) Status(ctx context.Context, remote bool) (StatusView, error) {
 	view := StatusView{State: StateUnavailable}
 	if DefaultAddressValue() != "" {
@@ -152,6 +160,9 @@ func (service *Service) Status(ctx context.Context, remote bool) (StatusView, er
 		return view, nil
 	}
 	view.Available = true
+	// Antes de leer lo local: si vincular, desconectar o una época nueva pasan a la mitad, lo que se consulte para esta
+	// llamada no se guarda.
+	generation := service.remoteGeneration()
 	engineState, err := service.engine.State(ctx)
 	if err != nil {
 		return view, err
@@ -167,16 +178,25 @@ func (service *Service) Status(ctx context.Context, remote bool) (StatusView, er
 	}
 	service.fillLocal(&view, engineState, stored)
 	if remote && view.Stopped == nil && view.Identity == nil {
-		remoteCtx, cancel := context.WithTimeout(ctx, remoteTimeout)
-		defer cancel()
-		response, err := service.clientFor(engineState.CloudURL).Status(remoteCtx)
+		answer, err := service.remoteStatus(ctx, generation, engineState)
 		if err != nil {
-			view.RemoteError = errorView(err)
+			return view, err
+		}
+		checkedAt := contract.FormatInstant(answer.checkedAt)
+		view.RemoteCheckedAt = &checkedAt
+		if answer.response == nil {
+			problem := *answer.problem
+			view.RemoteError = &problem
 		} else {
-			view.Remote = response
-			view.Clock.Warning = response.Clock.Warning
-			if raw, err := json.Marshal(response.Cloud); err == nil {
-				view.Cloud = raw
+			response := *answer.response
+			view.Remote = &response
+			// El objeto «cloud» y el aviso de hora, de la respuesta más reciente: esta, si se consultó ahora o es
+			// posterior a la última respuesta que recibió el trabajo de envío (un lote, la licencia).
+			if answer.fresh || stored.LastContactAt == nil || answer.checkedAt.After(*stored.LastContactAt) {
+				view.Clock.Warning = response.Clock.Warning
+				if raw, err := json.Marshal(response.Cloud); err == nil {
+					view.Cloud = raw
+				}
 			}
 		}
 	}

@@ -133,6 +133,9 @@ type Service struct {
 	legacyEpoch string
 	// identityProblem es la firma negada en el último ciclo (instalación copiada, sin huella o sin identidad).
 	identityProblem error
+
+	// remote es la última consulta de GET /status para la pantalla, que se reutiliza unos segundos (remotestatus.go).
+	remote remoteCache
 }
 
 // programStop es un error del programa que detuvo un flujo en este proceso.
