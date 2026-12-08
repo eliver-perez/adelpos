@@ -1297,10 +1297,18 @@ existe es 404 `NOT_FOUND` y otro método, 405 `METHOD_NOT_ALLOWED`. Los cuerpos 
 cuerpo vacío o inválido, o sin `confirmed: true` en desconectar y en la época nueva, es 400 `VALIDATION_ERROR`. Dentro
 de la transacción de la petición solo se valida; la red y lo local van después de confirmarla, con un plazo de 150 s.
 
-- **`GET cloud/status`**: el estado (`StatusView` de `internal/cloudsync`). Lo local y, con una vinculación vigente,
-  lo que responde `GET /api/v1/status` de la nube en ese momento (con su propio plazo de 20 s: si la nube tarda o falla,
-  responde lo local con `remote: null` y `remote_error`). Con el envío detenido (`stopped`) o la identidad negada
-  (`identity`) no se consulta a la nube.
+- **`GET cloud/status`**: el estado (`StatusView` de `internal/cloudsync`). Lo local, siempre el del momento, y, con
+  una vinculación vigente, lo que responde `GET /api/v1/status` de la nube (con su propio plazo de 20 s: si la nube tarda
+  o falla, responde lo local con `remote: null` y `remote_error`). Con el envío detenido (`stopped`) o la identidad
+  negada (`identity`) no se consulta a la nube.
+  - **La consulta a la nube se reutiliza** (N1-Y-D1): cada una gasta un desafío, y la nube admite 60 por minuto por
+    dirección (contrato §16.2), los mismos que necesitan los lotes del envío. Una respuesta `200` se reutiliza **30 s**;
+    un error, 10 s, o lo que pida su `Retry-After` (`rate_limited`, `unavailable`) hasta un minuto. Se guarda en la
+    memoria del servidor por vinculación y época: vincular, desconectar, una época nueva (la de soporte o cualquier
+    otra) y reiniciar el servidor la olvidan. Las llamadas que llegan mientras una consulta está en curso esperan esa
+    misma respuesta, así que por muchas veces que se pida el estado la nube recibe a lo más una consulta por
+    intervalo. No hay un parámetro para forzar la consulta: la pantalla puede pedir el estado tan seguido como quiera
+    (lo local siempre es el del momento), aunque basta al abrirla y cada 30–60 s, o con un botón.
   - `available` (falso si la versión no tiene el envío: `state: unavailable` y todo lo demás vacío, salvo
     `default_address`), `state` (`unavailable`,
     `not_linked`, `stopped`, `identity`, `paused`, `sending` o `up_to_date`), `linked`, `cloud_url` (la dirección
@@ -1325,11 +1333,14 @@ de la transacción de la petición solo se valida; la red y lo local van despué
     soporte). No se envía nada.
   - `clock` (`warning`, `message`): «La fecha u hora de esta computadora está mal. Corrígela para que tus reportes en
     línea sean correctos.».
-  - `cloud`: el objeto `cloud` de la última respuesta de la nube (contrato §15.3); en esta pantalla manda sobre
-    `license.cloud`. `quarantined_records`: registros que la nube no pudo leer (un error del programa: avisar a
+  - `cloud`: el objeto `cloud` de la respuesta más reciente de la nube (contrato §15.3): la última que recibió el
+    trabajo de envío (un lote, la licencia) o la de `remote`, la que sea posterior; en esta pantalla manda sobre
+    `license.cloud`. `clock` sale de la misma respuesta. `quarantined_records`: registros que la nube no pudo leer (un error del programa: avisar a
     soporte). `delayed` y `delayed_since`: una transacción de la base lleva más de 10 minutos abierta y retrasa el envío.
     `license` (`delivered`, `rejected_reason`): si la nube ya tiene la licencia vigente.
   - `remote`: la respuesta de la nube (`link`, `cloud`, `data`, `last_contact_at`, `clock`, `server_time`).
+    `remote_checked_at`: la hora de la consulta que se muestra, nueva o reutilizada (`null` si no se consultó);
+    `remote_error.at` es la misma hora.
 - **`POST cloud/link`** `{address?, link_code, notice_accepted: true}`: vincular. `notice_accepted` es el aviso de qué
   datos se guardan en la nube (guía 1.4), que el dueño acepta en la pantalla. Sin `address`, la de la compilación. Go
   revisa la dirección, la clave (`CLD-XXXX-XXXX-XXXX`, en cualquier forma que normalice), la licencia vigente y la
