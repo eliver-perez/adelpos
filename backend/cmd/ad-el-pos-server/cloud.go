@@ -2,7 +2,9 @@ package main
 
 import (
 	"log/slog"
+	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"local/ad-el-pos/server/internal/cloudsync"
@@ -23,12 +25,15 @@ import (
 //   - El motor real (internal/cloudsync/engine, Fase C) sobre el mismo pool, con los registros propios de la Fase D
 //     (Records nil), por la interfaz engineapi.Engine (cloudsync.NewEngine). El motor no toma candados consultivos y usa
 //     una conexión a la vez: con la del candado del ciclo, dos bastan.
+//   - Etapa N1, Fase F: solo con test_mode, ADEL_TEST_CLOUD_INTERVAL (cloudTestInterval) acorta la espera entre ciclos
+//     sin nada pendiente, para las pruebas contra la nube local (scripts/nube-local-e2e.py). No cambia la espera
+//     creciente ni ninguna otra regla del envío.
 
 // newCloudSync prepara el envío con el pool propio, el motor real, el gestor de la licencia y el archivo de la
 // vinculación.
 func newCloudSync(logger *slog.Logger, cloudPool *pgxpool.Pool, manager *licensing.Manager, identityDir string, testMode bool) *cloudsync.Service {
 	version := product.Read().Version
-	return cloudsync.New(cloudsync.Options{
+	options := cloudsync.Options{
 		Pool:       cloudPool,
 		Engine:     cloudsync.NewEngine(cloudPool, engine.Options{AppVersion: version, Logger: logger}),
 		License:    manager,
@@ -36,5 +41,26 @@ func newCloudSync(logger *slog.Logger, cloudPool *pgxpool.Pool, manager *licensi
 		AppVersion: version,
 		TestMode:   testMode,
 		Logger:     logger,
-	})
+	}
+	if testMode {
+		if interval, ok := cloudTestInterval(logger, os.Getenv("ADEL_TEST_CLOUD_INTERVAL")); ok {
+			options.Interval = interval
+		}
+	}
+	return cloudsync.New(options)
+}
+
+// cloudTestInterval lee ADEL_TEST_CLOUD_INTERVAL (una duración de Go, de 1 s a 5 min, como «5s»). Vacía, no cambia nada;
+// inválida, se ignora y lo dice la bitácora.
+func cloudTestInterval(logger *slog.Logger, text string) (time.Duration, bool) {
+	if text == "" {
+		return 0, false
+	}
+	interval, err := time.ParseDuration(text)
+	if err != nil || interval < time.Second || interval > cloudsync.DefaultInterval {
+		logger.Error("cloud_test_interval_ignored", "value", text)
+		return 0, false
+	}
+	logger.Warn("cloud_test_interval_enabled", "interval", interval.String())
+	return interval, true
 }
