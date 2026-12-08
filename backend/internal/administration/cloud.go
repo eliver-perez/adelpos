@@ -12,7 +12,7 @@ import (
 )
 
 // Rutas de «Reportes en línea» (ADEL POS Cloud) de la etapa N1, Fase E (especificación §8.2; guía de integración 1.2 y
-// 1.3; la pantalla es de la N2). Las tres piden «Administrar Reportes en línea» (cloud.manage, solo el rol Administrador
+// 1.3; la pantalla es de la N2). Todas piden «Administrar Reportes en línea» (cloud.manage, solo el rol Administrador
 // de fábrica; N1-E-D4):
 //
 //   - GET cloud/status: el estado del envío (lo local y, con vinculación, GET /status de la nube).
@@ -22,11 +22,14 @@ import (
 //     dirección de la compilación (vacía en la de producción).
 //   - POST cloud/unlink {confirmed: true, force?}: desconectar (POST /unlink; la nube conserva los datos). Con force, si
 //     la nube no responde, se desconecta solo aquí.
+//   - POST cloud/new-epoch {confirmed: true}: empezar una época nueva por indicación de soporte (especificación §4.3;
+//     contrato 8.4 y 11.2): la salida de sequence_conflict después de restaurar la carpeta de datos completa. Quita las
+//     paradas de la época anterior y la carga inicial se vuelve a enviar completa. No llama a la red (N1-X-D2).
 //
 // Como las rutas de la licencia en línea, la red va **después de confirmar** la transacción de la petición
 // (completeDeferred): la red nunca retiene una conexión de la base ni un candado. La auditoría (cloud.linked,
-// cloud.link_failed, cloud.unlinked y cloud.unlink_failed) va en una transacción corta aparte, correcta o no, y nunca
-// lleva la clave de conexión. Los textos de los rechazos de la nube son su «message» (ya en español para mostrarse,
+// cloud.link_failed, cloud.unlinked, cloud.unlink_failed, cloud.new_epoch y cloud.new_epoch_failed) va en una
+// transacción corta aparte, correcta o no, y nunca lleva la clave de conexión. Los textos de los rechazos de la nube son su «message» (ya en español para mostrarse,
 // contrato 7.1).
 
 // cloudManagePermission es «Administrar Reportes en línea» (migración 0033, sección «Fase E»).
@@ -42,9 +45,10 @@ func isCloudRoute(path string) bool {
 
 // cloudRoutesList son las rutas cloud/* con su método.
 var cloudRoutesList = map[string]string{
-	"cloud/status": "GET",
-	"cloud/link":   "POST",
-	"cloud/unlink": "POST",
+	"cloud/status":    "GET",
+	"cloud/link":      "POST",
+	"cloud/unlink":    "POST",
+	"cloud/new-epoch": "POST",
 }
 
 // cloudOperation es una operación autorizada que se completa después de confirmar la autenticación.
@@ -91,6 +95,20 @@ func (service *Service) cloudRoutes(_ context.Context, _ pgx.Tx, request Request
 			return nil, cloudFault(err)
 		}
 		return &cloudOperation{principal: principal, action: "link", address: input.Address, linkCode: input.LinkCode}, nil
+	case "cloud/new-epoch":
+		var input struct {
+			Confirmed bool `json:"confirmed"`
+		}
+		if err := decodeLicenseBody(request.Body, &input); err != nil {
+			return nil, err
+		}
+		if !input.Confirmed {
+			return nil, invalid("Confirma que soporte te pidió empezar una época nueva: el historial de la sucursal se vuelve a enviar completo a Reportes en línea.")
+		}
+		if service.Cloud == nil {
+			return nil, cloudFault(cloudsync.ErrDisabled)
+		}
+		return &cloudOperation{principal: principal, action: "new_epoch"}, nil
 	default:
 		var input struct {
 			Confirmed bool `json:"confirmed"`
@@ -144,6 +162,8 @@ func (service *Service) completeCloudOperation(ctx context.Context, operation *c
 			return nil, fault
 		}
 		return service.cloudStatusAfter(ctx)
+	case "new_epoch":
+		return service.completeCloudNewEpoch(ctx, operation)
 	default:
 		result, err := service.Cloud.Unlink(ctx, operation.force)
 		details := map[string]any{"force": operation.force}
@@ -174,7 +194,35 @@ func (service *Service) completeCloudOperation(ctx context.Context, operation *c
 	}
 }
 
-// cloudStatusAfter es el estado local después de vincular o desconectar (sin otra consulta a la nube).
+// completeCloudNewEpoch empieza la época nueva que pidió soporte (cloudsync.Service.NewEpoch, sin red) y la audita
+// aparte: el motivo, las dos épocas (textos opacos que viajan en cada lote: soporte las compara con la alerta
+// data_restored de la nube) y las paradas que quitó; o el código del error. Sin vinculación, CLOUD_NOT_LINKED sin cambiar
+// nada.
+func (service *Service) completeCloudNewEpoch(ctx context.Context, operation *cloudOperation) (any, error) {
+	result, err := service.Cloud.NewEpoch(ctx)
+	details := map[string]any{"reason": cloudsync.EpochReasonSupport}
+	var fault *Fault
+	if err != nil {
+		fault = cloudFault(err)
+		details["code"] = fault.Code
+	} else {
+		details["previous_epoch"] = result.PreviousEpoch
+		details["epoch"] = result.Epoch
+		details["released"] = result.Released
+	}
+	service.auditCloud(ctx, operation.principal, "cloud.new_epoch", "cloud.new_epoch_failed", details, fault)
+	if fault != nil {
+		return nil, fault
+	}
+	status, err := service.cloudStatusAfter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"released": result.Released, "status": status}, nil
+}
+
+// cloudStatusAfter es el estado local después de vincular, desconectar o empezar una época nueva (sin otra consulta a
+// la nube).
 func (service *Service) cloudStatusAfter(ctx context.Context) (any, error) {
 	view, err := service.Cloud.Status(context.WithoutCancel(ctx), false)
 	if err != nil {

@@ -82,9 +82,11 @@ func (engine *Engine) State(context.Context) (engineapi.State, error) {
 	return state, nil
 }
 
-func (engine *Engine) startEpochLocked() {
+// startEpochLocked empieza una época con su motivo (State.EpochReason), como el motor real.
+func (engine *Engine) startEpochLocked(reason string) {
 	engine.epochs++
 	engine.state.Epoch = fmt.Sprintf("epoca-%d", engine.epochs)
+	engine.state.EpochReason = reason
 	engine.state.LiveNextSequence, engine.state.HistoryNextSequence = 1, 1
 	engine.state.HistoryStarted, engine.state.HistoryComplete = true, false
 	engine.state.HistorySent, engine.state.HistoryTotal = 0, int64(engine.historyPages)
@@ -100,7 +102,7 @@ func (engine *Engine) Link(_ context.Context, baseURL string, link engineapi.Lin
 	// Como el real: una vinculación nueva empieza sin «Última sincronización».
 	engine.state.LastAcceptedAt = time.Time{}
 	engine.legacy = legacy
-	engine.startEpochLocked()
+	engine.startEpochLocked("link")
 	return nil
 }
 
@@ -129,7 +131,7 @@ func (engine *Engine) CheckEpoch(context.Context) (bool, error) {
 		return false, nil
 	}
 	engine.epochChange = false
-	engine.startEpochLocked()
+	engine.startEpochLocked("epoch_changed")
 	return true, nil
 }
 
@@ -137,7 +139,7 @@ func (engine *Engine) NewEpoch(_ context.Context, reason string) error {
 	engine.mutex.Lock()
 	defer engine.mutex.Unlock()
 	engine.note("NewEpoch:" + reason)
-	engine.startEpochLocked()
+	engine.startEpochLocked(reason)
 	return nil
 }
 

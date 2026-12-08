@@ -96,8 +96,9 @@ var capabilities = []string{
 	"license-cloud-v1",
 	// Etapa N1 (Fase E, servidor 0.20.0; N1-E-D5): «Reportes en línea» del servidor principal: GET cloud/status (el estado
 	// del envío a ADEL POS Cloud y lo que responde la nube), POST cloud/link (vincular con la clave de conexión, después
-	// de comprobar el entorno) y POST cloud/unlink (desconectar), con «Administrar Reportes en línea» (cloud.manage). El
-	// escritorio (N2) muestra Configuración › Reportes en línea solo con ella.
+	// de comprobar el entorno), POST cloud/unlink (desconectar) y POST cloud/new-epoch (época nueva por indicación de
+	// soporte), con «Administrar Reportes en línea» (cloud.manage). El escritorio (N2) muestra Configuración › Reportes en
+	// línea solo con ella.
 	"cloud-link-v1",
 }
 

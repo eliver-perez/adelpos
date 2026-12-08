@@ -115,6 +115,7 @@ var localRoutes = []gateRoute{
 	{"GET", "cloud/status", "Fase E (N1)"},
 	{"POST", "cloud/link", "Fase E (N1)"},
 	{"POST", "cloud/unlink", "Fase E (N1)"},
+	{"POST", "cloud/new-epoch", "Fase E (N1)"},
 }
 
 // Prueba de completitud de la puerta (L1-D12): toda operación del puente del escritorio, del contrato y de las rutas
