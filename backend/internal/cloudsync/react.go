@@ -21,7 +21,9 @@ package cloudsync
 //	                                           la forma del contrato que no es 5xx ni 413 (en este proceso; al
 //	                                           reiniciar se intenta otra vez)
 //	Un código desconocido                      con retryable, espera creciente; sin él, como error del programa
-//	Firma negada                               pausa, y el estado lo dice (instalación copiada o sin huella)
+//	Firma negada                               pausa, y el estado lo dice (instalación copiada o sin huella en
+//	                                           «identity»; la identidad que cambió a media operación o un error del
+//	                                           programa en «last_error»: identity_changed, signature_failed)
 
 import (
 	"context"
@@ -45,6 +47,11 @@ const (
 	MessageUnreachable = "No se pudo conectar con ADEL POS Cloud. Tus datos están a salvo en el restaurante y se enviarán más tarde."
 	// MessageAddress es el de una dirección inválida o no permitida.
 	MessageAddress = "La dirección de ADEL POS Cloud no es válida. Revísala en Configuración."
+	// MessageIdentityChanged es el de una firma negada porque la identidad cambió a media operación
+	// (licensing.ErrCloudPairMismatch).
+	MessageIdentityChanged = "La identidad de esta computadora cambió durante la operación con ADEL POS Cloud. No se envió nada; se intentará de nuevo."
+	// MessageSignatureFailed es el de cualquier otra firma negada que no es de la identidad: un error del programa.
+	MessageSignatureFailed = "No se pudo firmar la petición para ADEL POS Cloud por un error del programa. No se envió nada; comunícate con soporte."
 )
 
 // outcome es lo que un error deja hacer al ciclo: resume, seguir enviando (se dividió el lote o empezó una época
@@ -61,6 +68,11 @@ func (service *Service) react(ctx context.Context, run *cycleRun, err error, bat
 	if errors.As(err, &signature) {
 		service.identityProblem = signature.Err
 		service.logger.Warn("cloud_sync_signature_refused", "reason", signature.Err.Error())
+		// La identidad que no puede firmar ya la dice el estado en «identity». Cualquier otra negativa (la identidad
+		// cambió a media operación o un error del programa) queda como el último error, con su propio código (G2-O2).
+		if code, message := signatureProblem(signature.Err); code != "identity" {
+			service.noteError(run, code, message)
+		}
 		return outcome{wait: interval}
 	}
 	var transport *client.TransportError
