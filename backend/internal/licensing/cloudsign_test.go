@@ -248,6 +248,75 @@ func TestSignCloudRefusesWithoutAValidIdentity(t *testing.T) {
 	}
 }
 
+// Etapa N1, revisión G2-O1: antes de Load la huella no se comprobó y copied/machineUnverified siguen en falso, así que
+// signingIdentity() falla cerrada con ErrMachineUnverified, aunque la carpeta sea de este equipo o sea una copia. Vale
+// para todo lo que firma la llave: la nube (SignCloud, CloudIdentity), los .licreq (OfflineRequest) y las rutas que lo
+// preguntan antes de ir a la red (SigningProblem). Después de Load, la carpeta de este equipo firma y la copia se niega
+// con ErrCopiedInstallation.
+func TestSigningRefusedBeforeLoad(t *testing.T) {
+	h := newHarness(t)
+	vectors := loadCloudVectors(t)
+	request := vectors.RequestSignatures[0]
+	unloaded := func(machine string) *Manager {
+		directory := filepath.Join(t.TempDir(), "identity", "licencia")
+		writeTestMachineRecord(t, h.fixtures, filepath.Dir(directory), request.Installation, machineOriginal)
+		installation := h.fixtures.installations[request.Installation]
+		return NewManager(Options{
+			Directory:         directory,
+			Installation:      &installation,
+			PrivateKey:        h.fixtures.privateKeys[request.Installation],
+			Trust:             h.fixtures.testTrust(),
+			Now:               h.clock.now,
+			MachineRetryDelay: time.Millisecond,
+			MachineID:         func() (string, error) { return machine, nil },
+		})
+	}
+	refused := func(name string, manager *Manager, expected error) {
+		t.Helper()
+		if _, err := manager.SignCloud([]byte(request.Message)); !errors.Is(err, expected) {
+			t.Errorf("%s: SignCloud dio %v y se esperaba %v", name, err, expected)
+		}
+		if _, err := manager.CloudIdentity(); !errors.Is(err, expected) {
+			t.Errorf("%s: CloudIdentity dio %v y se esperaba %v", name, err, expected)
+		}
+		if err := manager.SigningProblem(); !errors.Is(err, expected) {
+			t.Errorf("%s: SigningProblem dio %v y se esperaba %v", name, err, expected)
+		}
+		if _, err := manager.OfflineRequest(OfflineActivate, "", "0.0.0-test"); !errors.Is(err, expected) {
+			t.Errorf("%s: OfflineRequest dio %v y se esperaba %v", name, err, expected)
+		}
+	}
+
+	copied := unloaded(machineOther)
+	refused("copia antes de Load", copied, ErrMachineUnverified)
+	if err := copied.Load(context.Background()); err != nil {
+		t.Fatalf("Load de la copia: %v", err)
+	}
+	refused("copia después de Load", copied, ErrCopiedInstallation)
+
+	original := unloaded(machineOriginal)
+	refused("carpeta de este equipo antes de Load", original, ErrMachineUnverified)
+	if err := original.Load(context.Background()); err != nil {
+		t.Fatalf("Load de la carpeta de este equipo: %v", err)
+	}
+	signature, err := original.SignCloud([]byte(request.Message))
+	if err != nil {
+		t.Fatalf("después de Load la carpeta de este equipo debía firmar: %v", err)
+	}
+	if signature.Signature != request.Signature {
+		t.Error("después de Load la firma no es la del vector")
+	}
+	if _, err := original.CloudIdentity(); err != nil {
+		t.Errorf("CloudIdentity después de Load: %v", err)
+	}
+	if err := original.SigningProblem(); err != nil {
+		t.Errorf("SigningProblem después de Load: %v", err)
+	}
+	if _, err := original.OfflineRequest(OfflineActivate, "", "0.0.0-test"); err != nil {
+		t.Errorf("OfflineRequest después de Load: %v", err)
+	}
+}
+
 // Con una identidad nueva (license/identity/regenerate, SwitchInstallation) el mensaje armado con el par anterior ya
 // no se firma: la firma y el par devuelto son siempre de la identidad vigente.
 func TestSignCloudFollowsTheCurrentIdentity(t *testing.T) {
