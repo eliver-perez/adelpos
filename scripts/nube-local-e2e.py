@@ -394,6 +394,11 @@ class Pos:
                 "pause": row[4], "stopped": row[5], "error": row[6], "checkpoint_pending": row[7] == "t",
                 "stream_stopped": row[8], "batches": int(row[9]), "outbox": int(row[10])}
 
+    def sync_lock_held(self):
+        """El ciclo del envío tiene su candado de sesión 7820148312 (N1-D1)."""
+        return int(self.scalar("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND "
+                               "((classid::bigint << 32) | objid::bigint) = 7820148312")) > 0
+
     def wait_state(self, condition, timeout, label):
         deadline = time.time() + timeout
         state = None
@@ -1265,6 +1270,7 @@ class Prueba:
 
         thread = threading.Thread(target=sampler, daemon=True)
         thread.start()
+        log_mark = pos.log_path.stat().st_size
         back = time.time()
         nube.mode("api-iniciar")
         try:
@@ -1277,11 +1283,15 @@ class Prueba:
         requests = nube.api_requests(mark, pos.server_id)
         build = live_build_seconds(requests)
         peak = max(value for _, value in samples) if samples else 0
+        heap = gc_trace(pos.log_path, log_mark)
         result = {"cuentas": accounts, "segundos_generar": round(generated, 1), "renglones_de_salida": outbox,
                   "lotes_live": len(live), "registros_live": sum(event.get("records", 0) for event in live),
+                  "registros_por_lote_live": [event.get("records", 0) for event in live],
+                  "peticiones": [f"{item[0]} {item[1]} {item[2]} {item[4]}ms" for item in requests[:12]],
                   "segundos_hasta_al_dia_desde_que_volvio": round(time.time() - back, 1), "espera": round(elapsed, 1),
                   "armado_live_segundos_aprox": build, "rss_antes_kib": baseline, "rss_pico_kib": peak,
-                  "rss_despues_kib": pos.rss_kib(), "peticiones_a_la_nube": len(nube.api_requests(mark, pos.server_id))}
+                  "rss_despues_kib": pos.rss_kib(), "peticiones_a_la_nube": len(nube.api_requests(mark, pos.server_id)),
+                  "montón_go": heap}
         self.note("atraso", "resultado", result)
         log(f"Atraso: al día en {result['segundos_hasta_al_dia_desde_que_volvio']} s; {result['registros_live']} registros "
             f"en {result['lotes_live']} lotes live; memoria {baseline} → pico {peak} KiB")
@@ -1298,22 +1308,34 @@ class Prueba:
         blocks = ["normal", "colgada", "normal", "caida", "normal", "lenta", "normal", "cortada", "normal"]
         modes = {"colgada": ("colgar",), "lenta": ("lenta", "3s"), "cortada": ("cortar",)}
         latency = {}
+        sending = {}
         for block in blocks:
             if block == "caida":
                 nube.mode("api-detener")
             elif block in modes:
                 nube.mode(*modes[block])
-            # Trabajo para el envío en este estado (y que lo intente mientras se mide).
+            # Trabajo para el envío en este estado, y se mide cuando el envío ya lo está intentando: con la nube colgada
+            # o lenta, mientras el ciclo tiene su candado 7820148312 y espera a la nube; caída o cortada, cuando ya
+            # registró el error (y está en su espera creciente).
             self.day_operations(f"Medición {block}")
-            time.sleep(2)
-            latency.setdefault(block, []).extend(self.measure(sample))
+            if block in ("colgada", "lenta"):
+                pos.wait_state(lambda state: pos.sync_lock_held() and state["batches"], 120, f"El envío con la nube {block}")
+            elif block != "normal":
+                pos.wait_state(lambda state: state["error"], 120, f"El envío con la nube {block}")
+            values = self.measure(sample)
+            if block in ("colgada", "lenta"):
+                sending[block] = pos.sync_lock_held()
+            latency.setdefault(block, []).extend(values)
             if block == "caida":
                 nube.mode("api-iniciar")
             elif block in modes:
                 nube.mode("normal")
+            if block != "normal":
+                pos.wait_synced(timeout=900, label=f"después de medir con la nube {block}")
         pos.wait_synced(timeout=900, label="después de medir")
         result = {name: latency_summary(values) for name, values in latency.items()}
         self.note("latencia", "venta_ms", result)
+        self.note("latencia", "envio_esperando_a_la_nube_al_terminar_de_medir", sending)
         log("Venta medida (mediana ms): " + ", ".join(f"{name} {value['mediana_ms']}" for name, value in result.items()))
 
     # Paso 5: desvincular desde la nube.
@@ -1338,6 +1360,19 @@ class Prueba:
         self.note("desvincular", "resultado", {"estado": status["state"], "detenido": stopped,
                                                "lotes_despues": batches_after - batches_before})
         log("Desvinculada desde la nube: el POS dejó de enviar y su estado lo dice")
+
+
+def gc_trace(path, since):
+    """Con GODEBUG=gctrace=1 en el servidor: el montón de Go en cada recolección desde una posición de su bitácora
+    («A->B->C MB»: al empezar, al terminar y vivo). Devuelve los máximos, o None sin esas líneas."""
+    with open(path, "rb") as source:
+        source.seek(since)
+        text = source.read().decode("utf-8", "replace")
+    sizes = [tuple(int(value) for value in match) for match in re.findall(r"(\d+)->(\d+)->(\d+) MB", text)]
+    if not sizes:
+        return None
+    return {"recolecciones": len(sizes), "max_al_empezar_mb": max(item[0] for item in sizes),
+            "max_vivo_mb": max(item[2] for item in sizes)}
 
 
 def live_build_seconds(requests):
@@ -1461,17 +1496,21 @@ def compare_figures(pos_figures, cloud):
     for row in pos_figures["cobros_renglones"] or []:
         side = cloud["cobros"]["por_forma"].get(row.get("method"), {})
         differ(f"cobrado con {row.get('method')}", row.get("collected"), side.get("importe"))
-    shifts = pos_figures["turnos"] or {}
-    closures = cloud["cierres"]
-    if closures["cierres"]:
-        differ("esperado en los cierres", shifts.get("expected_mxn"), closures["esperado_mxn"])
-        differ("contado en los cierres", shifts.get("counted_mxn"), closures["contado_mxn"])
-        differ("diferencia en los cierres", shifts.get("difference_mxn"), closures["diferencia_mxn"])
+    # Los cierres, con los cortes definitivos de «Cortes parciales y cierres» (cash.cuts, por el instante del corte,
+    # como la nube por closed_at). «Turnos de caja» (cash.shifts) agrupa por la fecha comercial del turno, que es la
+    # fecha de apertura sin la hora de inicio del día (docs/CASH_SHIFTS_AND_RECONCILIATION.md): pasada la medianoche
+    # cae en otro día que el periodo y no sirve para comparar por instantes.
     cuts = pos_figures["cortes"] or []
+    finals = [row for row in cuts if str(row.get("cut", "")).startswith("Corte definitivo")]
+    closures = cloud["cierres"]
+    expected = sum(money(row.get("expected_mxn")) for row in finals)
+    difference = sum(money(row.get("difference_mxn")) for row in finals)
+    differ("esperado en los cierres", expected, closures["esperado_mxn"])
+    differ("diferencia en los cierres", difference, closures["diferencia_mxn"])
+    differ("contado en los cierres", expected + difference, closures["contado_mxn"])
     partial = sum(1 for row in cuts if str(row.get("cut", "")).startswith("Corte parcial"))
-    final = sum(1 for row in cuts if str(row.get("cut", "")).startswith("Corte definitivo"))
     differ("cortes parciales", partial, cloud["cortes_de_caja"].get("partial", 0))
-    differ("cortes definitivos", final, cloud["cortes_de_caja"].get("final", 0))
+    differ("cortes definitivos", len(finals), cloud["cortes_de_caja"].get("final", 0))
     voided = pos_figures["cuentas_canceladas"] or {}
     differ("cuentas canceladas", len(pos_figures["cuentas_canceladas_renglones"] or []),
            cloud["cuentas_canceladas"]["cuentas"])
