@@ -1782,3 +1782,415 @@ Rama `etapa-n1-gf2` (base `0ae25ccb`, con los ajustes X). Commits: `c7b06e46` (G
   `POST cloud/link` real). Lo probé con `cloudFault` y con un firmante que niega `SignCloud` dentro del ciclo y de
   `GET cloud/status` (motor simulado y nube simulada).
 - La pantalla del escritorio para los dos códigos nuevos es de la N2.
+
+---
+
+#### Preparación de la Fase F (F0): la nube local y el paquete del historial real
+
+Hecha el 7/12/2026 en la ola 1, sin código de AD-EL POS ni cambios en el repositorio o los árboles de trabajo. Todo
+quedó fuera del repositorio, en el directorio temporal de la etapa (`<directorio temporal>/nube-local/` y `<directorio temporal>/legacy-data/`).
+
+**Qué quedó**
+
+- **La nube local** (`<directorio temporal>/nube-local/`): ADEL POS Cloud 1.0.0 compilada del clon de la etiqueta `v1.0.0` (commit
+  `1c2b66f`, sin cambiar sus archivos versionados), con su propio clúster de PostgreSQL 18 en **127.0.0.1:55720**
+  (base `adelcloud_local`, usuarios `adelcloud_local_owner` y `adelcloud_local_app`) y la API en **127.0.0.1:8720**,
+  entorno `test`. Dirección para AD-EL POS: `http://127.0.0.1:8720/api/v1`. Se maneja con `nube.sh` (iniciar,
+  detener, estado, reiniciar la base, simular red, `admin`, `sim`, `license-test`, `sql`, `cifras` y la prueba de
+  punta a punta). Quedó **detenida**.
+  - `MANUAL.md`: cómo arrancar y detener, emitir las licencias de prueba, crear cuenta, sucursal y clave, simular
+    «sin internet» y «nube lenta», ver lo recibido y comparar cifras.
+  - `bin/`: `adelcloud` y `pos-simulator` (del clon), `license-test` (de `etapa-n1`, `dbc49394`) y `proxy-lento`.
+  - `config/llaves-test.json`: las llaves **públicas** `test` de los vectores de licencias (`adelpos-test-fixture-a`
+    y `-b`), con el formato de la exportación del servidor de licencias (`ADELCLOUD_LICENSE_KEYS_FILE`), y
+    `config/vectors-licencias.json`, copia exacta de `contracts/licencias/v1/fixtures/vectors.json`.
+  - `consultas/cifras.sql`: ventas, cobros, movimientos y cortes de caja, cancelaciones e historial anterior de una
+    sucursal en un rango de instantes, más cuarentena, columnas descartadas y cortes de control.
+  - `e2e-local.sh`: copia adaptada de `scripts/e2e-local.sh` de la nube (los programas ya compilados, el clúster
+    55720, base `adelcloud_e2e`, API en 8720).
+  - `herramientas/proxy-lento/`: un reenviador TCP con retardo, límite de velocidad y modos «cortar» y «colgar»
+    (solo biblioteca estándar).
+- **El paquete del historial real** (`<directorio temporal>/legacy-data/`, 0700): `historial-real.adelmig` y su frase de paso
+  `frase.txt` (0600, generada al azar), para la carga inicial de la Fase F. **No se importó.**
+
+**Decisiones**
+
+- **N1-F0-D1. Un guion propio en lugar de `dev-db.sh`.** `scripts/dev-db.sh` y `e2e-local.sh` de la nube fijan el
+  puerto 55710 (el de la nube local del propietario, N1-D5) y la carpeta `.local/` del clon. `nube.sh` es una copia
+  adaptada: otro puerto (55720), otra carpeta, otros usuarios y una sola base, con las mismas reglas (solo
+  127.0.0.1, sin sockets de Unix, `scram-sha-256`, contraseñas al azar en un archivo 0600). Se niega a arrancar si
+  el puerto ya está ocupado y nunca usa 55710, 55432, 8181 ni 8443.
+- **N1-F0-D2. La nube confía en las dos llaves `test` de los vectores de licencias**, no solo en la de
+  `pos-simulator llaves-dev` (`fixture-a`): así también sirven las licencias de `license-test --kid
+adelpos-test-fixture-b`. Solo llaves públicas. La nube solo arranca con ellas porque su host público es local
+  (`config.CheckKeys`).
+- **N1-F0-D3. Host público `127.0.0.1:8720`, con cambio a `localhost:8720`.** Es la dirección que pide el encargo.
+  El contrato (§2.1) nombra `http://localhost:8710` como la excepción de una nube local de pruebas: si AD-EL POS
+  admite `http` solo con `localhost`, `nube.sh host localhost` cambia `ADELCLOUD_PUBLIC_HOST` y reinicia la API. La
+  nube rechaza una firma hecha para otro host (`401 signature_invalid`).
+- **N1-F0-D4. «Nube lenta» con un proxy delante, en el mismo puerto.** El host entra en cada firma, así que el proxy
+  ocupa 8720 y la API pasa a 8721 por dentro con el mismo `ADELCLOUD_PUBLIC_HOST`: AD-EL POS no cambia de dirección.
+  «Sin internet» de tres formas: detener la API (conexión rechazada), congelarla con SIGSTOP (conexión aceptada sin
+  respuesta) o el proxy en «cortar» o «colgar».
+- **N1-F0-D5. Las cifras se comparan con SQL.** ADEL POS Cloud 1.0.0 no tiene reportes todavía (son una etapa
+  posterior de la nube). `consultas/cifras.sql` lee `facts.records` contando solo lo que un reporte contaría: no
+  borrados, que siguen en el POS (`missing_in_pos = false`) y, del historial anterior, solo los lotes vigentes
+  (completos y no reemplazados); el rango es `[desde, hasta)` en instantes, el mismo del reporte de AD-EL POS.
+- **N1-F0-D6. La nube se compila con la caché de módulos del usuario** (`GOMODCACHE=~/go/pkg/mod`): `pgx v5.13.0` no
+  está en la del proyecto. Con `GOPROXY=off`, sin descargar nada.
+- **N1-F0-D7. La preparación del paquete, toda dentro de la carpeta 0700.** El servidor se compiló desde una copia
+  `git archive` de `etapa-n1` (`dbc49394`) dentro de `<directorio temporal>/legacy-data/`; `legacy-prepare` corrió con `TMPDIR` en esa
+  carpeta (ahí van su carpeta de trabajo y su bloqueo) y la frase por la entrada estándar. Su salida JSON se guardó
+  0600 solo para sacar conteos, tiempos y tamaños, y se borró con todo lo demás.
+
+**Pruebas (resultado real, 7/12/2026)**
+
+- **Arranque**: `nube.sh iniciar` creó el clúster, aplicó las 2 migraciones de la nube y levantó la API
+  (`/api/health` → `{"status":"ok","environment":"test"}`, `license_keys=2`), en 1.8 s. Detener y volver a iniciar,
+  `reiniciar-base --si` y el modo proxy, también bien.
+- **Licencias de `license-test` aceptadas por la nube** (con identidades del simulador, `--server-id` y
+  `--public-key`): una suscripción con `--cloud plan` (llave `fixture-a`) vinculó con la función `cloud` «activa»;
+  una perpetua **sin** `cloud` (llave `fixture-b`) vinculó «inactiva (not_in_features)» y la carga inicial se
+  rechazó; su revisión 2 con `--cloud plan` (mismo `license_id` y `activation_id`), entregada, quedó «activa» y la
+  carga inicial pasó; una suscripción con `--cloud addon` vinculó por `http://localhost:8720` con
+  `nube.sh host localhost`, y la misma clave por `http://127.0.0.1:8720` dio `401 signature_invalid`.
+- **Simulador y `admin`**: carga inicial de 14 261 registros en 8 lotes (909 ms) con su corte de control posterior
+  que cuadra; `operar` (30 y 5 cuentas, con cierre de turno) y `corte-control` que cuadra; `admin listar`,
+  `registros` (14 568 registros por tipo), `cuarentena` (ninguno) y `alertas` (solo `link_created`);
+  `admin desvincular` → la instalación ve `installation_unlinked` con motivo `by_admin`.
+- **Red simulada**: `lenta 1s` → `/api/health` en 2.0 s y un `operar` en 6.2 s; `lenta 0s 100000` → una carga
+  inicial de 3 656 registros sin comprimir en 30.3 s; `cortar` → `connection reset` (el simulador: `broken pipe`);
+  `colgar` y `pausar` → sin respuesta hasta el plazo (`curl --max-time 3`); `api-detener` → conexión rechazada; al
+  volver, el lote pendiente salió primero y en orden.
+- **Prueba de punta a punta** (copia adaptada): **23 pasos en 20 s, «TODO BIEN»**, sin cuarentena, sin columnas
+  descartadas ni `control_mismatch`.
+- **`consultas/cifras.sql`** corrió sobre los datos del simulador (todas sus secciones, con 3 cortes de control que
+  cuadran, 0 en cuarentena y 0 columnas descartadas).
+- **El paquete del historial real**: `legacy-prepare` leyó el respaldo (126 MiB, SQL Server 2012) y escribió un
+  paquete **verificado** de 16.6 MiB (17 418 042 bytes): 50 tablas y 1 536 808 filas (2 tablas y 3 columnas
+  omitidas por el lector). Tiempos: 40.1 s en total (arranque de SQL Server 11.0 s, restauración
+  2.5 s, lectura 22.3 s, escritura 3.3 s, verificación 2.0 s, limpieza 0.3 s; la imagen ya estaba descargada). Sin
+  restos de una preparación anterior; al terminar, 0 contenedores y 0 volúmenes. Docker Desktop lo abrió esta
+  preparación y quedó cerrado.
+- Al terminar: la nube local detenida (55720, 8720 y 8721 libres), su base vacía; el clúster 127.0.0.1:55710 siguió
+  con el mismo proceso de antes, sin tocarse; el clon de la nube sin cambios en sus archivos versionados.
+
+**No comprobado**
+
+- AD-EL POS de verdad contra la nube local: su cliente todavía no existe (Fases C a E). Todo se probó con el
+  simulador de la nube y licencias de `license-test`.
+- `license-test issue --identity` con la carpeta `identity` de un Go temporal (se usaron `--server-id` y
+  `--public-key`).
+- La alerta `excluded_columns_dropped` no se provocó (el simulador nunca manda columnas excluidas); su consulta lee
+  `detail.count` según el código de la nube.
+- La importación del paquete real (es de la Fase F) y las cifras de un día real comparadas con los reportes de
+  AD-EL POS.
+- Los modos «colgar» y «pausar» con un cliente que no sea `curl`.
+
+## Fase F: pruebas contra la nube local (§9)
+
+Rama `etapa-n1-f` (con A a E fusionadas). Un AD-EL POS de prueba **de verdad** —el servidor Go compilado de la rama,
+en `test_mode`, con su base en un clúster aislado, su identidad y licencias de prueba de `cmd/license-test`— habló con
+la nube local de la Fase F0 (ADEL POS Cloud 1.0.0, clúster 127.0.0.1:55720 y API 127.0.0.1:8720) solo por sus rutas
+`cloud/*` y su trabajo de envío; la operación del restaurante, por la API real (`/api/v1`), como el escritorio. Ninguna
+prueba llamó a `cloud.sicrat.com` ni a `licensing.sicrat.com` (el servidor de licencias del Go de prueba es un puerto de
+loopback sin nadie); no se tocó el clúster 55710 ni la instalación real (55432, 8181, 8443).
+
+### Qué se hizo (archivos)
+
+| Archivo                                                     | Qué                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scripts/nube-local-e2e.py`                                 | El guion reproducible (Python, solo biblioteca estándar; no corre en ninguna suite). Crea una base `adel_pos_test_ff_*` en un clúster aislado, escribe la configuración con `test_mode`, migra, arranca el binario (`serve`), configura con `POST setup`, activa con una licencia de `license-test`, siembra catálogo, mesas y turno y recorre los escenarios contra una nube local manejada con su `nube.sh` (`--nube <carpeta>`). Comprueba con la base de la nube (solo lectura), con la base de prueba y con los reportes de AD-EL POS por HTTP. Deja `<trabajo>/resumen.json` (conteos, tiempos y cifras agregadas) y borra su base al terminar (salvo `--conservar`). Se niega a los puertos prohibidos y a una nube que no sea de loopback |
+| `backend/cmd/ad-el-pos-server/cloud.go` (+ `cloud_test.go`) | `ADEL_TEST_CLOUD_INTERVAL`, solo con `test_mode`: la espera entre ciclos sin nada pendiente (de 1 s a 5 min; inválida, se ignora y lo dice la bitácora). No cambia la espera creciente ni ninguna otra regla del envío                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `backend/internal/licensing/no_real_server_test.go`         | El guion entra en la lista de archivos de pruebas que no pueden nombrar el servidor de licencias real                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+
+Escenarios (`--escenarios`): `vincular`, `dia`, `respaldo`, `historial`, `latencia`, `atraso`, `desvincular` y
+`historial-paquete` (la carga inicial con un paquete `.adelmig`, la frase por la entrada estándar). Uso típico:
+
+```sh
+./nube.sh iniciar        # en la carpeta de la nube local
+ADEL_E2E_APP_PASSWORD=… python3 scripts/nube-local-e2e.py --nube <carpeta de nube.sh> --trabajo <carpeta nueva> \
+    --servidor <bin/ad-el-pos-server> --license-test <bin/license-test> [--pg-port 55499] [--escenarios …]
+```
+
+### Decisiones
+
+- **N1-F-D1 · Un guion en Python que maneja el binario de verdad**, no una prueba de Go: la especificación pide un
+  AD-EL POS de prueba real (`serve` con su configuración, su identidad y su pool propio del envío) y la nube local se
+  maneja con su propio guion. Va en `scripts/` porque es genérico y sin datos reales; necesita la nube local (un clon
+  de ADEL POS Cloud con `nube.sh`, como la de F0).
+- **N1-F-D2 · `ADEL_TEST_CLOUD_INTERVAL`.** Con los 5 minutos de la guía, cada comprobación esperaría un ciclo. Solo
+  con `test_mode` (que ya exige una base `adel_pos_test_*`) se acorta la espera entre ciclos sin nada pendiente; la
+  espera creciente (30 s a 30 min), `Retry-After` y las pausas de una hora no cambian, así que las pruebas de la nube
+  caída esperan lo mismo que en producción.
+- **N1-F-D3 · El guion sondea el estado en la base de prueba, no `GET cloud/status`.** Esa ruta consulta la nube cada
+  vez (un desafío y un `GET /status` firmados) y comparte con el envío el límite de desafíos de la nube (contrato
+  16.2: 60 por minuto por dirección). Consultarla cada segundo hizo que la nube respondiera `429 rate_limited` a los
+  lotes y frenó la primera carga con el historial real (se abortó y se repitió; ver «Pruebas»). El guion lee
+  `app.cloud_state`, `app.cloud_batches` y `app.cloud_outbox` y llama a la ruta una sola vez al final de cada espera.
+- **N1-F-D4 · «Otro entorno»** con una nube de mentira en loopback que responde `/api/health` con `production`: así se
+  comprueba que AD-EL POS no presenta la clave (la nube de mentira solo recibió `GET /api/health`) y que la misma clave
+  vincula después con la nube local.
+- **N1-F-D5 · El mismo lote dos veces** sin tocar código: con la nube lenta (4 s por bloque en cada sentido), el guion
+  mira el registro de la API y, en cuanto la nube responde `200` a un lote, apaga el POS de golpe (`SIGKILL`) antes de
+  que le llegue la respuesta; al arrancar, el POS reenvía el lote idéntico y la nube responde `duplicate: true`.
+- **N1-F-D6 · Restaurar un respaldo** con el formato de los respaldos de AD-EL POS (`pg_dump -Fc`) y `pg_restore` en la
+  base borrada y creada otra vez con el mismo nombre (otro OID: otra época).
+- **N1-F-D7 · El historial se importa en una instalación limpia aparte.** La importación exige una instalación sin
+  operación ni catálogo propio (9H, `LEGACY_INSTALLATION_NOT_CLEAN`), así que el escenario `historial` usa un segundo
+  POS limpio, lo vincula a otra sucursal y después importa el historial sintético con la sucursal vinculada (época
+  nueva a propósito), cortando la conexión con el último lote pendiente.
+- **N1-F-D8 · Las cifras se comparan por instantes**: la nube como `consultas/cifras.sql` (no borrados y que siguen en
+  el POS) en el rango `[from, until)` que devuelve el propio reporte de AD-EL POS. Los cierres se comparan con los
+  cortes definitivos de «Cortes parciales y cierres» (`cash.cuts`, por el instante del corte): «Turnos de caja»
+  agrupa por la fecha comercial del turno, que es la fecha de apertura sin la hora de inicio del día (diseño de la
+  etapa 7), y pasada la medianoche cae en otro día que el periodo. El historial se compara por año redondeado a
+  centavos: la nube suma a la escala de la columna (el IVA del anterior trae 4 decimales) y el reporte muestra
+  centavos.
+- **N1-F-D9 · La corrida con el historial real**, con todas las reglas de `CLAUDE.md` §0: una copia `git archive` de
+  la rama compilada dentro de la carpeta 0700 del paquete, un clúster propio en 127.0.0.1:55497 creado ahí (solo TCP,
+  sin sockets de Unix), el Go de prueba con `TMPDIR` y su carpeta de trabajo ahí, la frase solo por la entrada
+  estándar. Primero se importa el paquete (sin vincular) y después se vincula: la carga inicial lleva todo el
+  historial. Al terminar se borró todo (ver «Limpieza»).
+
+### Pruebas (resultado real)
+
+Todo con el binario de la rama (`go build ./cmd/ad-el-pos-server`, compilación de desarrollo) en `test_mode` con
+`ADEL_TEST_CLOUD_INTERVAL=5s`, contra la nube local de F0 en el modo directo o con su proxy (`nube.sh lenta`, `cortar`,
+`colgar`, `api-detener`). Bases `adel_pos_test_ff_*` en el clúster aislado 55499 (sintéticas) y en un clúster propio
+55497 (el historial real). La corrida sintética completa (`vincular,dia,respaldo,historial,latencia,atraso,
+desvincular`, 8/12/2026 00:32–00:39) terminó **«PRUEBA CONTRA LA NUBE LOCAL: TODO BIEN»** en 7 min 38 s. Las tablas
+de la venta medida y del atraso salen de corridas aparte en servidores nuevos (`vincular,latencia`, `vincular,atraso`
+con 1500 y con 4000 cuentas, 00:40–00:49), también «TODO BIEN».
+
+**1. Vincular.** `POST cloud/link` con una dirección de **otro entorno** (una nube de loopback que responde
+`production`): `409 CLOUD_OTHER_ENVIRONMENT`, y esa dirección solo recibió `GET /api/health` (la clave nunca se
+presentó). Con la **misma clave** vinculó después con la nube local, con una suscripción **sin `cloud`**: quedó
+vinculada y en pausa `cloud_inactive` (`cloud.active: false`), sin ningún lote aceptado. La revisión 2 de la misma
+licencia **con `cloud`** (mismo `license_id` y `activation_id`), importada con `POST license/import`: el aviso
+despertó al trabajo, la entregó (`cloud_license_delivered`, `cloud_active: true`; la nube guardó la revisión 2) y la
+carga inicial (65 registros en 1 lote) quedó completa en 2.2 s.
+
+**2 y 7. Un día de operación por la API real, y las cifras.** 200 cuentas (mesa, unión de mesas y para llevar), 203
+cobros en efectivo y con tarjeta de débito (parciales y totales, con cambio), propinas, 4 devoluciones, descuentos y
+cargos de cuenta, las **cancelaciones por los tres caminos** (`item.cancelled`, `item.modified` reduciendo una partida
+con variante y `account.cancelled` de una cuenta en una **unión** de mesas), un turno con ingreso, retiro, **corte
+parcial** y **cierre**, y catálogo y configuración que cambian (el precio de un producto; el nombre y el teléfono del
+restaurante, con `PUT settings`: la nube tiene los nuevos —comprobado en otra corrida `vincular,dia`, 00:51–00:54,
+«TODO BIEN»—). La nube terminó con **exactamente** los
+registros del POS (1152 vigentes, comparados por tipo e identificador contra las tablas de la base: ninguno de más ni
+de menos), 0 en cuarentena, 0 columnas descartadas y el corte de control `match`. Cifras del día comercial (el rango
+`[from, until)` del propio reporte), iguales en los dos lados:
+
+| Cifra                                                                      | AD-EL POS (reporte)            | Nube (`facts.records`)                                                                         |
+| -------------------------------------------------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------- |
+| Venta neta / IVA (`sales.summary`)                                         | 4271.50 / 589.22               | 4271.50 / 589.22 (53 renglones de `sales_recognitions`)                                        |
+| Descuentos / cargos                                                        | 120.00 / 60.00                 | 120.00 / 60.00                                                                                 |
+| Cobros e importe cobrado (`payments.by_method`)                            | 203 / 27586.50                 | 203 / 27586.50                                                                                 |
+| Por forma: efectivo / tarjeta de débito                                    | 25172.50 / 2414.00             | 25172.50 / 2414.00                                                                             |
+| Propinas / devoluciones                                                    | 180.00 / 80.00                 | 180.00 / 80.00                                                                                 |
+| Cortes de caja (`cash.cuts`): parciales / definitivos                      | 1 / 1                          | 1 / 1 (`cash_shift_reports`)                                                                   |
+| Cierre: esperado / contado / diferencia                                    | 25722.50 / 1500.00 / −24222.50 | igual (`cash_shift_closures`)                                                                  |
+| Cuentas canceladas: cuentas / unidades / importe (`sales.voided_accounts`) | 1 / 4 / 316.00                 | 1 / 4 / 316.00                                                                                 |
+| Unidades canceladas por los tres caminos (`products.cancelled`)            | 8 / 804.00                     | 8 / 804.00: `account.cancelled` 4, `item.cancelled` 1, `item.modified` 3 (`unit_cancellation`) |
+
+La venta neta es menor que lo cobrado porque las ventas medidas (abajo) son para llevar, cobradas y no entregadas:
+los dos lados las reconocen al entregarse.
+
+**3. La red.** Con operación entre medias, cada vez:
+
+| Estado                                                   | Qué pasó                                                                                                                                                                                                                                                                                        |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Nube caída (`api-detener`), con un lote `live` pendiente | El envío quedó en pausa `network` (espera creciente); al volver, retomó y quedó al día en 30.3 s, sin perder ni duplicar (la comparación por identificador lo confirma)                                                                                                                         |
+| Conexión cortada (`cortar`, `connection reset`)          | Igual: al día 30.3 s después de `normal`                                                                                                                                                                                                                                                        |
+| Nube lenta (3 s por bloque en cada sentido)              | Siguió enviando; al día en 15.7 s                                                                                                                                                                                                                                                               |
+| Nube colgada (`colgar`: acepta y nunca responde)         | El ciclo esperó su plazo; al día 31.3 s después de `normal`                                                                                                                                                                                                                                     |
+| El mismo lote dos veces                                  | El POS se apagó de golpe (`SIGKILL`) justo después del `200` de la nube, antes de recibirlo; al arrancar reenvió el lote idéntico: `duplicate: true`, la nube lo tiene una sola vez (`ingest.batches`) y la respuesta repite los conteos de la primera vez (5 aplicados), como dice el contrato |
+| Carga inicial cortada                                    | Historial sintético: la nube se detuvo 40 s con el último lote pendiente; historial real: al 30 % (abajo). Las dos retomaron y terminaron completas                                                                                                                                             |
+
+**Una venta no se detiene, no falla ni tarda más** (escenario `latencia`, una venta completa para llevar: abrir,
+enviar a cocina, cobrar; 30 por estado, alternando con la nube normal y midiendo **mientras el envío espera a la
+nube**: con la nube colgada y la lenta, el ciclo tenía su candado 7820148312 al terminar de medir):
+
+| Estado       | Mediana | p95     | Máximo   |
+| ------------ | ------- | ------- | -------- |
+| Normal (150) | 34.6 ms | 50.0 ms | 106.5 ms |
+| Colgada      | 31.4 ms | 47.6 ms | 111.6 ms |
+| Caída        | 36.3 ms | 46.9 ms | 47.7 ms  |
+| Lenta        | 36.8 ms | 56.3 ms | 105.2 ms |
+| Cortada      | 35.8 ms | 55.8 ms | 81.3 ms  |
+
+Ninguna venta falló (cada una con su `200`) y todas llegaron después a la nube: un error del envío nunca deshizo una
+venta. En la corrida completa (sin alternar) las medianas fueron 30.5–36.0 ms en todos los estados.
+
+**4a. Restaurar un respaldo.** Respaldo (`pg_dump -Fc`) después del cierre; después, un turno nuevo y dos ventas (que
+llegaron a la nube); se restauró (0.8 s) y al arrancar el POS calculó otra época: la nube abrió la época 2, la carga
+inicial se repitió completa (al día en 1.1 s) y los **11 registros** posteriores al respaldo quedaron «ya no están en
+el POS» (`missing_in_pos`), con las alertas `data_restored` y `records_missing_after_restore`. La nube volvió a tener
+exactamente lo del POS y las cifras del día volvieron a cuadrar; 2 cortes, los dos `match`.
+
+**4b. Importar el historial con la sucursal vinculada** (instalación limpia aparte, N1-F-D7): el paquete sintético
+(32 664 bytes) se importó en 1.0 s con la sucursal vinculada y empezó una **época nueva a propósito** (época 2 en la
+nube); la carga inicial (2061 registros en 2 lotes `history`) se cortó 40 s con el último lote pendiente y terminó al
+volver. Registros del historial: `legacy_sales` 240, `legacy_sale_lines` 503, `legacy_payments` 242,
+`legacy_sales_recognitions` 508, `legacy_line_complements` 364 y los demás tipos `legacy_*`; 3 cortes `match` (8
+tablas y las 2 del historial). Las cifras por año de la nube (lotes vigentes, zona del lote) y los reportes de
+AD-EL POS con «Datos: Solo sistema anterior» (`sales.summary` y `payments.by_method`, `data_source=legacy`, un año a la
+vez) cuadran en los 8 años (2019–2026).
+
+**5. Desvincular desde la nube** (`admin desvincular`): el siguiente ciclo recibió `installation_unlinked`; el estado
+dice `stopped` con «Esta sucursal ya no está conectada a ADEL POS Cloud.», y una venta posterior no salió: 0 lotes
+más en la nube.
+
+**6. Recepción**, en cada escenario: `admin cuarentena` 0, `records.excluded_columns_dropped` nunca mayor que 0 (la
+bitácora del POS no tiene `cloud_batch_records_rejected` ni `cloud_checkpoint_mismatch`) y ninguna alerta
+`excluded_columns_dropped`, `control_mismatch`, `record_quarantined`, `record_changed_same_version` ni
+`batch_id_conflict`; todos los cortes de control `match`.
+
+**8. Un atraso largo** (escenario `atraso`, cada uno en un POS nuevo y vinculado; ventas sintéticas para llevar
+(efectivo y débito), 4 a la vez, con la nube detenida; `GODEBUG=gctrace=1` en el servidor para ver el montón de Go):
+
+|                                                                                                               | 1500 cuentas (≈ 12 días del restaurante)                                         | 4000 cuentas (≈ 1 mes)              |
+| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ----------------------------------- |
+| Ventas con la nube caída                                                                                      | 53.1 s, ninguna falló                                                            | 156.3 s, ninguna falló              |
+| Renglones en la salida al volver                                                                              | 10 876                                                                           | 29 001                              |
+| Lotes `live` al volver                                                                                        | el pendiente (228 registros) + 5000 + 2653                                       | el pendiente (216) + 4 × 5000 + 788 |
+| **Primer armado `live`** (de la respuesta al lote pendiente al primer desafío siguiente, visto desde la nube) | **0.23 s** (7653 registros)                                                      | **0.6 s** (20 788 registros)        |
+| Montón de Go mientras se ponía al día: máximo al empezar una recolección / máximo vivo                        | 50 MB / 23 MB                                                                    | 93 MB / 46 MB                       |
+| Memoria del proceso (RSS) antes → pico                                                                        | (el servidor ya tenía 232 MB de las ventas)                                      | 60.9 → 156.6 MB                     |
+| Al día desde que volvió la nube                                                                               | 41.1 s (casi todo es la espera creciente que estaba corriendo; enviar tomó ~1 s) | 59.0 s (ídem; enviar ~1.5 s)        |
+| Completo                                                                                                      | La nube con exactamente lo del POS, 1 corte `match`                              | Ídem (21 068 registros)             |
+
+El armado de una sola vez crece lineal: unos 2.2 KB vivos por registro pendiente (unos 4.5 KB contando la basura
+antes de recolectar) y ~30 000 registros por segundo. Para días o un mes de atraso **no es un riesgo** (decenas de MB,
+menos de un segundo). Para un atraso de muchos meses sí crece: con el volumen de este restaurante (~5 registros por
+cuenta, ~120 cuentas por día), unos 125 MB vivos por trimestre (~250 MB de montón) y del orden de 0.5 GB vivos (~1 GB
+de montón) por año; si eso preocupa, armar `live` por partes sería un cambio del motor (Fase C), no de esta fase. No se midió más allá de 21 000 registros (No comprobado).
+
+**La carga inicial con el historial del primer restaurante** (8/12/2026, clúster propio 55497, N1-F-D9). Solo
+conteos, tiempos, tamaños y cifras agregadas por año.
+
+- **Importación** (en la instalación limpia, sin vincular): paquete de 17 418 042 bytes subido en 17 partes (0.2 s),
+  analizado en 4.1 s e importado en 32.5 s, sin diferencias.
+- **Vincular y carga inicial completa: 511.2 s** desde `POST cloud/link` hasta «al día», con un **corte a propósito
+  al 30 %** (685 317 de 2 258 487 registros enviados): la nube estuvo detenida 40.6 s y el envío retomó 50.2 s después
+  de que volvió (su espera creciente); 90.9 s perdidos, así que la carga en sí tomó **420.3 s (7.0 min)**, unos
+  5400 registros por segundo.
+- **Lotes y volumen:** 521 lotes `history` (de 545 a 4999 registros, 4335 en promedio; los de renglones grandes
+  llegan antes a los 4 MiB sin comprimir) más 2 `live` de un registro cada uno;
+  2 258 488 registros de la carga; 85.7 MB comprimidos guardados por la nube (`ingest.batches.raw`, 164 KB por lote en
+  promedio). La nube procesó cada lote en 259 ms en promedio (máximo 6.0 s) y respondió **215 veces `429
+rate_limited`** a los 740 desafíos de la ventana: el límite de desafíos por dirección de la nube (contrato 16.2) es
+  lo que marca el ritmo (unos 75 lotes por minuto); el envío esperó cada `Retry-After` sin perder nada. En la base de
+  la nube, `facts.records` ocupó 2.9 GB.
+- **Registros por tipo** (la nube, igual a la base por identificador, 2 258 490 vigentes): `legacy_sales` 226 170,
+  `legacy_sale_lines` 722 400, `legacy_sales_recognitions` 722 174, `legacy_line_complements` 328 489,
+  `legacy_payments` 225 810, `legacy_quantity_changes` 31 563, `legacy_cancellations` 1119, `legacy_cash_withdrawals`
+  269, `legacy_cash_shifts` 256, `legacy_discounts` 50, `legacy_import_batches` 1; catálogo y configuración que crea la
+  importación (`catalog_products` 107, `restaurant_tables` 24, `users` 8, `roles` 7 y los demás de una instalación
+  nueva); `ledger_checkpoint` 2 y `open_accounts` 1.
+- **Cuarentena 0, columnas descartadas 0** (ninguna alerta salvo `link_created`), **2 cortes `match`** (el posterior a
+  la carga con sus 11 tablas y **el corte del historial** con las 2 tablas por lote, todas `match`).
+- **Cifras por año** (nube: lotes vigentes, en la zona del lote, redondeadas a centavos; AD-EL POS: «Datos: Solo
+  sistema anterior»): **iguales en los 8 años**.
+
+  | Año  | Renglones de venta | Venta neta    | IVA      | Pagos  | Importe pagado |
+  | ---- | ------------------ | ------------- | -------- | ------ | -------------- |
+  | 2019 | 11 223             | 843 332.00    | 13.79    | 2 412  | 845 157.00     |
+  | 2020 | 43 753             | 3 852 167.00  | 1 192.09 | 12 186 | 3 860 066.00   |
+  | 2021 | 113 824            | 10 850 250.68 | 4 791.90 | 35 847 | 10 861 796.68  |
+  | 2022 | 113 873            | 11 166 597.93 | 4 131.68 | 35 230 | 11 176 782.93  |
+  | 2023 | 118 969            | 11 603 695.53 | 2 827.55 | 38 575 | 11 616 875.53  |
+  | 2024 | 115 937            | 11 670 078.02 | 0.00     | 36 966 | 11 683 268.02  |
+  | 2025 | 109 819            | 11 587 899.67 | 11.20    | 34 591 | 11 605 829.67  |
+  | 2026 | 94 776             | 10 449 847.50 | 46.80    | 30 003 | 10 462 322.50  |
+
+- **Una primera corrida se abortó** a la mitad: el guion consultaba `GET cloud/status` cada segundo y eso gastaba el
+  límite de desafíos de la nube (N1-F-D3); la carga avanzaba a 5–12 lotes por minuto. Se interrumpió (el guion borró su
+  base), se borró lo que había recibido la nube (`reiniciar-base`) y se repitió con el sondeo por la base.
+- **Volumen diario del restaurante** (para el atraso): de 2021 a 2026, 114 a 130 ventas por día en promedio; el día
+  más alto, 271.
+
+**Limpieza** (8/12/2026 00:28): el guion borró la base del Go de prueba; después se detuvo y se borró el clúster
+55497 y **toda** la carpeta 0700 del paquete (paquete, frase, copia `git archive`, binarios, carpeta de trabajo con el
+respaldo previo a la importación, registros) y lo que recibió la nube local, con `nube.sh destruir --si` (su clúster
+con el WAL y sus registros), que después se volvió a crear vacía para las corridas sintéticas. Nada salió de esa
+carpeta ni del clúster: ni al repositorio ni al clúster compartido 55499.
+
+**Pruebas de Go de lo que cambió:** `go test ./cmd/ad-el-pos-server` ok (con `TestCloudTestInterval`: vacía, 1 s, 5 s,
+5 min, y rechazo de 500 ms, 6 min, negativa y texto); `TestNoAutomatedTestCallsTheRealLicenseServer` ok con el guion en
+la lista. `gofmt`, `go vet ./...`, `GOOS=windows GOARCH=amd64 go build ./...` y `go vet` (también `-tags=integration` y
+para Windows) de `cmd/ad-el-pos-server` e `internal/licensing`: sin hallazgos. `./scripts/dev.sh format-check`: ok.
+
+### Hallazgos para el coordinador y la N2 (sin defectos del envío)
+
+No se encontró ningún defecto en el envío: no se cambió `internal/cloudsync` ni `administration/cloud.go`.
+
+- **`GET cloud/status` gasta el límite de desafíos de la nube.** Cada llamada con vinculación consulta la nube (un
+  desafío y un `GET /api/v1/status` firmados, con su plazo de 20 s) y el límite de la nube es por dirección y por
+  instalación (contrato 16.2: 60 desafíos por minuto por dirección). Consultada cada segundo, la carga inicial bajó a
+  5–12 lotes por minuto por las respuestas `429 rate_limited` (el envío esperó bien cada `Retry-After`). La pantalla
+  «Reportes en línea» de la N2 no debe consultarla en un ciclo corto (por ejemplo, al abrir y cada 30–60 s, o con un
+  botón), o la ruta podría guardar unos segundos la parte remota. Es una decisión de la Fase E y de la N2: aquí no se
+  cambió.
+- **El ritmo de la carga inicial lo marca la nube:** con el límite de desafíos, ~75 lotes por minuto (unos 5400
+  registros por segundo con el historial real); la nube tarda ~0.26 s por lote.
+- **«Turnos de caja» agrupa por la fecha comercial del turno** (la fecha de apertura sin la hora de inicio del día,
+  diseño de la etapa 7); `cash_shifts.business_date` viaja, así que la nube puede hacer lo mismo en sus reportes. Las
+  demás cifras (ventas, cobros, cortes y cancelaciones) son por instante y cuadran con el día comercial.
+- **El IVA del historial anterior** llega con 4 decimales (la escala de su columna): un reporte de la nube debe sumar
+  y redondear al final, como AD-EL POS, para dar los mismos centavos.
+- La nube local de F0 sirve tal cual: el guion solo necesita su `nube.sh` y su registro `registros/api.log`.
+
+### No comprobado
+
+- Windows: solo se compiló y se revisó con `vet` (el guion es de macOS y Linux: usa `ps` y `nube.sh`).
+- El corte de control **diario** y el **de arranque** (más de 24 h): las corridas duraron minutos; solo se vieron el
+  posterior a la carga y el del historial.
+- Contra la nube local, con el AD-EL POS de verdad: `sequence_conflict` (copia del equipo), la hora mal puesta, la
+  transferencia, `epoch_superseded` y reinstalar PostgreSQL (otro `system_identifier`); los recorre la prueba de punta a
+  punta de la nube con su simulador (F0) y las pruebas de las fases C y E con la nube simulada.
+- El historial real **importado con la sucursal ya vinculada** (con datos reales se importó y después se vinculó; con
+  la sucursal vinculada se probó el historial sintético) y la operación diaria sobre la base con el historial real.
+- Un atraso de más de 21 000 registros (meses sin internet): la memoria se extrapoló, no se midió.
+- La nube por HTTPS (la local es `http` de loopback) y el modo `pausar` (SIGSTOP) del proxy.
+- La pausa de una hora de `cloud_inactive` más allá de la entrega inmediata de la licencia nueva.
+
+---
+
+## Fase H: documentación y versión (§10)
+
+Rama `etapa-n1-hd` (sobre `6999f243`, con las fases 0, A a E, T, X y las correcciones de la revisión). Sin datos reales
+y sin tocar código de Go: solo documentos y metadatos de la versión.
+
+### Qué se hizo
+
+| Commit                  | Archivos                                                                                                                                                         | Qué                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `31032396`              | `config/product.json`, `metadata.json`, `desktop/src/generated/product.json`, `package.json`, `tauri.conf.json`, `Cargo.toml`, `package-lock.json`, `Cargo.lock` | Servidor **0.20.0** con `./scripts/dev.sh sync` y los dos lockfile a mano, los mismos 8 archivos que la L2 (`b9232bca`). Esquema 33 (ya estaba), `min_client_versions` sin cambio                                                                                                                                                                                                                                                                                                                            |
+| `93fa8f3c`              | `docs/API_V1.md`                                                                                                                                                 | La etapa N1 en el encabezado y `cloud-link-v1` en la lista de capacidades (regla 3), que faltaban. Contra `administration/cloud.go` y `cloudsync/view.go`: 403 `PERMISSION_DENIED`, 404/405, 400 `VALIDATION_ERROR` sin `confirmed`; el estado no consulta la nube con `stopped` o `identity`; vincular otra vez y `relink_same_epoch`; los detalles de la auditoría; lo que borra y conserva desconectar; `CLOUD_UNAVAILABLE` también por un error local; el texto con `installation_not_linked`/`unlinked` |
+| `397cfd1a`              | `docs/nube/ENVIO.md` (nuevo)                                                                                                                                     | Cómo está hecho el envío: las piezas y dónde se guarda, la tabla de salida, `live` por partes, la carga por llave, la época, la historia de las cancelaciones y los tres registros, los cortes, el trabajo (pool, 7820148312, ciclo, tabla de respuestas, firma, licencia), la dirección y `cloud-link.json`, las rutas, cómo se prueba, y C1 a C16 y las decisiones de la candidata 2 con dónde quedó cada una                                                                                              |
+| `80874373` y `1078e86a` | `CLAUDE.md`                                                                                                                                                      | Encabezado N1 (0.20.0, esquema 33, meseros y cocina sin cambio, sin `.pkg` hasta la N2) con la L2 como etapa anterior (sale la M1, como hizo la L2 con la K1.1); §3 (el envío, la composición, la fila 7820148312 y el orden); §4 (`internal/cloudsync`, `contracts/nube`, `docs/nube`, la 0033, la copia de `record-types.json`); §6; §7; «Reglas permanentes desde la etapa N1»; §13–14 (filas N1 y N2); §15; §16 (ADEL POS Cloud); §18; §19; §20                                                          |
+
+### Decisiones
+
+- **N1-H-D1. El encabezado de `CLAUDE.md` sigue el patrón de las etapas anteriores:** la N1 arriba, la L2 como «la etapa
+  anterior» con su texto sin cambios, y la M1 sale (la L2 hizo lo mismo con la K1.1).
+- **N1-H-D2. La fila N1 de §13–14 no menciona la Fase F** (corría en paralelo en otra rama): el coordinador la agrega al
+  fusionar, junto con `scripts/nube-local-e2e.py` y `ADEL_TEST_CLOUD_INTERVAL`, que ningún documento de esta fase cita.
+- **N1-H-D3. `ENVIO.md` cita archivos y funciones, y renglones solo donde no cambian de sentido** (`live.go:435`,
+  `legacyimport/write.go:276`); el detalle de cada decisión sigue en el avance.
+
+### Pruebas (resultado real)
+
+- `node scripts/sync-metadata.mjs --check`: «Metadatos coherentes.» (salida 0).
+- `./scripts/dev.sh format` (sin cambios en el árbol) y `./scripts/dev.sh format-check`: salida 0.
+- `go build ./...` y `GOOS=windows GOARCH=amd64 go build ./...`: sin errores.
+- `go test -count=1 ./internal/apicontract/ ./internal/httpapi/` (la prueba de que `API_V1.md` explica cada operación y
+  las capacidades): `ok`.
+- md5 de `docs/etapas/*.md` (23 archivos) igual antes y después.
+
+### No comprobado
+
+- La regresión completa de la etapa no es de esta parte de la Fase H.
+- Los enlaces de los documentos se revisaron a mano (rutas relativas), no con una herramienta.
