@@ -974,6 +974,12 @@ class Prueba:
         soda = pos.call("GET", f"catalog/products/{shop.products['soda']['id']}")
         soda["base_price"] = "38"
         pos.call("PATCH", f"catalog/products/{soda['id']}", soda)
+        # Configuración que cambia: el teléfono y el nombre del restaurante («establishment»).
+        settings = pos.call("GET", "settings")
+        changed = {key: settings.get(key) for key in ("name", "timezone", "currency", "phone", "email", "address",
+                                                      "theme")}
+        changed.update({"name": "Restaurante de la prueba N1 (cambiado)", "phone": "8100000001"})
+        pos.call("PUT", "settings", changed)
         shop.cash_income("150")
         shop.cash_withdrawal("100")
         shop.partial_cut()
@@ -1019,6 +1025,13 @@ class Prueba:
         # El cierre del día.
         shop.close_shift("1500")
         pos.wait_synced(label="después del cierre")
+        cloud_name = nube.scalar("SELECT data->>'name' FROM facts.records WHERE branch_id = :'p1'::uuid AND "
+                                 "type = 'establishment'", self.branch_id)
+        cloud_price = nube.scalar("SELECT data->>'base_price' FROM facts.records WHERE branch_id = :'p1'::uuid AND "
+                                  "type = 'catalog_products' AND record_id = :'p2'", self.branch_id, soda["id"])
+        check(cloud_name == "Restaurante de la prueba N1 (cambiado)", "La nube no tiene el nombre nuevo del restaurante")
+        check(money(cloud_price) == Decimal("38"), "La nube no tiene el precio nuevo del producto")
+        self.note("dia", "cambios_de_catalogo_y_configuracion", {"nombre": "igual", "precio": str(cloud_price)})
         self.note("red", "venta_ms", {name: latency_summary(values) for name, values in latency.items()})
         self.check_all("dia")
         self.compare_day("dia")
