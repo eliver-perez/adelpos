@@ -55,7 +55,7 @@ const CodeUnexpectedResponse = "unexpected_response"
 // Motivos de un TransportError.
 const (
 	ReasonNotConfigured    = "not_configured"     // sin dirección o con una dirección inválida
-	ReasonRemoteNotAllowed = "remote_not_allowed" // test_mode y un destino que no es de loopback
+	ReasonRemoteNotAllowed = "remote_not_allowed" // test_mode sin ADEL_CLOUD_ALLOW_REMOTE=1 y un destino que no es de loopback
 	ReasonNetwork          = "network"            // sin conexión, DNS o conexión cortada
 	ReasonTLS              = "tls"                // el certificado no se pudo verificar
 	ReasonTimeout          = "timeout"            // se agotó el plazo

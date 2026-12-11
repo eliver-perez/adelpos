@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"local/ad-el-pos/server/internal/cloudsync/client"
 	"local/ad-el-pos/server/internal/cloudsync/cloudtest"
+	"local/ad-el-pos/server/internal/cloudsync/contract"
 	"local/ad-el-pos/server/internal/database"
 )
 
@@ -80,6 +81,7 @@ func TestPostgresStoreAndLock(t *testing.T) {
 		LiveStoppedCode: "sequence_conflict", StoppedEpoch: "epoca-de-la-parada", Cloud: []byte(`{"active":true,"reason":"active"}`),
 		ClockWarning: true, QuarantinedRecords: 2, LicenseDeliveredSHA256: strings.Repeat("a", 64),
 		LicenseRejectedSHA256: strings.Repeat("b", 64), LicenseRejectedReason: "stale_revision",
+		CheckpointID: checkpointA, CheckpointResult: CheckpointMismatch, CheckpointAt: &later,
 	}
 	if err := store.Save(ctx, saved); err != nil {
 		t.Fatal(err)
@@ -90,14 +92,31 @@ func TestPostgresStoreAndLock(t *testing.T) {
 		loaded.LiveStoppedCode != "sequence_conflict" || loaded.HistoryStoppedCode != "" ||
 		loaded.StoppedEpoch != "epoca-de-la-parada" || !loaded.ClockWarning || loaded.QuarantinedRecords != 2 ||
 		loaded.LicenseDeliveredSHA256 != strings.Repeat("a", 64) || loaded.LicenseRejectedSHA256 != strings.Repeat("b", 64) ||
-		loaded.LicenseRejectedReason != "stale_revision" || !strings.Contains(string(loaded.Cloud), `"active": true`) {
+		loaded.LicenseRejectedReason != "stale_revision" || !strings.Contains(string(loaded.Cloud), `"active": true`) ||
+		loaded.CheckpointID != checkpointA || loaded.CheckpointResult != CheckpointMismatch || !loaded.CheckpointAt.Equal(later) {
 		t.Fatalf("estado guardado: %+v %v", loaded, err)
+	}
+	// Etapa N2 (N2-D3): el corte comparado va completo o no va (la restricción de la 0034); un Save que lo rompiera no
+	// cambia nada.
+	broken := saved
+	broken.CheckpointAt = nil
+	if err := store.Save(ctx, broken); err == nil {
+		t.Fatal("se guardó un corte sin su hora")
+	}
+	broken = saved
+	broken.CheckpointResult = "not_compared"
+	if err := store.Save(ctx, broken); err == nil {
+		t.Fatal("se guardó un corte not_compared")
+	}
+	if again, err := store.Load(ctx); err != nil || again.CheckpointID != checkpointA || again.RetryAttempts != 3 {
+		t.Fatalf("un Save rechazado cambió el estado: %+v %v", again, err)
 	}
 	if err := store.Save(ctx, syncState{}); err != nil {
 		t.Fatal(err)
 	}
 	if cleared, _ := store.Load(ctx); cleared.PausedUntil != nil || cleared.Cloud != nil || cleared.LastErrorCode != "" ||
-		cleared.StoppedEpoch != "" || cleared.LastContactAt != nil {
+		cleared.StoppedEpoch != "" || cleared.LastContactAt != nil || cleared.CheckpointID != "" ||
+		cleared.CheckpointResult != "" || cleared.CheckpointAt != nil {
 		t.Fatalf("estado limpio: %+v", cleared)
 	}
 	var lastAccepted time.Time
@@ -236,4 +255,77 @@ func TestSlowCloudNeverDelaysASale(t *testing.T) {
 	if !tryOther(t, shared) {
 		t.Fatal("el ciclo no soltó 7820148312")
 	}
+}
+
+// Etapa N2 (N2-D3), contra PostgreSQL: el último corte comparado se guarda en app.cloud_state (sección «Fase A» de la
+// 0034) con el 200 del lote, lo lee un servidor que vuelve a arrancar, un match posterior lo reemplaza y desconectar lo
+// vacía. Lo escribe el estado propio en su transacción corta del pool propio, con el ciclo ya terminado.
+func TestCheckpointInTheDatabase(t *testing.T) {
+	shared := integrationPool(t)
+	ctx := context.Background()
+	pool, err := OpenPool(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	h := newHarness(t, 0)
+	newService := func() *Service {
+		return New(Options{Pool: pool, Engine: h.engine, License: h.manager, LinkFile: h.linkFile, TestMode: true,
+			Now: h.clock.Now, RequestTimeout: 5 * time.Second})
+	}
+	h.service = newService()
+	h.link()
+	h.engine.SetHistoryComplete(true)
+	row := func() (string, string, *time.Time) {
+		t.Helper()
+		var id, result *string
+		var at *time.Time
+		if err := shared.QueryRow(ctx, `SELECT compared_checkpoint_id::text, compared_checkpoint_result, compared_checkpoint_at
+            FROM app.cloud_state`).Scan(&id, &result, &at); err != nil {
+			t.Fatal(err)
+		}
+		if id == nil || result == nil {
+			return "", "", at
+		}
+		return *id, *result, at
+	}
+	send := func(checkpoint cloudtest.Checkpoint) {
+		t.Helper()
+		h.cloud.SetCheckpoints(func(*contract.Batch) []cloudtest.Checkpoint {
+			return []cloudtest.Checkpoint{checkpoint}
+		})
+		h.engine.SetLiveToBuild(1)
+		h.service.Cycle(ctx)
+		if h.engine.PendingCount("live") != 0 {
+			t.Fatalf("no salió el lote: %v", h.engine.Calls())
+		}
+	}
+	if id, result, at := row(); id != "" || result != "" || at != nil {
+		t.Fatalf("recién vinculada: %q %q %v", id, result, at)
+	}
+	mismatchAt := h.clock.Now()
+	send(cloudtest.Checkpoint{ID: checkpointA, Result: CheckpointMismatch})
+	if id, result, at := row(); id != checkpointA || result != CheckpointMismatch || at == nil || !at.Equal(mismatchAt) {
+		t.Fatalf("mismatch en la base: %q %q %v", id, result, at)
+	}
+	// Otro arranque del servidor lo lee de la base.
+	h.service = newService()
+	view, err := h.service.Status(ctx, false)
+	if err != nil || view.Checkpoint == nil || view.Checkpoint.Result != CheckpointMismatch || view.Checkpoint.ID != checkpointA ||
+		view.Checkpoint.At != contract.FormatInstant(mismatchAt) {
+		t.Fatalf("después de reiniciar: %+v %v", view.Checkpoint, err)
+	}
+	h.clock.Advance(time.Minute)
+	matchAt := h.clock.Now()
+	send(cloudtest.Checkpoint{ID: checkpointC, Result: CheckpointMatch})
+	if id, result, at := row(); id != checkpointC || result != CheckpointMatch || at == nil || !at.Equal(matchAt) {
+		t.Fatalf("match en la base: %q %q %v", id, result, at)
+	}
+	if _, err := h.service.Unlink(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if id, result, at := row(); id != "" || result != "" || at != nil {
+		t.Fatalf("después de desconectar: %q %q %v", id, result, at)
+	}
+	h.noFailures()
 }

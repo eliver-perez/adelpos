@@ -23,7 +23,10 @@ también al cobrar en otra terminal del mismo turno y, solo para el escritorio, 
 ([etapas/ETAPA_N1_NUBE_ENVIO.md](etapas/ETAPA_N1_NUBE_ENVIO.md)) agregó, solo para el escritorio, las rutas `cloud/*`
 para vincular la sucursal con ADEL POS Cloud, ver el estado del envío, desconectarla y empezar una época nueva por
 indicación de soporte (servidor 0.20.0, esquema 33, ver «"Reportes en línea": vincular, estado del envío y desconectar
-(etapa N1, Fase E)»); cómo está hecho el envío está en [nube/ENVIO.md](nube/ENVIO.md).
+(etapa N1, Fase E)»); cómo está hecho el envío está en [nube/ENVIO.md](nube/ENVIO.md). La etapa N2
+([etapas/ETAPA_N2_NUBE_PANTALLA.md](etapas/ETAPA_N2_NUBE_PANTALLA.md)) agregó a esas rutas, para la pantalla
+Configuración › Reportes en línea, la versión del aviso aceptado (`notice_version`, obligatoria y auditada) y el último
+corte de control comparado (`checkpoint`), con la misma capacidad `cloud-link-v1` (esquema 34).
 
 - **Contrato OpenAPI 3.1**: [`backend/internal/apicontract/openapi.json`](../backend/internal/apicontract/openapi.json)
   es la fuente. El servidor lo publica en `GET /api/v1/openapi.json` (sin sesión) y está incrustado en el binario.
@@ -1286,8 +1289,9 @@ la nube será de otra etapa).
 
 ## «Reportes en línea»: vincular, estado del envío y desconectar (etapa N1, Fase E)
 
-Capacidad `cloud-link-v1` (servidor 0.20.0). Es del escritorio (la pantalla Configuración › Reportes en línea es de la
-etapa N2), con el permiso «Administrar Reportes en línea» (`cloud.manage`, solo el rol Administrador de fábrica): no es
+Capacidad `cloud-link-v1` (servidor 0.20.0; desde la etapa N2, con `notice_version` obligatorio en `cloud/link` y
+`checkpoint` en `cloud/status`: la 0.20.0 nunca se instaló, así que no hay escritorios que vinculen sin la versión del
+aviso). Es del escritorio (la pantalla Configuración › Reportes en línea es de la etapa N2), con el permiso «Administrar Reportes en línea» (`cloud.manage`, solo el rol Administrador de fábrica): no es
 de este contrato (`openapi.json`) y Android no la usa. El contrato con la nube es
 [nube/INTEGRACION.md](nube/INTEGRACION.md) y `contracts/nube/v1/`; cómo está hecho el envío,
 [nube/ENVIO.md](nube/ENVIO.md); aquí solo las rutas de AD-EL POS (`backend/internal/administration/cloud.go`).
@@ -1323,7 +1327,8 @@ de la transacción de la petición solo se valida; la red y lo local van despué
     `account_suspended`). `stopped` (`scope`: `all`, `live` o `history`; `code`; `message`): dejó de enviar; con
     `installation_not_linked` o `installation_unlinked` el texto es «Esta sucursal ya no está conectada a ADEL POS
     Cloud.» y para volver hace falta otra clave; con `sequence_conflict`, `batch_id_conflict` o `epoch_superseded`, el
-    texto de la nube y «Contacta a soporte.» (la salida, si soporte lo indica, es `POST cloud/new-epoch`). `last_error`
+    texto de la nube y «Contacta a soporte.», sin repetirlo si el texto ya termina así, como los del contrato (etapa
+    N2); la salida, si soporte lo indica, es `POST cloud/new-epoch`. `last_error`
     (`code`, `message`, `at`): el último error, con el texto de la nube.
   - `identity` (`reason`: `copied`, `machine_unverified` o `identity_unavailable`; `message`): la firma se niega y no
     se envía nada (el mismo estado que impide usar la licencia). En `remote_error`, la misma negativa lleva el código
@@ -1338,11 +1343,20 @@ de la transacción de la petición solo se valida; la red y lo local van despué
     `license.cloud`. `clock` sale de la misma respuesta. `quarantined_records`: registros que la nube no pudo leer (un error del programa: avisar a
     soporte). `delayed` y `delayed_since`: una transacción de la base lleva más de 10 minutos abierta y retrasa el envío.
     `license` (`delivered`, `rejected_reason`): si la nube ya tiene la licencia vigente.
+  - **`checkpoint`** (etapa N2, N2-D3): `{result, at, id}` o `null`. El **último corte de control que la nube comparó**
+    (contrato §8.7 y §12.4), guardado en el estado del envío (`app.cloud_state`, migración 0034), así que sigue después
+    de reiniciar el servidor. `result` es `match` (cuadró) o `mismatch` (no cuadró: la pantalla lo avisa con «Avisa a
+    soporte»; soporte ve la alerta `control_mismatch` en la nube); `at`, cuándo llegó ese resultado (no es la hora del
+    corte); `id`, el del corte, para soporte. Un `not_compared` no lo cambia y un resultado posterior lo reemplaza (un
+    `match` quita el aviso de un `mismatch`). `null` sin vincular o mientras ningún corte se haya comparado (los cortes
+    se comparan cuando termina la carga inicial); vincular y desconectar lo vacían, la época nueva no.
   - `remote`: la respuesta de la nube (`link`, `cloud`, `data`, `last_contact_at`, `clock`, `server_time`).
     `remote_checked_at`: la hora de la consulta que se muestra, nueva o reutilizada (`null` si no se consultó);
     `remote_error.at` es la misma hora.
-- **`POST cloud/link`** `{address?, link_code, notice_accepted: true}`: vincular. `notice_accepted` es el aviso de qué
-  datos se guardan en la nube (guía 1.4), que el dueño acepta en la pantalla. Sin `address`, la de la compilación. Go
+- **`POST cloud/link`** `{address?, link_code, notice_accepted: true, notice_version}`: vincular. `notice_accepted` es
+  el aviso de qué datos se guardan en la nube (guía 1.4), que el dueño acepta en la pantalla, y **`notice_version`**
+  (etapa N2, N2-D2) la versión de ese texto que mostró la pantalla (`^[A-Za-z0-9._-]{1,32}$`; hoy `"1"`): sin
+  cualquiera de los dos, o con una versión mal formada, `CLOUD_NOTICE_REQUIRED`. Sin `address`, la de la compilación. Go
   revisa la dirección, la clave (`CLD-XXXX-XXXX-XXXX`, en cualquier forma que normalice), la licencia vigente y la
   identidad sin llamar a la nube; confirma la transacción y después consulta `GET /api/health`: si la nube es de otro
   entorno que la licencia responde `CLOUD_OTHER_ENVIRONMENT` («Esta dirección es de otro entorno.») sin presentar la
@@ -1351,8 +1365,9 @@ de la transacción de la petición solo se valida; la red y lo local van despué
   vinculación local o si la nube ya cerró la anterior (`installation_not_linked` o `installation_unlinked`); si no,
   `CLOUD_ALREADY_LINKED`. Si la nube conserva la época de este mismo par (vuelve a su sucursal), empieza una época nueva
   en la misma transacción que guarda la vinculación (motivo `relink_same_epoch`, contrato 5.7). Responde el estado (sin
-  otra consulta a la nube). Se audita `cloud.linked` (dirección, `link_id`, sucursal, cuenta, `cloud_active` y
-  `new_epoch`) o `cloud.link_failed` (el código y `cloud_code`), nunca la clave.
+  otra consulta a la nube). Se audita `cloud.linked` (dirección, `link_id`, sucursal, cuenta, `cloud_active`,
+  `new_epoch` y `notice_version`) o `cloud.link_failed` (el código, `cloud_code` y `notice_version`), nunca la clave: el
+  aviso aceptado queda auditado con quién (el actor de la fila) y cuándo (su hora).
 - **`POST cloud/unlink`** `{confirmed: true, force?}`: desconectar (`POST /api/v1/unlink`; la nube conserva los datos).
   Si la nube ya la había cerrado, solo se borra lo local. Si la nube no responde no se desconecta, salvo con
   `force: true`: entonces se desconecta solo aquí. Lo local borra la vinculación, los lotes pendientes, la tabla de
@@ -1384,7 +1399,7 @@ de la transacción de la petición solo se valida; la red y lo local van despué
 
   | Código                                                | Estado   | Caso                                                                                                                                                                                            |
   | ----------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | `CLOUD_NOTICE_REQUIRED`                               | 400      | Falta aceptar el aviso.                                                                                                                                                                         |
+  | `CLOUD_NOTICE_REQUIRED`                               | 400      | Falta aceptar el aviso, o su versión (`notice_version`) falta o está mal formada.                                                                                                               |
   | `CLOUD_ADDRESS_REQUIRED`                              | 400      | Sin dirección (la compilación de producción no trae una).                                                                                                                                       |
   | `CLOUD_ADDRESS_INVALID`                               | 400      | La dirección no es `https://` (o `http://` de loopback en la compilación de desarrollo), o trae usuario, consulta o fragmento.                                                                  |
   | `CLOUD_LINK_CODE_INVALID`                             | 400      | La clave no tiene la forma `CLD-XXXX-XXXX-XXXX` (se dice sin llamar a la nube).                                                                                                                 |

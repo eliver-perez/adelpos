@@ -37,3 +37,30 @@ func TestCloudTestInterval(t *testing.T) {
 		}
 	}
 }
+
+// Etapa N2 (N2-D4): ADEL_CLOUD_ALLOW_REMOTE solo permite una dirección que no es de loopback con test_mode y el valor
+// exacto «1», y entonces lo dice la bitácora; sin test_mode no hace nada.
+func TestCloudRemoteAllowed(t *testing.T) {
+	cases := []struct {
+		testMode bool
+		value    string
+		allowed  bool
+	}{
+		{true, "1", true},
+		{true, "", false},
+		{true, "0", false},
+		{true, "true", false},
+		{true, " 1", false},
+		{false, "1", false},
+		{false, "", false},
+	}
+	for _, item := range cases {
+		var output bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&output, nil))
+		allowed := cloudRemoteAllowed(logger, item.testMode, item.value)
+		logged := strings.Contains(output.String(), "cloud_remote_allowed_in_test_mode")
+		if allowed != item.allowed || logged != item.allowed {
+			t.Errorf("test_mode %v, %q: permitido %v, en la bitácora %v", item.testMode, item.value, allowed, logged)
+		}
+	}
+}

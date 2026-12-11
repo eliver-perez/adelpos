@@ -647,15 +647,17 @@ export async function installDriver(page: Page, options: DriverOptions = {}) {
     backupFolderChoices.push(choice);
   }
   async function request(method: string, route: string, body?: unknown) {
-    // Como Rust (main.rs y api.rs): 12 s de plazo, más en los reportes, el mantenimiento y la licencia; sin respuesta, la
-    // operación falla como sin conexión.
+    // Como Rust (main.rs y api.rs): 12 s de plazo, más en los reportes, el mantenimiento, la licencia y Reportes en
+    // línea (etapa N2, CLOUD_TIMEOUT_SECONDS: Go da 150 s a cloud/*); sin respuesta, la operación falla como sin conexión.
     const seconds = route.startsWith('reports/')
       ? 45
       : route.startsWith('maintenance/')
         ? 130
         : route.startsWith('license/')
           ? 80
-          : 12;
+          : route.startsWith('cloud/')
+            ? 155
+            : 12;
     const response = await fetch(`${serverURL}/api/v1/${route}`, {
       signal: AbortSignal.timeout(seconds * 1000),
       method,
