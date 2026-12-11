@@ -288,7 +288,7 @@ export const cloudTexts = {
   offline: 'No hay conexión con ADEL POS Cloud. Los datos esperan y se enviarán solos.',
   paused: 'ADEL POS Cloud no recibe datos en este momento. Los datos esperan y se enviarán solos.',
   stoppedSummary: 'El envío está detenido.',
-  noticesTitle: 'Avisos',
+  noticesTitle: 'Avisos de la conexión',
   stoppedTitle: 'El envío está detenido',
   clockWarning:
     'La fecha u hora de esta computadora está mal. Corrígela para que tus reportes en línea sean correctos.',

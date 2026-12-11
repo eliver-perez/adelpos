@@ -313,7 +313,7 @@ function fact(section: HTMLElement, term: string) {
 }
 
 function notices() {
-  const section = screen.queryByRole('region', { name: 'Avisos' });
+  const section = screen.queryByRole('region', { name: 'Avisos de la conexión' });
   return section ? Array.from(section.querySelectorAll('li')) : [];
 }
 
