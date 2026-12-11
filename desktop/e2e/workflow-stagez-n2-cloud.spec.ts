@@ -246,7 +246,7 @@ test('Configuración › Reportes en línea contra la nube local: el aviso, cone
       linkedRequests.some(
         (request) =>
           request.method === 'POST' &&
-          request.path === '/api/v1/link' &&
+          request.path === '/api/v1/links' &&
           request.status === '200' &&
           request.serverID === serverID,
       ),
@@ -270,7 +270,8 @@ test('Configuración › Reportes en línea contra la nube local: el aviso, cone
     await refreshUntil(page, summary, texts.upToDate);
     await expect(page.getByRole('progressbar', { name: 'Avance del historial' })).toHaveCount(0);
     await expect(page.getByTestId('cloud-pending')).toHaveCount(0);
-    await expect(page.getByRole('region', { name: 'Avisos' })).toHaveCount(0);
+    // Ningún aviso de la pantalla (la pila de avisos de la aplicación también se llama «Avisos»).
+    await expect(page.locator('.cloud-notices li')).toHaveCount(0);
 
     // La función en la nube y la última sincronización, con las fechas del estado de Go (en la zona del restaurante).
     const synced = await cloudStatus(control);
