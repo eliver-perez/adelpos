@@ -1677,3 +1677,14 @@ cuatro de inventario (`inventory_categories`, `inventory_items`, `inventory_stoc
 - Un reinicio con un lote del historial ya aceptado y otros por armar (el vigilante cortó el primero en camino).
 - Que la licencia N2 quedó libre, comprobado activándola en otra instancia (solo el cierre firmado).
 - La pantalla en WebKit (solo Chromium).
+
+### Cierre de la Fase D (coordinador, 11/12/2026)
+
+- **El propietario confirmó en el VPS** también `admin cuarentena` («No hay registros en cuarentena sin resolver.») y
+  `admin alertas`: una sola sin atender, `link_created` (informativa: la vinculación de la instancia `8eab346f-…`, con
+  `replaced: false` y `app_version` 0.20.0, porque el binario de la instancia es de antes de subir la versión). Ninguna
+  alerta de corte que no cuadró ni de columnas descartadas.
+- La base de la instancia se borró (`levantar.sh down`); la identidad sigue en `~/.adel-pos-dev/instancias-n2/`. El
+  archivo con la clave de conexión (ya gastada) se borró.
+- Queda en la nube la cuenta «AD-EL POS desarrollo» con la sucursal «Pruebas» (desconectada, 16 522 registros
+  sintéticos); quitar `cloud` de la licencia N2 y borrar la cuenta y la sucursal lo decide el propietario.
