@@ -3,7 +3,10 @@
 Qué hace AD-EL POS 0.20.0 (esquema 33) para enviar sus datos a ADEL POS Cloud, el servicio donde el dueño consulta sus
 reportes en línea: cómo está construido el envío, qué decidió AD-EL POS en lo que el contrato le deja decidir, cómo se
 prueba y dónde quedó en el código cada cambio que AD-EL POS propuso al contrato. Es para quien mantenga AD-EL POS. Lo
-construyó la etapa N1; la pantalla «Reportes en línea», la prueba contra `cloud.sicrat.com` y el `.pkg` son de la N2.
+construyó la etapa N1; la pantalla «Reportes en línea», la prueba contra `cloud.sicrat.com` y el `.pkg` son de la N2,
+que agregó al envío el último corte de control comparado en el estado (migración 0034, esquema 34; §7 y §8) y la
+excepción de la guarda de red para esa prueba (`ADEL_CLOUD_ALLOW_REMOTE`, §8). Las decisiones `N2-…` están en el
+[avance de la N2](../ETAPA_N2_AVANCE.md).
 
 **Manda el contrato.** Las reglas están en el
 [contrato de la nube v1.0.0](../../contracts/nube/v1/CONTRATO_NUBE_ADEL_POS.md), copiado sin cambios de la etiqueta
@@ -61,8 +64,10 @@ En la base (todo en `app.`, de la migración 0033; ninguna venta escribe en esta
   sincronización»). La sección «Fase E» agrega el estado propio del trabajo: `last_contact_at`, el último error, la
   espera (`paused_until`, `pause_reason`, `retry_attempts`), las paradas (`stopped_code`, `live_stopped_code`,
   `history_stopped_code`, `streams_stopped_epoch`), el objeto `cloud` y su aviso de hora, `quarantined_records` y la
-  entrega de la licencia (`license_delivered_sha256`, `license_rejected_*`). Vive en la base a propósito: al restaurar
-  un respaldo vuelve el estado de entonces, y la época lo nota.
+  entrega de la licencia (`license_delivered_sha256`, `license_rejected_*`). La sección «Fase A» de la 0034 (etapa
+  N2, N2-D3) agrega el último corte de control comparado (`compared_checkpoint_id`, `compared_checkpoint_result`:
+  `match` o `mismatch`, y `compared_checkpoint_at`; los tres juntos), también del estado propio (§7). Vive en la base a
+  propósito: al restaurar un respaldo vuelve el estado de entonces, y la época lo nota.
 - **`cloud_batches`** (la cola, 0033 §5 y «Fase C»): cada lote armado con su flujo, secuencia, `batch_id`, época, cuerpo
   exacto sin comprimir, posiciones de sus renglones de salida, número de registros y `complete`. Se reenvía idéntico en
   cada intento hasta su `200`.
@@ -268,6 +273,18 @@ Cambio C3; `records/schedule.go` y `engine/live.go` (N1-C-D11, N1-D-D7).
 - **Ninguno** mientras la carga no termina, ninguno a media recorrida de una diferencia grande y a lo más uno por
   armado.
 
+**El resultado** (contrato 8.7 y 12.4; etapa N2, N2-D3). La respuesta `200` de cada lote trae en `checkpoints` el
+resultado de los cortes que llevaba. El trabajo de envío (`worker.go`, `noteCheckpoints`) guarda en su estado propio
+**el último corte comparado**: de la lista, en su orden, el último con `match` o `mismatch`, con su `id` y la hora en
+que llegó el resultado (no la del corte). `not_compared` no cambia nada; un resultado posterior reemplaza al anterior,
+así que un `match` quita el aviso de un `mismatch`; el mismo corte con el mismo resultado (un lote repetido) conserva su
+hora; un `id` que no es un UUID en minúsculas o un resultado desconocido no se guardan y quedan en la bitácora
+(`cloud_checkpoint_id_invalid`, `cloud_checkpoint_result_unknown`). Se guarda con el resto del estado al final del
+ciclo (`store.Save`, la misma transacción corta con `lock_timeout` y sin candado consultivo). Vincular y desconectar lo
+vacían; la época nueva no (el corte posterior a su carga inicial dirá el resultado nuevo). Con un `mismatch` el envío
+sigue igual (lo registra, `cloud_checkpoint_mismatch`, y soporte ve la alerta `control_mismatch` en la nube); la
+pantalla lo lee en `checkpoint` de `GET cloud/status` y avisa «Avisa a soporte».
+
 ---
 
 ## 8. El trabajo de envío
@@ -328,6 +345,11 @@ READ ONLY` y escribe solo `app.cloud_*` en transacciones cortas con `lock_timeou
 Un código desconocido con `retryable` va a la espera creciente; sin él, como error del programa. Un `200` reinicia la
 espera. El trabajo despierta al menos cada 5 minutos aunque la espera sea mayor (N1-E-D10).
 
+Con cada `200` de un lote, la bitácora lleva la línea `cloud_batch_accepted` con el flujo, la secuencia, los registros,
+`duplicate`, `applied` y, desde la N2, **siempre** `quarantined` y `excluded_columns_dropped` (también en cero, para
+revisarlos lote por lote en la prueba contra la nube real); con algo en cuarentena o columnas descartadas, además
+`cloud_batch_records_rejected` (un error del programa). El resultado de los cortes va al estado (§7).
+
 ### La firma y el cliente
 
 - **`(*Manager).SignCloud`** (`licensing/cloudsign.go`; C15, N1-A-D1, N1-GF2-D1) pide la llave a `signingIdentity()`,
@@ -340,6 +362,15 @@ espera. El trabajo despierta al menos cada 5 minutos aunque la espera sea mayor 
   por petición; sin proxy ni redirecciones; TLS verificado. En `test_mode` solo habla con loopback, también al conectar
   (`remote_not_allowed`): **ninguna prueba llega a `cloud.sicrat.com`**. Nunca registra una licencia, una clave ni un
   cuerpo.
+- **`ADEL_CLOUD_ALLOW_REMOTE=1`** (etapa N2, N2-D4; como `ADEL_LICENSE_ALLOW_REMOTE`, L1-D18): solo con `test_mode` y el
+  valor exacto `1`, el servidor deja que el cliente hable con una dirección que no es de loopback
+  (`cmd/ad-el-pos-server/cloud.go`, `cloudRemoteAllowed` → `cloudsync.Options.AllowRemote` →
+  `client.Options.AllowRemote`, que quita las dos guardas: la de la dirección en `New` y el control de la conexión,
+  `loopbackOnly`) y lo dice la bitácora al arrancar (`cloud_remote_allowed_in_test_mode`). Es para la prueba a mano de la
+  N2 contra `https://cloud.sicrat.com` desde una instancia de desarrollo en `test_mode`. Sin `test_mode` la variable no
+  hace nada (no hay guarda que quitar). Lo demás no cambia: `https` verificado (`http` solo de loopback), sin proxy ni
+  redirecciones. Ninguna prueba automática la usa: `scripts/nube-local-e2e.py`, `scripts/browser-tests.py` y
+  `scripts/windows/dev.mjs` la quitan del entorno, junto con la de la licencia.
 
 ### La entrega de la licencia (guía 10, C15, N1-E-D3)
 
@@ -405,20 +436,26 @@ nuevos están en la tupla `packages` de `scripts/database.py` y en la lista de `
 desechable por paquete: **un paquete por invocación** (dos en la misma base se borran el esquema uno al otro).
 **Ninguna prueba llama a `cloud.sicrat.com`** ni a `licensing.sicrat.com`: la nube es la simulada, en loopback.
 
-| Paquete o prueba                                            | Qué comprueba                                                                                                                                                                                                                                                                                                                                                                         |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `internal/cloudsync/contract` (sin base y con base)         | Los vectores del contrato byte por byte (clave, firmas de vinculación y de petición, negativos, decimales, sobres, los 100 `record_cases`, la hora); la lista blanca (claves de `data` = `columns`); `columns` + `excluded` = las columnas reales de cada tabla, con su tipo; las llaves de `ReadPage`                                                                                |
-| `internal/licensing` (`cloudsign_test.go`)                  | `SignCloud` con los vectores; rechazos (otros mensajes, par de otra instalación, copiada, sin huella, antes de `Load`); con `SwitchInstallation`                                                                                                                                                                                                                                      |
-| `internal/database`                                         | `TestStageN1Upgrade` (de 32 a 33, cada sección de la 0033); `TestCloudOutboxTriggersMatchRecordTypes` y `TestCloudOutboxTriggerBehavior`; las guardas de las tablas que solo se agregan (sin base)                                                                                                                                                                                    |
-| `internal/operations`                                       | `TestStageN1CancellationHistory` (los tres caminos); `TestStageN1TriggerCost` (opcional, `ADEL_N1_TRIGGER_COST=1`)                                                                                                                                                                                                                                                                    |
-| `internal/cloudsync/engine`                                 | Exactitud con escritores concurrentes (nada se pierde ni se repite), la carga mientras se opera, los cortes cuadran, el `ctid` contra la llave en `devices`, la época al restaurar con `pg_dump`/`pg_restore`, el recorrido por partes con reinicios y `200` perdidos, que el motor no toma candados; la medición de memoria (opcional, `ADEL_N1_PAUSE_RECORDS`, `ADEL_N1_PAUSE_PAD`) |
-| `internal/cloudsync/records`                                | `unit_cancellation` contra «Modificaciones de cantidades» y «Productos cancelados»; `open_accounts` contra «En curso»; el corte contra conteos y sumas a mano; la hora del corte diario                                                                                                                                                                                               |
-| `internal/cloudsync`                                        | El trabajo y la tabla de respuestas con el motor simulado y la nube simulada; de punta a punta con el motor real (`TestRealEngine*`); la nube colgada sin retrasar una venta; volver a vincular sin ventana; la época nueva por soporte; el estado reutiliza su consulta a la nube                                                                                                    |
-| `internal/administration` (`cloud_acceptance_test.go`)      | Las rutas `cloud/*` con el motor simulado, con el real y sin motor: permiso, auditoría, otro entorno sin gastar la clave, ninguna transacción abierta durante la red                                                                                                                                                                                                                  |
-| `internal/legacyimport` (`cloud_epoch_integration_test.go`) | La importación cambia la época; una que falla, no                                                                                                                                                                                                                                                                                                                                     |
+| Paquete o prueba                                            | Qué comprueba                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `internal/cloudsync/contract` (sin base y con base)         | Los vectores del contrato byte por byte (clave, firmas de vinculación y de petición, negativos, decimales, sobres, los 100 `record_cases`, la hora); la lista blanca (claves de `data` = `columns`); `columns` + `excluded` = las columnas reales de cada tabla, con su tipo; las llaves de `ReadPage`                                                                                                                     |
+| `internal/licensing` (`cloudsign_test.go`)                  | `SignCloud` con los vectores; rechazos (otros mensajes, par de otra instalación, copiada, sin huella, antes de `Load`); con `SwitchInstallation`                                                                                                                                                                                                                                                                           |
+| `internal/database`                                         | `TestStageN1Upgrade` (de 32 a 33, cada sección de la 0033); `TestStageN2Upgrade` (de 33 a 34: solo las tres columnas del corte comparado, vacías y con sus restricciones, con una sucursal vinculada); `TestCloudOutboxTriggersMatchRecordTypes` y `TestCloudOutboxTriggerBehavior`; las guardas de las tablas que solo se agregan (sin base)                                                                              |
+| `internal/operations`                                       | `TestStageN1CancellationHistory` (los tres caminos); `TestStageN1TriggerCost` (opcional, `ADEL_N1_TRIGGER_COST=1`)                                                                                                                                                                                                                                                                                                         |
+| `internal/cloudsync/engine`                                 | Exactitud con escritores concurrentes (nada se pierde ni se repite), la carga mientras se opera, los cortes cuadran, el `ctid` contra la llave en `devices`, la época al restaurar con `pg_dump`/`pg_restore`, el recorrido por partes con reinicios y `200` perdidos, que el motor no toma candados; la medición de memoria (opcional, `ADEL_N1_PAUSE_RECORDS`, `ADEL_N1_PAUSE_PAD`)                                      |
+| `internal/cloudsync/records`                                | `unit_cancellation` contra «Modificaciones de cantidades» y «Productos cancelados»; `open_accounts` contra «En curso»; el corte contra conteos y sumas a mano; la hora del corte diario                                                                                                                                                                                                                                    |
+| `internal/cloudsync`                                        | El trabajo y la tabla de respuestas con el motor simulado y la nube simulada; de punta a punta con el motor real (`TestRealEngine*`); la nube colgada sin retrasar una venta; volver a vincular sin ventana; la época nueva por soporte; el estado reutiliza su consulta a la nube; el corte comparado en el estado y en la base (`TestCheckpointResultInTheState`, `TestCheckpointInTheDatabase`, N2); `AllowRemote` (N2) |
+| `internal/administration` (`cloud_acceptance_test.go`)      | Las rutas `cloud/*` con el motor simulado, con el real y sin motor: permiso, auditoría, otro entorno sin gastar la clave, ninguna transacción abierta durante la red                                                                                                                                                                                                                                                       |
+| `internal/legacyimport` (`cloud_epoch_integration_test.go`) | La importación cambia la época; una que falla, no                                                                                                                                                                                                                                                                                                                                                                          |
 
 En cada cambio de Go del envío: `gofmt`, `go vet ./...`, `GOOS=windows GOARCH=amd64 go build ./...` y `GOOS=windows go
 vet` de los paquetes tocados (también con `-tags=integration`).
+
+**La guarda de red sin llamar a ningún servidor real** (N2-D4): `TestClientAllowRemote` (`client`) y
+`TestAllowRemoteReachesTheClient` (`cloudsync`) usan la nube simulada con `AnyAddress`, que también responde por
+`https://0.0.0.0:<puerto>`: para la guarda no es loopback, pero en macOS y Linux llega a la nube simulada sin salir de la
+computadora (en Windows, que no lo permite, se omiten). Sin `AllowRemote`, `remote_not_allowed` sin conectarse; con él,
+la salud responde. `TestCloudRemoteAllowed` (`cmd/ad-el-pos-server`) revisa la variable con y sin `test_mode`.
 
 **Contra la nube local** (Fase F, opcional y nunca en una suite): `scripts/nube-local-e2e.py` arranca el servidor Go
 compilado en `test_mode`, con una base `adel_pos_test_*` en un clúster aislado y licencias de `license-test`, y lo hace
