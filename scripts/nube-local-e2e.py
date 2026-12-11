@@ -59,6 +59,8 @@ LICENSE_VECTORS = ROOT / "contracts/licencias/v1/fixtures/vectors.json"
 RECORD_TYPES = ROOT / "contracts/nube/v1/schemas/record-types.json"
 FORBIDDEN_PORTS = {55432, 55710, 8181, 8443}
 CLIENT_HEADERS = {"X-Client-Version": "0.20.0", "X-Client-Kind": "desktop"}
+# La versión del texto del aviso que acepta la pantalla antes de vincular (etapa N2, N2-D2): cloud/link la exige.
+NOTICE_VERSION = "1"
 
 
 class Falla(Exception):
@@ -271,6 +273,7 @@ class Pos:
         environment = dict(os.environ, ADEL_TEST_LICENSE_TRUST=str(LICENSE_VECTORS),
                            ADEL_TEST_CLOUD_INTERVAL=self.options.intervalo)
         environment.pop("ADEL_LICENSE_ALLOW_REMOTE", None)
+        environment.pop("ADEL_CLOUD_ALLOW_REMOTE", None)
         self.log_file = open(self.log_path, "a")
         self.process = subprocess.Popen([str(self.binary), "serve", "--config", str(self.config)], cwd=self.folder,
                                         env=environment, stdout=self.log_file, stderr=self.log_file)
@@ -871,7 +874,7 @@ class Prueba:
         other = OtherEnvironment("production")
         try:
             code_status, body = pos.request("POST", "cloud/link", {"address": other.address, "link_code": code,
-                                                                   "notice_accepted": True}, timeout=90)
+                                                                   "notice_accepted": True, "notice_version": NOTICE_VERSION}, timeout=90)
         finally:
             other.close()
         error = body.get("error", {})
@@ -879,7 +882,7 @@ class Prueba:
               f"Otro entorno: se esperaba 409 CLOUD_OTHER_ENVIRONMENT y llegó {code_status} {error.get('code')}")
         check(other.received == [("GET", "/api/health")], f"La nube de otro entorno recibió {other.received}")
         status = pos.call("POST", "cloud/link", {"address": self.nube.address, "link_code": code,
-                                                 "notice_accepted": True}, timeout=180)
+                                                 "notice_accepted": True, "notice_version": NOTICE_VERSION}, timeout=180)
         check(status.get("linked"), "No quedó vinculada")
         log("Vinculada con la misma clave después del rechazo por otro entorno (la clave no se gastó)")
         # Sin «cloud»: la carga inicial espera (cloud_inactive).
@@ -1142,7 +1145,7 @@ class Prueba:
             self.prepare("limpio", self.options.zona, seed=False, cloud=True, port=self.options.puerto + 1)
             self.new_branch(self.license["license_id"], "Sucursal del historial sintético")
             self.pos.call("POST", "cloud/link", {"address": self.nube.address, "link_code": self.link_code(),
-                                                 "notice_accepted": True}, timeout=180)
+                                                 "notice_accepted": True, "notice_version": NOTICE_VERSION}, timeout=180)
             self.pos.wait_synced(label="la instalación limpia vinculada")
             self.scenario_history()
         finally:
@@ -1581,7 +1584,7 @@ def main():
             test.new_branch(first["license_id"], "Sucursal con el historial")
             started = time.time()
             pos.call("POST", "cloud/link", {"address": test.nube.address, "link_code": test.link_code(),
-                                            "notice_accepted": True}, timeout=180)
+                                            "notice_accepted": True, "notice_version": NOTICE_VERSION}, timeout=180)
             cut = test.cut_during_load(options.cortar_en) if options.cortar_en else None
             elapsed = pos.wait_synced(timeout=14400, label="la carga inicial con el historial")
             total = time.time() - started

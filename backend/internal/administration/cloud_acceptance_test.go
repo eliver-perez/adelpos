@@ -134,7 +134,8 @@ func cloudRoutesScenario(t *testing.T, newEngine func(*pgxpool.Pool) cloudsync.E
 	supervisor := login("supervisora", "clave-supervisora")
 	denied := audits("access.denied")
 	env.call(supervisor, "GET", "cloud/status", nil, 403, "PERMISSION_DENIED")
-	env.call(supervisor, "POST", "cloud/link", map[string]any{"link_code": "CLD-7K9M-2XQ4-HT6B", "notice_accepted": true}, 403, "PERMISSION_DENIED")
+	env.call(supervisor, "POST", "cloud/link", map[string]any{"link_code": "CLD-7K9M-2XQ4-HT6B", "notice_accepted": true,
+		"notice_version": "1"}, 403, "PERMISSION_DENIED")
 	env.call(supervisor, "POST", "cloud/unlink", map[string]any{"confirmed": true}, 403, "PERMISSION_DENIED")
 	env.call(supervisor, "POST", "cloud/new-epoch", map[string]any{"confirmed": true}, 403, "PERMISSION_DENIED")
 	if audits("access.denied") != denied+4 {
@@ -152,12 +153,30 @@ func cloudRoutesScenario(t *testing.T, newEngine func(*pgxpool.Pool) cloudsync.E
 		t.Fatalf("época nueva sin vinculación: %+v %v", state, err)
 	}
 
-	// Lo que se revisa sin la red: el aviso aceptado, la clave y la dirección.
+	// Lo que se revisa sin la red: el aviso aceptado con la versión de su texto (etapa N2, N2-D2), la clave y la
+	// dirección.
 	nube := cloudtest.New(t, cloudtest.Options{})
 	linkBody := func(address, code string) map[string]any {
-		return map[string]any{"address": address, "link_code": code, "notice_accepted": true}
+		return map[string]any{"address": address, "link_code": code, "notice_accepted": true, "notice_version": "1"}
 	}
 	env.call(admin, "POST", "cloud/link", map[string]any{"address": nube.Address(), "link_code": "CLD-7K9M-2XQ4-HT6B"}, 400, "CLOUD_NOTICE_REQUIRED")
+	for _, notice := range []map[string]any{
+		{"notice_version": "1"},
+		{"notice_accepted": false, "notice_version": "1"},
+		{"notice_accepted": true},
+		{"notice_accepted": true, "notice_version": ""},
+		{"notice_accepted": true, "notice_version": "versión 1"},
+		{"notice_accepted": true, "notice_version": "1\n"},
+		{"notice_accepted": true, "notice_version": strings.Repeat("9", 33)},
+	} {
+		body := map[string]any{"address": nube.Address(), "link_code": "CLD-7K9M-2XQ4-HT6B"}
+		for key, value := range notice {
+			body[key] = value
+		}
+		env.call(admin, "POST", "cloud/link", body, 400, "CLOUD_NOTICE_REQUIRED")
+	}
+	env.call(admin, "POST", "cloud/link", map[string]any{"address": nube.Address(), "link_code": "CLD-7K9M-2XQ4-HT6B",
+		"notice_accepted": true, "notice_version": 1}, 400, "VALIDATION_ERROR")
 	env.call(admin, "POST", "cloud/link", linkBody(nube.Address(), "CLD-7K9M-2XQ4-HT6U"), 400, "CLOUD_LINK_CODE_INVALID")
 	env.call(admin, "POST", "cloud/link", linkBody("ftp://nube.example", "CLD-7K9M-2XQ4-HT6B"), 400, "CLOUD_ADDRESS_INVALID")
 	env.call(admin, "POST", "cloud/link", linkBody("http://nube.example", "CLD-7K9M-2XQ4-HT6B"), 400, "CLOUD_ADDRESS_INVALID")
@@ -175,6 +194,12 @@ func cloudRoutesScenario(t *testing.T, newEngine func(*pgxpool.Pool) cloudsync.E
 	}
 	if other.Count(cloudtest.RouteHealth) != 1 || other.Count(cloudtest.RouteLinks) != 0 || audits("cloud.link_failed") != failed+1 {
 		t.Fatal("contra otro entorno se presentó la clave o no se auditó")
+	}
+	// La versión del aviso queda también en el intento que falló (N2-D2).
+	var failedNotice string
+	if err := pool.QueryRow(ctx, `SELECT after_state->>'notice_version' FROM app.audit_events WHERE action='cloud.link_failed'
+        ORDER BY occurred_at DESC LIMIT 1`).Scan(&failedNotice); err != nil || failedNotice != "1" {
+		t.Fatalf("versión del aviso en cloud.link_failed: %q %v", failedNotice, err)
 	}
 
 	// La nube rechaza la clave: su texto, tal cual, con su código.
@@ -211,10 +236,16 @@ func cloudRoutesScenario(t *testing.T, newEngine func(*pgxpool.Pool) cloudsync.E
 		linked["cloud_url"] != nube.BaseURL() {
 		t.Fatalf("vinculada sin la función: %v", linked)
 	}
-	var auditText string
-	if err := pool.QueryRow(ctx, `SELECT after_state::text FROM app.audit_events WHERE action='cloud.linked' AND success`).Scan(&auditText); err != nil ||
-		!strings.Contains(auditText, link["link_id"].(string)) || strings.Contains(strings.ToUpper(auditText), "7K9M") {
-		t.Fatalf("auditoría de vincular (nunca con la clave): %s %v", auditText, err)
+	// La auditoría de vincular: la versión del aviso aceptado, con quién (el actor) y cuándo (la hora de la fila)
+	// (N2-D2); nunca la clave.
+	var auditText, notice, actor string
+	var auditedAt time.Time
+	if err := pool.QueryRow(ctx, `SELECT e.after_state::text, e.after_state->>'notice_version', u.username, e.occurred_at
+        FROM app.audit_events e JOIN app.users u ON u.id=e.actor_id
+        WHERE e.action='cloud.linked' AND e.success`).Scan(&auditText, &notice, &actor, &auditedAt); err != nil ||
+		!strings.Contains(auditText, link["link_id"].(string)) || strings.Contains(strings.ToUpper(auditText), "7K9M") ||
+		notice != "1" || actor != "admin" || auditedAt.IsZero() {
+		t.Fatalf("auditoría de vincular (nunca con la clave): %s %q %q %v", auditText, notice, actor, err)
 	}
 	if _, err := os.Stat(linkFile); err != nil {
 		t.Fatalf("la dirección no quedó fuera de la base: %v", err)
@@ -388,7 +419,8 @@ func TestCloudRoutesWithoutTheEngine(t *testing.T) {
 	if status := env.call(admin, "GET", "cloud/status", nil, 200, ""); status["available"] != false || status["state"] != cloudsync.StateUnavailable {
 		t.Fatalf("estado sin motor: %v", status)
 	}
-	env.call(admin, "POST", "cloud/link", map[string]any{"link_code": "CLD-7K9M-2XQ4-HT6B", "notice_accepted": true}, 503, "CLOUD_NOT_AVAILABLE")
+	env.call(admin, "POST", "cloud/link", map[string]any{"link_code": "CLD-7K9M-2XQ4-HT6B", "notice_accepted": true,
+		"notice_version": "1"}, 503, "CLOUD_NOT_AVAILABLE")
 	env.call(admin, "POST", "cloud/unlink", map[string]any{"confirmed": true}, 503, "CLOUD_NOT_AVAILABLE")
 	env.call(admin, "POST", "cloud/new-epoch", map[string]any{"confirmed": true}, 503, "CLOUD_NOT_AVAILABLE")
 }
