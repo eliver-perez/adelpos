@@ -380,7 +380,7 @@ export function cloudFunctionText(cloud: CloudFunction | null, timezone: string)
     case 'malformed_terms':
       return 'No activa: la vigencia de Reportes en línea en la licencia no es válida';
     case 'license_missing':
-      return 'No activa: ADEL POS Cloud todavía no tiene la licencia de esta computadora';
+      return 'No activa: ADEL POS Cloud espera la licencia de esta computadora, que se le envía sola';
   }
   return cloud.active ? 'Activa' : 'No activa';
 }
