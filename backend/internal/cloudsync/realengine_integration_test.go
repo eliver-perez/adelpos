@@ -136,7 +136,9 @@ func TestRealEngineEndToEnd(t *testing.T) {
 		t.Fatalf("estado después de vincular: %+v", state)
 	}
 
-	// La carga inicial completa y, después de su 200, el corte posterior por live.
+	// La carga inicial completa y, después de su 200, el corte posterior por live. La nube simulada dice que cuadra:
+	// queda en el estado (etapa N2, N2-D3).
+	h.cloud.SetCheckpoints(cloudtest.AnswerCheckpoints(CheckpointMatch))
 	if wait := h.service.Cycle(ctx); wait != DefaultInterval {
 		t.Fatalf("espera después de la carga inicial: %s", wait)
 	}
@@ -156,6 +158,16 @@ func TestRealEngineEndToEnd(t *testing.T) {
 	}
 	if complete < 0 || checkpointAfter < complete {
 		t.Fatalf("la carga inicial no se cerró o el corte no salió después: %d %d de %d lotes", complete, checkpointAfter, len(batches))
+	}
+	lastCheckpoint := ""
+	for _, record := range batches[checkpointAfter].Records {
+		if record.Type == contract.TypeLedgerCheckpoint {
+			lastCheckpoint = record.ID
+		}
+	}
+	if view, err := h.service.Status(ctx, false); err != nil || view.Checkpoint == nil || view.Checkpoint.Result != CheckpointMatch ||
+		view.Checkpoint.ID != lastCheckpoint || view.Checkpoint.At == "" {
+		t.Fatalf("el corte comparado en el estado: %+v %v", view.Checkpoint, err)
 	}
 	h.checkReceived()
 

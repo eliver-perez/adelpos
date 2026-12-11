@@ -142,6 +142,14 @@ type Server struct {
 	cloudOK   bool
 	legacy    []string
 	revisions map[string]int64
+	// checkpoints da «checkpoints» de la respuesta de cada lote aceptado (nil: la lista vacía).
+	checkpoints func(*contract.Batch) []Checkpoint
+}
+
+// Checkpoint es el resultado de un corte de control en la respuesta de un lote (contrato 8.7 y 12.4).
+type Checkpoint struct {
+	ID     string `json:"id"`
+	Result string `json:"result"`
 }
 
 // New arranca la nube simulada; se cierra sola al terminar la prueba.
@@ -237,6 +245,28 @@ func (server *Server) SetCloudActive(active bool) {
 	server.mutex.Lock()
 	defer server.mutex.Unlock()
 	server.cloudOK = active
+}
+
+// SetCheckpoints fija la lista «checkpoints» de la respuesta de cada lote aceptado (también de uno repetido): answer
+// recibe el lote y la devuelve; nil vuelve a la lista vacía. La nube simulada no compara nada: lo decide la prueba
+// (etapa N2, N2-D3). answer corre con el servidor ocupado: no debe llamar a sus métodos.
+func (server *Server) SetCheckpoints(answer func(*contract.Batch) []Checkpoint) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.checkpoints = answer
+}
+
+// AnswerCheckpoints responde result a cada ledger_checkpoint del lote, en su orden (para SetCheckpoints).
+func AnswerCheckpoints(result string) func(*contract.Batch) []Checkpoint {
+	return func(batch *contract.Batch) []Checkpoint {
+		answers := []Checkpoint{}
+		for _, record := range batch.Records {
+			if record.Type == contract.TypeLedgerCheckpoint {
+				answers = append(answers, Checkpoint{ID: record.ID, Result: result})
+			}
+		}
+		return answers
+	}
 }
 
 // SetLegacyComplete fija data.legacy_batches_complete.
@@ -682,7 +712,13 @@ func (server *Server) acceptBatchLocked(current *link, batch *contract.Batch, bo
 	body2["accepted_sequence"] = batch.Sequence
 	body2["duplicate"] = duplicate
 	body2["records"] = map[string]any{"applied": len(batch.Records), "unchanged": 0, "quarantined": 0, "excluded_columns_dropped": 0}
-	body2["checkpoints"] = []any{}
+	checkpoints := []Checkpoint{}
+	if server.checkpoints != nil {
+		if answers := server.checkpoints(batch); answers != nil {
+			checkpoints = answers
+		}
+	}
+	body2["checkpoints"] = checkpoints
 	return jsonReply(200, body2)
 }
 

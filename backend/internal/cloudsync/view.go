@@ -68,6 +68,9 @@ type StatusView struct {
 	Cloud json.RawMessage `json:"cloud"`
 	// QuarantinedRecords es data.quarantined_records: un error del programa que se avisa a soporte.
 	QuarantinedRecords int64 `json:"quarantined_records"`
+	// Checkpoint es el último corte de control que la nube comparó (etapa N2, N2-D3): con «mismatch», la pantalla avisa
+	// «un corte de control que no cuadró» con «Avisa a soporte». null sin vincular o si todavía no hay ninguno.
+	Checkpoint *CheckpointView `json:"checkpoint"`
 	// Delayed: una transacción de la base lleva abierta desde DelayedSince (más de 10 minutos): retrasa sus propios
 	// renglones de salida («Aviso de envío retrasado»).
 	Delayed      bool    `json:"delayed"`
@@ -138,6 +141,14 @@ type IdentityView struct {
 type ClockView struct {
 	Warning bool    `json:"warning"`
 	Message *string `json:"message"`
+}
+
+// CheckpointView es el último corte de control comparado: «match» o «mismatch», cuándo llegó ese resultado y el id del
+// corte (para soporte: la alerta control_mismatch de la nube lo nombra).
+type CheckpointView struct {
+	Result string `json:"result"`
+	At     string `json:"at"`
+	ID     string `json:"id"`
 }
 
 // LicenseDeliveryView es la entrega de la licencia: si la nube ya tiene la vigente y, si la rechazó, su motivo.
@@ -236,6 +247,10 @@ func (service *Service) fillLocal(view *StatusView, engineState EngineState, sto
 		view.Cloud = stored.Cloud
 	}
 	view.QuarantinedRecords = stored.QuarantinedRecords
+	if stored.CheckpointResult != "" && stored.CheckpointAt != nil {
+		view.Checkpoint = &CheckpointView{Result: stored.CheckpointResult, At: contract.FormatInstant(*stored.CheckpointAt),
+			ID: stored.CheckpointID}
+	}
 	if !engineState.OldestTransactionAt.IsZero() && service.now().Sub(engineState.OldestTransactionAt) > longTransaction {
 		view.Delayed = true
 		view.DelayedSince = optionalInstant(&engineState.OldestTransactionAt)
