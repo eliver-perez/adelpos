@@ -10198,7 +10198,7 @@ th[aria-sort='descending'] {
   max-width: 520px;
   overflow: hidden;
   border-radius: 999px;
-  background: var(--subtle);
+  background: var(--border);
 }
 .cloud-progress span {
   display: block;
