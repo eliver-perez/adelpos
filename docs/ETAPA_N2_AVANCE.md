@@ -371,3 +371,356 @@ fuera de 00:00–05:00), 0.21.0, `.pkg` con su parada, fusión y push.
   código (`Wake()` y los lotes pendientes sin espera) y de la N1, no se corrió aquí.
 - La duración de la ventana entre lotes de la carga inicial contra `cloud.sicrat.com` (para N2-D11).
 - La compilación de producción: no compila sin `llaves-production.json` (lo esperado; no se fue más allá).
+
+---
+
+## Fase A1 · Go, Rust y puente (10/12/2026)
+
+Árbol `$SP/wt-a1`, rama `etapa-n2-a1` desde `etapa-n2` `bac8aa75`; último commit `81f88580`. Sin datos reales ni
+secretos; no se abrió `~/.adel-pos-dev/licencias-prueba.txt`; ningún servidor real (`cloud.sicrat.com`,
+`licensing.sicrat.com`), ni 55432, 8181, 8443 ni 55710. Pruebas de integración en el clúster aislado 55499 (`iso.sh`);
+la nube local de la N1 solo para `nube-local-e2e.py`, y quedó vacía y detenida.
+
+### Qué se hizo (commits y archivos)
+
+| Commit     | Qué                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `51e8a29c` | **N2-D2 · el aviso auditado.** `administration/cloud.go`: `notice_version` obligatorio en `POST cloud/link` (`^[A-Za-z0-9._-]{1,32}$`; sin él, vacío o mal formado, el mismo 400 `CLOUD_NOTICE_REQUIRED`), guardado en los detalles de `cloud.linked` y `cloud.link_failed`. `cloud_acceptance_test.go` (7 casos del aviso, la versión y el actor en la auditoría). `scripts/nube-local-e2e.py`: `NOTICE_VERSION = "1"` en sus 4 llamadas y quita `ADEL_CLOUD_ALLOW_REMOTE` del entorno                                                                                                                                                                                 |
+| `7f25d297` | **N2-D4 · `ADEL_CLOUD_ALLOW_REMOTE=1`.** `client/client.go` (`Options.AllowRemote`, `loopbackGuard`), `client/errors.go` (comentario), `cloudsync/service.go` (`Options.AllowRemote` → `clientFor`), `cmd/ad-el-pos-server/cloud.go` (`cloudRemoteAllowed`, aviso `cloud_remote_allowed_in_test_mode`), `cloudtest` (`Options.AnyAddress`, `AnyAddressURL`), pruebas en `client_test.go`, `operations_test.go` y `cmd/…/cloud_test.go`; `scripts/browser-tests.py` y `scripts/windows/dev.mjs` quitan las dos variables (licencia y nube) del entorno                                                                                                                   |
+| `c5c6fbd7` | **N2-D3 · el corte comparado en el estado.** `backend/migrations/0034_nube_pantalla.sql` (sección «Fase A», solo agrega 3 columnas a `app.cloud_state`), `config/product.json` `schema_version` 34 y `./scripts/dev.sh sync` (`backend/internal/product/metadata.json`, `desktop/src/generated/product.json`), `store.go`, `worker.go` (`noteCheckpoints`; `cloud_batch_accepted` con `quarantined` y `excluded_columns_dropped`), `view.go` (`checkpoint`), `cloudtest` (`SetCheckpoints`, `AnswerCheckpoints`), pruebas `checkpoint_state_test.go` (nuevo), `store_integration_test.go`, `realengine_integration_test.go`, `database/stagen2_upgrade_test.go` (nuevo) |
+| `07c27a4a` | `cloud_acceptance_test.go`: `checkpoint` presente y `null` en `GET cloud/status` (sin vincular y al día sin cortes comparados)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `26939591` | **N2-D5 · Rust y puente.** `desktop/src-tauri/src/api.rs`: `cloud_status` (GET), `cloud_link`, `cloud_unlink`, `cloud_new_epoch` (POST) en la lista cerrada, `CLOUD_TIMEOUT_SECONDS = 155` con `cloud_online()`, prueba `cloud_routes_are_closed`. `desktop/e2e/native-driver.ts`: 155 s para `cloud/`                                                                                                                                                                                                                                                                                                                                                                  |
+| `2d798f0d` | `docs/API_V1.md` (`notice_version`, `checkpoint`, la capacidad) y `docs/nube/ENVIO.md` (§1 la 0034, §7 el resultado del corte, §8 `cloud_batch_accepted` y `ADEL_CLOUD_ALLOW_REMOTE`, §11 las pruebas)                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `d16b90e7` | `scripts/nube-local-e2e.py`: «vincular» comprueba la versión del aviso en la auditoría, el corte en `match` en `GET cloud/status` y `quarantined`/`excluded_columns_dropped` en 0 en cada `cloud_batch_accepted`; «desvincular» abre el turno si nadie lo abrió (para correr `vincular,desvincular` solos)                                                                                                                                                                                                                                                                                                                                                              |
+| `81f88580` | **Corrección pedida por el coordinador** (vista del estado, no el envío): `view.go`, `supportMessage` ya no agrega «Contacta a soporte.» si el `message` de la nube ya termina así (sin contar espacios finales), como los del contrato para `sequence_conflict`, `batch_id_conflict` y `epoch_superseded` (`contracts/nube/v1/openapi.yaml`). Prueba `stopmessage_test.go` (nuevo) y una línea en `API_V1.md`                                                                                                                                                                                                                                                          |
+
+**El contrato con A2** (sin cambios respecto del plan): `GET cloud/status` trae `checkpoint: {result: "match" |
+"mismatch", at, id} | null` (`at` con el formato de instante del resto del estado); `POST cloud/link` exige
+`{…, notice_accepted: true, notice_version: "1"}`. Las operaciones de Rust se llaman `cloud_status`, `cloud_link`,
+`cloud_unlink` y `cloud_new_epoch`.
+
+### Decisiones
+
+- **N2-A1-D1 · Las columnas se llaman `compared_checkpoint_id` (uuid), `compared_checkpoint_result` (`match` |
+  `mismatch`) y `compared_checkpoint_at`**, con un `CHECK` de «las tres o ninguna». Motivo: `last_checkpoint_at` ya
+  existe (la hora del último corte **armado**, del motor) y `TestStageN1Upgrade` exige que las columnas `last_*` de
+  `cloud_state` sean exactamente cuatro; «comparado» dice lo que es.
+- **N2-A1-D2 · `at` es la hora en que llegó el resultado** (el reloj del servicio al recibir el `200`), no `taken_at`
+  del corte (que habría que leer del cuerpo del lote). El mismo corte con el mismo resultado (un lote repetido: la nube
+  devuelve lo ya comparado) **conserva su hora**.
+- **N2-A1-D3 · De la lista `checkpoints` de un lote, el último `match`/`mismatch` en su orden**; `not_compared` se
+  ignora. Un `id` que no es un UUID en minúsculas (`contract.IsUUID`) o un resultado desconocido **no se guardan** y
+  quedan en la bitácora (`cloud_checkpoint_id_invalid`, `cloud_checkpoint_result_unknown`). Motivo: una respuesta fuera
+  del contrato nunca debe hacer fallar el `CHECK` del `UPDATE` y perder el resto del estado del ciclo.
+- **N2-A1-D4 · Vincular (también `recoverLink`) y desconectar vacían el corte; la época nueva no** (ni la de soporte ni
+  la automática). Motivo: el encargo; y un `mismatch` no se esconde hasta que el corte posterior a la carga inicial de
+  la época nueva diga otro resultado.
+- **N2-A1-D5 · `ADEL_CLOUD_ALLOW_REMOTE` solo con `test_mode` y el valor exacto `"1"`**; con él, un `Warn`
+  `cloud_remote_allowed_in_test_mode` al arrancar; sin `test_mode` no hace nada ni se registra (como la de la
+  licencia). Quita las dos guardas del cliente (la dirección en `New` y `loopbackOnly` en la conexión); `https`
+  verificado, sin proxy ni redirecciones siguen igual (y `http` fuera de loopback sigue sin aceptarse).
+- **N2-A1-D6 · La guarda se prueba sin ningún servidor real** con `https://0.0.0.0:<puerto>`: para la guarda no es
+  loopback, pero en macOS y Linux llega a la nube simulada (que con `AnyAddress` sirve con un certificado propio válido
+  para 0.0.0.0) sin salir de la computadora. Si el sistema no conecta 0.0.0.0 con loopback (Windows), esas pruebas se
+  omiten; nunca se intenta otra dirección.
+- **N2-A1-D7 · `notice_version` mal formado o ausente responde el mismo `CLOUD_NOTICE_REQUIRED`** (sin código nuevo:
+  la pantalla siempre lo manda); de otro tipo (número), `VALIDATION_ERROR` por la decodificación estricta. Va en los
+  detalles de `cloud.link_failed` solo en los fallos después de confirmar (los de la red), como hoy: los rechazos previos
+  (clave o dirección mal formadas) no se auditan como `cloud.link_failed`, igual que en la N1.
+- **N2-A1-D8 · Los tres arneses quitan las dos variables** (`ADEL_LICENSE_ALLOW_REMOTE` y `ADEL_CLOUD_ALLOW_REMOTE`):
+  `nube-local-e2e.py`, `browser-tests.py` (servidores y Playwright, que hereda a los servidores que arrancan las
+  especificaciones) y también `scripts/windows/dev.mjs` (`withoutRemoteExceptions`). Antes `browser-tests.py` no
+  quitaba la de la licencia.
+- **N2-A1-D9 · Rust: `cloud_online()` aparte de `license_online()`**; las cuatro rutas son fijas (un identificador no
+  cambia la ruta) y sin parámetros de consulta.
+- **N2-A1-D10 · «Contacta a soporte.» una sola vez** (corrección del coordinador): se compara el sufijo exacto
+  `MessageContactSupport` después de quitar los espacios finales; un texto sin el punto final no cuenta como el del
+  contrato y se completa.
+
+### Pruebas (resultado real)
+
+| Prueba                                                                                                                                                                                                        | Resultado                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `gofmt -l backend`, `go vet ./...`, `go vet -tags=integration` (cloudsync/…, administration, database, cmd), `GOOS=windows GOARCH=amd64 go build ./...` y `go vet -tags=integration` de los mismos en Windows | **ok** (sin archivos sin formato)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `go test -race -count=1` de `cloudsync/...`, `cmd/ad-el-pos-server`, `administration`, `httpapi`, `apicontract`, `database`, `licensing`                                                                      | **ok**, los 11 paquetes con pruebas                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `iso.sh … ./internal/administration -run Cloud`                                                                                                                                                               | **ok**, 7 de 7 (25 s), después de N2-D2 y otra vez después de N2-D3                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `iso.sh … ./internal/database` (paquete completo)                                                                                                                                                             | **ok**, 32 PASS (30 s), entre ellas `TestStageN1Upgrade` y `TestStageN2Upgrade` (de 33 a 34)                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `iso.sh … ./internal/cloudsync`                                                                                                                                                                               | **ok**, 39 PASS (24 s; última corrida, con las nuevas `TestCheckpointResultInTheState`, `TestLinkClearsTheCheckpoint`, `TestCheckpointInTheDatabase`, `TestAllowRemoteReachesTheClient`, `TestSupportMessageNeverRepeatsTheSuffix`, `TestStoppedMessageWithTheContractText`)                                                                                                                                                                                                                                             |
+| `iso.sh` de `cloudsync/engine`, `records`, `contract` y `client` (uno por invocación)                                                                                                                         | **ok**: engine 19 PASS + 1 SKIP (`TestLongPauseBoundedMemory`, la medición opcional) en 54 s; records 5; contract 27; client 7 (con `TestClientAllowRemote`)                                                                                                                                                                                                                                                                                                                                                             |
+| `cargo test --locked` (`CARGO_TARGET_DIR=$SP/cache/target-a1`) y `cargo fmt --check`                                                                                                                          | **ok**: 125 pasaron, 4 ignoradas (con `cloud_routes_are_closed`)                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `npx tsc --noEmit` en `desktop/` (incluye `e2e/`)                                                                                                                                                             | **ok**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Las expresiones de `native-driver.ts` sobre `api.rs` (guion fuera del repositorio)                                                                                                                            | leen las 4 rutas nuevas (`GET cloud/status`, `POST cloud/link`, `POST cloud/unlink`, `POST cloud/new-epoch`) sin declararlas; 202 rutas en total                                                                                                                                                                                                                                                                                                                                                                         |
+| `npm test` (Vitest) en el árbol de A1 (solo cambió `src/generated/product.json`)                                                                                                                              | **ok**, 116 archivos y 1110 pruebas                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `nube-local-e2e.py --escenarios vincular,desvincular` contra la nube local (binarios de este árbol en `$SP/tmp-a1/`, clúster 55499)                                                                           | 1.ª corrida: «vincular» bien, «desvincular» falló con `409 SHIFT_REQUIRED` (dependía del turno de «dia»; se corrigió en `d16b90e7`). 2.ª: **«PRUEBA CONTRA LA NUBE LOCAL: TODO BIEN»**: la versión del aviso auditada, carga inicial de 65 registros, el corte posterior en **`match`** en el estado, 3 lotes aceptados con cuarentena y columnas descartadas en 0, y desvincular desde la nube. La nube quedó vacía (`reiniciar-base --si`, «Todavía no hay cuentas») y detenida; 8720, 8721, 55720, 8730 y 8739 libres |
+| `./scripts/dev.sh format` y `format-check`                                                                                                                                                                    | **ok** (prettier solo reacomodó los dos documentos)                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+
+Registros en `$SP/logs-a1/`.
+
+### No comprobado
+
+- `scripts/browser-tests.py` y `scripts/windows/dev.mjs` no se corrieron (el primero usa el clúster real; el segundo es
+  de Windows): solo `ast.parse` y `node --check`.
+- Las pruebas de `AllowRemote` en Windows (se omiten allí por diseño) y el arranque real con `ADEL_CLOUD_ALLOW_REMOTE=1`
+  contra `cloud.sicrat.com` (es de la Fase D).
+- Un `mismatch` de una nube real: la nube local solo dio `match`; el `mismatch` se probó con la nube simulada (y en la
+  base con `TestCheckpointInTheDatabase`).
+- Playwright: no se corrió (no hay pantalla todavía; la Fase B).
+
+### Para el revisor (N2-D3 y N2-D4)
+
+**Lo que toca el envío (N2-D3):**
+
+| Archivo                                                                              | Función / lugar                                        | Qué cambió y por qué                                                                                                                                                                                                                                                                                              |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backend/migrations/0034_nube_pantalla.sql`                                          | sección «Fase A»                                       | `ALTER TABLE app.cloud_state ADD COLUMN compared_checkpoint_id uuid, … _result text CHECK (IN ('match','mismatch')), … _at timestamptz` + `CHECK` «las tres o ninguna» y un `COMMENT`. Solo agrega columnas anulables sin valor por omisión (sin reescribir la tabla); ninguna fila cambia (`TestStageN2Upgrade`) |
+| `backend/internal/cloudsync/store.go`                                                | `syncState`, `pgStore.Load`, `pgStore.Save`            | Tres campos nuevos (`CheckpointID`, `CheckpointResult`, `CheckpointAt`) leídos y escritos en el **mismo** `UPDATE` de siempre (mismos `lock_timeout` 5 s, transacción corta del pool propio, sin candado consultivo, sin tocar otra tabla). `compared_checkpoint_id=NULLIF($18,'')::uuid`                         |
+| `backend/internal/cloudsync/worker.go`                                               | `sendBatch` → `noteCheckpoints` (nueva)                | Después de `Engine.Accepted` y de `logBatchResult`, solo cambia `run.state` (memoria del ciclo) y `run.dirty`; se guarda con el `store.Save` diferido del final del ciclo, como lo demás. No llama a la red, al motor ni a la base. Reglas en N2-A1-D2 y D3                                                       |
+| `backend/internal/cloudsync/worker.go`                                               | `logBatchResult`                                       | `cloud_batch_accepted` lleva siempre `quarantined` y `excluded_columns_dropped` (solo bitácora)                                                                                                                                                                                                                   |
+| `backend/internal/cloudsync/view.go`                                                 | `StatusView.Checkpoint`, `CheckpointView`, `fillLocal` | Expone lo guardado (solo con vinculación); no escribe nada                                                                                                                                                                                                                                                        |
+| `backend/internal/cloudsync/view.go`                                                 | `supportMessage`                                       | (Corrección del coordinador, solo vista) no repite «Contacta a soporte.»                                                                                                                                                                                                                                          |
+| `operations.go` (sin cambios)                                                        | `adoptLink`, `Unlink`, `NewEpoch`                      | Ya guardaban `syncState{…}` nuevo (vincular, recuperar) / `syncState{}` (desconectar) / el `stored` leído (época nueva): por eso vincular y desconectar vacían el corte y la época nueva lo conserva, sin código nuevo                                                                                            |
+| `config/product.json`, `product/metadata.json`, `desktop/src/generated/product.json` | `schema_version` 34                                    | `./scripts/dev.sh sync`. `pos_schema_version` de los lotes pasa a 34 (informativo, contrato 8.2)                                                                                                                                                                                                                  |
+
+**La guarda de red (N2-D4):**
+
+| Archivo                                       | Función                                                        | Qué cambió                                                                                                                                                       |
+| --------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `backend/internal/cloudsync/client/client.go` | `Options.AllowRemote`, `loopbackGuard`, `New`, `newHTTPClient` | `loopbackGuard = TestMode && !AllowRemote` decide las dos guardas (la dirección en `New` y `dialer.Control = loopbackOnly`). Sin `AllowRemote`, idéntico a la N1 |
+| `backend/internal/cloudsync/service.go`       | `Options.AllowRemote`, `clientFor`                             | Lo pasa al cliente (el único lugar que crea clientes de la nube)                                                                                                 |
+| `backend/cmd/ad-el-pos-server/cloud.go`       | `newCloudSync`, `cloudRemoteAllowed`                           | `AllowRemote = testMode && os.Getenv("ADEL_CLOUD_ALLOW_REMOTE") == "1"`, con el `Warn` al arrancar                                                               |
+| `cloudtest/cloudtest.go` (solo pruebas)       | `AnyAddress`, `SetCheckpoints`                                 | La nube simulada por 0.0.0.0 y los resultados de los cortes que decide la prueba                                                                                 |
+
+**Riesgos que veo:**
+
+1. Un `Save` con el corte incompleto violaría el `CHECK` y se perdería **todo** el estado de ese ciclo (queda
+   `cloud_sync_state_not_saved` en la bitácora). Hoy los tres campos solo se escriben juntos (`noteCheckpoints`) o se
+   vacían juntos (`syncState{}`); `TestPostgresStoreAndLock` comprueba que un `Save` roto no cambia nada.
+2. La hora del corte (`at`) es la del reloj del punto de venta al recibir el `200`; si la hora de la computadora está
+   mal, también lo estará esa hora (igual que `last_contact_at`).
+3. Un lote repetido de un corte **anterior** con otro resultado podría regresar el estado a ese resultado; no debería
+   pasar porque la cola manda siempre el pendiente más antiguo de cada flujo y los cortes comparables van solo por
+   `live`.
+4. `ADEL_CLOUD_ALLOW_REMOTE` en una compilación de **producción** con `test_mode` también quitaría la guarda; sin
+   `test_mode` no hay guarda, así que no la hace más permisiva que sin `test_mode` (y `test_mode` exige una base
+   `adel_pos_test_*`).
+5. Las pruebas por `0.0.0.0` dependen de que el sistema lleve esa dirección a loopback (macOS y Linux sí; si no, se
+   omiten y la guarda queda probada solo por la negativa de `TestClientLoopbackGuard`).
+
+### Para el coordinador y las otras fases
+
+- **A2**: `desktop/src/generated/product.json` cambió a `schema_version: 34` (lo escribe `dev.sh sync`): no lo edites; al
+  fusionar, toma el de A1. El contrato de `checkpoint` y de `notice_version` quedó como en el plan.
+- **B**: `nube-local-e2e.py --escenarios vincular,desvincular` ya corre solo (abre el turno) y comprueba el `match`;
+  `browser-tests.py` ahora quita las dos variables `*_ALLOW_REMOTE` del entorno (cambio de pocas líneas en
+  `start_server` y antes de `npm run test:browser`: posible conflicto menor con `ADEL_NUBE_LOCAL`).
+- **C**: `CLAUDE.md` no se tocó: falta mencionar la 0034 (esquema 34), `notice_version`, `checkpoint`,
+  `ADEL_CLOUD_ALLOW_REMOTE` (reglas de `test_mode`) y el plazo de 155 s de Rust.
+- **D**: con `test_mode`, arrancar la instancia con `ADEL_CLOUD_ALLOW_REMOTE=1` y buscar `cloud_remote_allowed_in_test_mode`
+  en la bitácora; `cloud_batch_accepted` ya trae `quarantined` y `excluded_columns_dropped`, y `GET cloud/status` el
+  `checkpoint`.
+- **E**: el `.pkg` aplicará 0033 y 0034.
+
+---
+
+## Fase A2 · La pantalla «Reportes en línea» (React + Vitest) (10/12/2026)
+
+Árbol `$SP/wt-a2`, rama `etapa-n2-a2` desde `etapa-n2` `bac8aa75`; último commit `f38e3939`. Solo `desktop/src`: sin
+`backend/`, `desktop/src-tauri/`, `desktop/e2e/`, `scripts/`, `config/` ni `docs/`; sin `dev.sh sync`. Todo con
+`invoke` simulado: ninguna llamada a Go, a la nube local ni a `cloud.sicrat.com`. Sin datos reales ni secretos.
+
+### Qué se hizo
+
+- **`desktop/src/services/cloud.ts`** (nuevo): la capacidad `cloud-link-v1`, el permiso `cloud.manage`, el intervalo
+  de 30 s, el **aviso tal cual la §1.2 con su versión `"1"`** (`cloudNoticeLead` en negritas + `cloudNoticeRest`), la
+  clave (`normalizeLinkCode`, puerto exacto de `contract.NormalizeLinkCode`; `formatLinkCode` para el campo;
+  `linkCodeProblem`), los tipos de `GET cloud/status` (sección 1.1 de la Fase 0 más `checkpoint`), **todos los textos**
+  (`cloudTexts` y las funciones `cloudFunctionText`, `cloudSummary`, `cloudNotices`, `historyText`, `pendingText`,
+  `lastSyncText`, `cloudLinkedText`, `unlinkedText`) y las cuatro operaciones (`linkCloud`, `unlinkCloud`,
+  `startCloudOver`, `readCloudStatus`).
+- **`desktop/src/pages/cloud/`** (nuevo): `CloudPage.tsx` (título, «Actualizar», la línea de la licencia, y el estado
+  con `useLiveResource('cloud_status', {interval: 30000})`), `CloudLinkForm.tsx` (§1.2) y `CloudStatusPanel.tsx`
+  (§1.3, los avisos, «Desconectar» con N2-D9 y «Soporte técnico»).
+- **Navegación**: `navigation/sections.ts` (sección `cloud`, hija de `settings`, `hiddenTile`, `capability:
+'cloud-link-v1'`, `permission: 'cloud.manage'`), `App.tsx` (`case 'cloud'` y `onOpenCloud`), `pages/SettingsPage.tsx`
+  (botón «Reportes en línea» entre «Licencia» y «Ver estado del sistema», con la capacidad y el permiso),
+  `commands/actions.ts` (sinónimos de la paleta: «adel pos cloud», «nube», «conectar sucursal», «sincronización»,
+  «reportes desde internet»).
+- `services/api.ts`: `cloud_status`, `cloud_link`, `cloud_unlink` y `cloud_new_epoch` en `Operation` (los mismos
+  nombres que A1 puso en `api.rs`, `26939591`). `components/Icon.tsx`: ícono `cloud`. `styles.css`: clases `cloud-*`
+  solo con tokens.
+- **Pruebas**: `services/cloud.test.ts` y `pages/stageN2Cloud.test.tsx` (nuevos); `navigation/navigation.test.tsx` (la
+  ruta y que no es mosaico) y `App.test.tsx` (`version` responde `capabilities`, vacías por omisión; la pantalla desde
+  Sistema › Configuración y que no aparece sin la capacidad o sin el permiso).
+
+### Decisiones
+
+- **N2-A2-D1 · La clave**: se normaliza como Go (solo `a`–`z` a mayúsculas; se quitan espacio, tabulador, salto de
+  línea, retorno de carro y guion; `O`→`0`, `I`/`L`→`1` solo después de `CLD`). El campo la muestra al escribir como la
+  nube (`CLD-7K9M-2XQ4-HT6B`, con las letras ya corregidas) y se envía la forma normalizada sin guiones
+  (`CLD7K9M2XQ4HT6B`). Nunca cambia si una clave es válida: `normalizeLinkCode(formatLinkCode(x)) ===
+normalizeLinkCode(x)`, probado con los 17 vectores. Motivo: guía 1.1 y contrato 5.1.
+- **N2-A2-D2 · «Conectar»** está deshabilitado sin «Entendido», con la clave mal formada o con la dirección vacía (Intro
+  tampoco llama: el envío revisa lo mismo). Debajo del botón, «Marca «Entendido» para poder conectar.». La dirección se
+  manda siempre (recortada); vacía se dice «Escribe la dirección de ADEL POS Cloud.» (el texto de Go para
+  `CLOUD_ADDRESS_REQUIRED`) sin llamar. Motivo: §1.2 («se dice sin llamar a la nube»); en desarrollo, mandar sin
+  `address` usaría en silencio la de la compilación aunque el dueño la haya borrado.
+- **N2-A2-D3 · Los rechazos** de vincular, desconectar y empezar de nuevo van a la pila de avisos (`notifyError`, no se
+  cierra sola) con el `message` de Go o de la nube (`api.ts` ya lo pone: `licenseErrorText` solo conoce los de la
+  licencia). La clave escrita se conserva para corregir la dirección y reintentar («Esta dirección es de otro entorno»
+  no gasta la clave). Motivo: regla de la 7.1 (el resultado de una acción es un aviso).
+- **N2-A2-D4 · El aviso y su versión**: la prueba guarda una tabla de versiones publicadas con su texto exacto; el
+  texto mostrado debe ser el de su versión, así que cambiar una letra obliga a subir la versión (y la v1 queda). Además
+  la v1 se compara con la cita de la §1.2 de `docs/etapas/ETAPA_N2_NUBE_PANTALLA.md` leída del archivo.
+- **N2-A2-D5 · Después de una operación** se muestra enseguida el estado que respondió Go (vincular, desconectar,
+  empezar de nuevo) hasta que llega la consulta siguiente, que se pide en el momento. Motivo: `GET cloud/status`
+  consulta la nube y puede tardar; sin esto el formulario volvía a verse y se podía pulsar «Conectar» otra vez.
+- **N2-A2-D6 · La línea del estado** (debajo de «Conectado a …»), en este orden: detenido (`stopped` o `identity`) →
+  «El envío está detenido.»; sin conexión (`pause.reason` o `remote_error.code` ∈ `network`, `timeout`, `tls`) → el
+  texto de la especificación; otra pausa → el `message` de la nube de `last_error` (mismo código que la pausa:
+  `cloud_inactive`, `account_suspended`, `rate_limited`…) o «ADEL POS Cloud no recibe datos en este momento. Los datos
+  esperan y se enviarán solos.»; `sending` → «Enviando los datos a ADEL POS Cloud.»; `up_to_date` → «Al día: …».
+  `invalid_response` no cuenta como «sin conexión» (la nube sí respondió; Go tiene su texto).
+- **N2-A2-D7 · La función en la nube** por `reason` (los 9 del contrato 15.3; uno desconocido, solo «Activa»/«No
+  activa»); `cloud: null` → «Sin respuesta de ADEL POS Cloud todavía»; inactiva → «Los datos esperan en esta computadora
+  y empiezan a subir solos cuando la función esté activa.». Los nombres de la cuenta y la sucursal, los de
+  `remote.link` si los hay (más recientes) y si no los de `link`.
+- **N2-A2-D8 · Los avisos**, en una sección «Avisos» y en este orden: envío detenido (`stopped.message` tal cual),
+  envío detenido por la identidad (`identity.message`), la hora (`clock.message`), registros que la nube no pudo leer,
+  el corte de control que no cuadró (con la hora del resultado) y el envío retrasado (con `delayed_since`). «Avisa a
+  soporte.» es texto: la aplicación no tiene un canal de soporte.
+- **N2-A2-D9 · La nube cerró la vinculación** (`stopped.code` `installation_unlinked` o `installation_not_linked`):
+  «Estaba conectado a …», su aviso y, debajo, el formulario «Conectar de nuevo» con el mismo aviso (Go permite volver a
+  vincular en ese estado). «Desconectar» sigue disponible (Go solo limpia lo local).
+- **N2-A2-D10 · Rojo**: «Desconectar» y «Empezar de nuevo el envío» con `danger-button` y su confirmación con `tone:
+'danger'` (no se deshacen). «Soporte técnico» es un `Accordion` cerrado; ahí también la dirección guardada
+  (`cloud_url`), el único dato técnico de la pantalla.
+- **N2-A2-D11 · Pendientes e historial**: «Pendientes por enviar» solo si hay (`live + history` como «N envíos»);
+  «Historial»: «Preparando el historial para subirlo» (sin empezar), «Subiendo historial: N %» con una barra de avance
+  (`role="progressbar"`), «Historial completo».
+
+### Pruebas (resultado real)
+
+| Prueba                                             | Resultado                                                                                                                                                         |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm test` en `desktop/` (completo)                | **ok**: 118 archivos y **1144 pruebas** (antes 116 y 1110: +9 de `cloud.test.ts`, +23 de `stageN2Cloud.test.tsx`, +1 de navegación, +1 de `App.test.tsx`), 16.6 s |
+| `npx tsc --noEmit`                                 | **ok**                                                                                                                                                            |
+| `npm run build` (escribe `desktop/dist` del árbol) | **ok** (el aviso de siempre del tamaño del bloque)                                                                                                                |
+| `./scripts/dev.sh format` y `format-check`         | **ok** (`format` solo reacomodó 4 archivos míos)                                                                                                                  |
+
+`stageN2Cloud.test.tsx` cubre: sin vincular (el aviso antes de todo, la dirección prellenada, la casilla sin marcar no
+deja conectar ni con Intro, el cuerpo exacto `{address, link_code, notice_accepted: true, notice_version: '1'}`); la
+dirección vacía de producción; la clave normalizada y la mal formada sin `invoke`; otro entorno y `CLOUD_REJECTED` con
+su texto; vinculada al día; los nombres de `remote.link`; cargando historial (45 %, la barra, «3 envíos» y «1 envío»);
+sin conexión (por `pause` network/timeout/tls y por `remote_error` network/timeout) y otra pausa con el texto de la
+nube; cada aviso y su orden, el singular, la identidad; la nube cerró la vinculación; función no incluida (sin
+vincular y vinculada), en tolerancia y vencida; desconectar con la confirmación exacta (cancelar y confirmar),
+`CLOUD_UNREACHABLE` → «Desconectar solo en esta computadora» con `force: true`, `CLOUD_UNAVAILABLE` sin forzar y
+`CLOUD_REJECTED` solo dicho; «Empezar de nuevo el envío» escondido, su texto y su confirmación; la actualización cada
+30 s con temporizadores falsos, «Actualizar» y que deja de consultar al salir; el botón de Configuración y
+`canOpen` con y sin capacidad o permiso; y que ningún estado (ni «Soporte técnico» ni los diálogos) muestra «época»,
+«lote», «flujo», «cuarentena», códigos ni inglés.
+
+### Textos de la pantalla (para la guía de la Fase C)
+
+- Título: «Reportes en línea» — «Consulta los reportes de esta sucursal desde cualquier lugar con ADEL POS Cloud.»;
+  botón «Actualizar». Línea de la licencia: «En tu licencia: Incluido en el plan / Agregado activo hasta el … / No
+  incluido»; con «No incluido»: «Puedes conectar la sucursal desde ahora: los datos esperan en esta computadora y
+  empiezan a subir solos cuando tu licencia incluya Reportes en línea.».
+- **Sin vincular**: «Conectar esta sucursal»; el aviso (§1.2, tal cual); casilla «Entendido»; «Dirección de ADEL POS
+  Cloud» («Ya viene escrita: cámbiala solo si soporte te lo pide.» / «Escribe la dirección que te dio soporte.»);
+  «Clave de conexión» («La clave que te dan en ADEL POS Cloud: CLD y 12 letras y números. Dura 24 horas y sirve una sola
+  vez.» / «La clave tiene el formato correcto.» / «Faltan N caracteres.» / «La clave no usa U: revisa ese carácter.» /
+  «La clave empieza con CLD.» / «La clave tiene caracteres de más: son CLD y 12 letras y números.»); «Marca «Entendido»
+  para poder conectar.»; botón «Conectar». Al conectar: «Sucursal conectada a ADEL POS Cloud: Cuenta — Sucursal.».
+- **Vinculada**: «Estado de la conexión»; «Conectado a Cuenta — Sucursal» (o «Estaba conectado a …»); la línea: «Al
+  día: todo lo registrado ya está en ADEL POS Cloud.» / «Enviando los datos a ADEL POS Cloud.» / «No hay conexión con
+  ADEL POS Cloud. Los datos esperan y se enviarán solos.» / «ADEL POS Cloud no recibe datos en este momento. Los datos
+  esperan y se enviarán solos.» (o el texto de la nube) / «El envío está detenido.». Datos: «Función en la nube»
+  («Activa hasta el …», «Activa en su tolerancia, hasta el …», «No activa: venció el …», «No activa: la licencia
+  venció», «No activa: la licencia ya no está vigente», «No activa: la licencia no incluye Reportes en línea», «No
+  activa: la licencia no dice hasta cuándo incluye Reportes en línea», «No activa: la vigencia de Reportes en línea en
+  la licencia no es válida», «No activa: ADEL POS Cloud espera la licencia de esta computadora, que se le envía sola»,
+  «Sin respuesta de ADEL POS Cloud todavía»), «Última sincronización» (fecha y hora, o «Todavía ninguna»),
+  «Historial» («Preparando el historial para subirlo» / «Subiendo historial: N %» / «Historial completo»),
+  «Pendientes por enviar» («N envíos»). Con la función inactiva: «Los datos esperan en esta computadora y empiezan a
+  subir solos cuando la función esté activa.».
+- **Avisos**: «El envío está detenido» + el texto de Go o de la nube; «La fecha u hora de esta computadora está mal.
+  Corrígela para que tus reportes en línea sean correctos.»; «ADEL POS Cloud no pudo leer N registros de esta sucursal
+  — No es un error tuyo y no se perdió nada: los datos siguen guardados en esta computadora. Avisa a soporte.»; «Un
+  corte de control no cuadró — Los totales que tiene ADEL POS Cloud no coinciden con los de esta computadora (revisado
+  el …). Avisa a soporte.»; «El envío va retrasado — Hay una operación sin terminar en esta computadora desde el …: lo
+  que registró se enviará cuando termine. Si sigue así, avisa a soporte.».
+- **Desconectar**: botón «Desconectar»; diálogo «Desconectar esta sucursal» — «Dejarás de enviar datos. Los que ya
+  subieron se quedan en la nube. Para volver a conectar necesitarás una clave nueva.» — «Seguir conectado» /
+  «Desconectar»; resultado «Sucursal desconectada de ADEL POS Cloud. Los datos que ya subieron se quedan en la nube.»
+  (o «Sucursal desconectada. ADEL POS Cloud ya la tenía desconectada.»). Sin respuesta de la nube: diálogo «ADEL POS
+  Cloud no respondió» — el texto de Go y «Puedes desconectar solo en esta computadora: deja de enviar datos ahora, pero
+  en ADEL POS Cloud la sucursal seguirá apareciendo conectada. Para volver a conectar necesitarás una clave nueva.» —
+  «Desconectar solo en esta computadora»; resultado «Sucursal desconectada solo en esta computadora. En ADEL POS Cloud
+  seguirá apareciendo conectada.».
+- **Soporte técnico** («Solo si soporte te lo pide»): «Usa estas opciones solo si soporte te lo pide.», «Dirección de
+  ADEL POS Cloud», «Vuelve a enviar a ADEL POS Cloud todos los datos de esta sucursal, desde el principio. Solo se usa
+  si soporte lo pide.», botón «Empezar de nuevo el envío»; diálogo con «Solo hazlo si soporte te lo pidió. Todos los
+  datos de esta sucursal se vuelven a enviar a ADEL POS Cloud desde el principio, sin duplicarse; puede tardar un
+  rato.» — «No hacer nada» / «Empezar de nuevo el envío»; resultado «Se empezó de nuevo el envío: los datos de esta
+  sucursal se vuelven a enviar a ADEL POS Cloud.».
+- Conectada de nuevo después de que la nube la cerró: «Conectar de nuevo» — «Para volver a conectar esta sucursal
+  necesitas una clave de conexión nueva.».
+
+### Para la Fase B (Playwright)
+
+- Entrada: en «Configuración general», `getByRole('button', { name: 'Reportes en línea' })` (también la paleta).
+  Título `getByRole('heading', { name: 'Reportes en línea' })`; `getByRole('button', { name: 'Actualizar' })`.
+- Sin vincular: `getByRole('region', { name: 'Conectar esta sucursal' })` (o «Conectar de nuevo»); el aviso
+  `getByRole('note', { name: 'Aviso' })`; `getByRole('checkbox', { name: 'Entendido' })`; `getByLabel('Dirección de
+ADEL POS Cloud')` (viene con `https://cloud.sicrat.com`: para la nube local hay que **reemplazarla** con
+  `http://127.0.0.1:8720`); `getByLabel('Clave de conexión')` = `getByTestId('cloud-link-code')` (para `mask`);
+  `getByRole('button', { name: 'Conectar' })`, deshabilitado sin la casilla (mientras espera se llama «Conectando…»).
+- Vinculada: `getByRole('region', { name: 'Estado de la conexión' })` con `getByTestId('cloud-connected')`,
+  `cloud-summary`, `cloud-function`, `cloud-last-sync`, `cloud-history` («Subiendo historial: N %» → «Historial
+  completo»), `cloud-pending` (solo si hay); `getByRole('progressbar', { name: 'Avance del historial' })`; avisos en
+  `getByRole('region', { name: 'Avisos' })`, cada `li[data-kind]` (`stopped`, `identity`, `clock`, `unreadable`,
+  `checkpoint`, `delayed`); `getByTestId('cloud-license-line')`.
+- La pantalla se actualiza sola cada 30 s; para esperar «Historial completo» conviene pulsar «Actualizar» o esperar con
+  un plazo mayor de 30 s.
+- Desconectar: `getByRole('button', { name: 'Desconectar' })` → `getByRole('alertdialog', { name: 'Desconectar esta
+sucursal' })` → dentro del diálogo, botón «Desconectar» (afuera hay otro con el mismo nombre: usar el del diálogo).
+  Después vuelve la región «Conectar esta sucursal».
+- «Soporte técnico»: `getByRole('button', { name: /Soporte técnico/ })` (`aria-expanded`) y luego el botón «Empezar de
+  nuevo el envío».
+
+### Para el coordinador y A1
+
+- **Texto repetido en Go (N1)**: `cloudsync/view.go` `supportMessage` agrega « Contacta a soporte.» al `message` de la
+  nube, y los de `sequence_conflict`, `batch_id_conflict` y `epoch_superseded` (contrato 7.2) **ya terminan** en
+  «Contacta a soporte.»: la pantalla mostraría «… Contacta a soporte. Contacta a soporte.». React muestra
+  `stopped.message` tal cual (no lo corrige); la corrección es de una línea en Go (no agregarlo si el texto ya lo dice).
+  No toca el envío, solo el texto del estado.
+- Los nombres de las operaciones y la forma de `checkpoint` coinciden con lo que A1 dejó en `wt-a1` (`api.rs`
+  `26939591`, `view.go` `CheckpointView`), revisado leyendo, sin correr.
+
+### No comprobado
+
+- Contra Go real, Rust y la nube local: nada (fases B y D). Todo con `invoke` simulado.
+- WebKit: no. Una vista previa aislada (la pantalla con el transporte simulado, compilada con Vite fuera del
+  repositorio) se miró en Chromium a 1280 px en tema claro y oscuro; esas capturas no son de la aplicación y no van al
+  repositorio.
+- `license.rejected_reason` (la nube no aceptó la licencia) no se muestra: no está en la §1.3.
+
+---
+
+## Unión de la Fase A (coordinador, 10/12/2026)
+
+`etapa-n2-a1` (`81f88580`) y `etapa-n2-a2` (`f38e3939`) no comparten archivos (ensayo con `git merge-tree`); se fusionaron
+en `etapa-n2` con `--no-ff` (`32c3c2f5` y `ef6f3310`). El hallazgo de A2 sobre el texto de soporte repetido
+(`supportMessage` de `cloudsync/view.go`) lo corrigió A1 en `81f88580`.
+
+Pruebas sobre la rama fusionada (resultado real): `sync-metadata.mjs --check` y `./scripts/dev.sh format-check`
+aprobados; `go vet ./...` y `GOOS=windows GOARCH=amd64 go build ./...` aprobados; `go test -race` de `cloudsync/...`,
+`administration`, `database`, `cmd/ad-el-pos-server`, `apicontract`, `httpapi` y `product` aprobado; Vitest 118 archivos
+y 1 144 pruebas; `tsc --noEmit` aprobado; `cargo test --locked` 125 aprobadas y 4 ignoradas. Las de integración de Go ya
+se corrieron en la rama de A1 (el Go no cambió al unir).
+
+**Pausa pedida por el propietario** (10/12/2026): al cerrar la Fase A el trabajo se detiene antes de lanzar otra fase.
+Lo siguiente, cuando el propietario diga: la revisión independiente de N2-D3 y N2-D4 (encargo listo) y la Fase B en
+paralelo.
