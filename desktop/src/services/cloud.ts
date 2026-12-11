@@ -227,7 +227,8 @@ const offlineCodes = new Set(['network', 'timeout', 'tls']);
 
 export function cloudOffline(status: CloudStatus) {
   return (
-    offlineCodes.has(status.pause?.reason ?? '') || offlineCodes.has(status.remote_error?.code ?? '')
+    offlineCodes.has(status.pause?.reason ?? '') ||
+    offlineCodes.has(status.remote_error?.code ?? '')
   );
 }
 
@@ -302,7 +303,8 @@ export const cloudTexts = {
   unlinkConfirm:
     'Dejarás de enviar datos. Los que ya subieron se quedan en la nube. Para volver a conectar necesitarás una clave nueva.',
   keepLinked: 'Seguir conectado',
-  unlinked: 'Sucursal desconectada de ADEL POS Cloud. Los datos que ya subieron se quedan en la nube.',
+  unlinked:
+    'Sucursal desconectada de ADEL POS Cloud. Los datos que ya subieron se quedan en la nube.',
   unlinkedAlready: 'Sucursal desconectada. ADEL POS Cloud ya la tenía desconectada.',
   unlinkFailed: 'No se pudo desconectar la sucursal.',
   forceTitle: 'ADEL POS Cloud no respondió',
@@ -408,7 +410,8 @@ export function cloudSummary(status: CloudStatus): { tone: CloudTone; text: stri
   return { tone: 'good', text: cloudTexts.upToDate };
 }
 
-export type CloudNoticeKind = 'stopped' | 'identity' | 'clock' | 'unreadable' | 'checkpoint' | 'delayed';
+export type CloudNoticeKind =
+  'stopped' | 'identity' | 'clock' | 'unreadable' | 'checkpoint' | 'delayed';
 
 export interface CloudNotice {
   kind: CloudNoticeKind;

@@ -308,9 +308,7 @@ function statusSection() {
 
 // El dato de una fila «dt / dd» de la sección.
 function fact(section: HTMLElement, term: string) {
-  const dt = Array.from(section.querySelectorAll('dt')).find(
-    (element) => textOf(element) === term,
-  );
+  const dt = Array.from(section.querySelectorAll('dt')).find((element) => textOf(element) === term);
   return dt ? textOf(dt.nextElementSibling) : null;
 }
 
@@ -435,10 +433,15 @@ describe('sin vincular (§1.2)', () => {
   });
 
   it('otro entorno y los rechazos de la nube se dicen con su texto, sin perder la clave escrita', async () => {
-    replies.cloud_link = rejection(409, 'CLOUD_OTHER_ENVIRONMENT', 'Esta dirección es de otro entorno.', {
-      cloud_environment: 'production',
-      license_environment: 'test',
-    });
+    replies.cloud_link = rejection(
+      409,
+      'CLOUD_OTHER_ENVIRONMENT',
+      'Esta dirección es de otro entorno.',
+      {
+        cloud_environment: 'production',
+        license_environment: 'test',
+      },
+    );
     await renderCloud();
     const section = linkSection();
     fireEvent.click(within(section).getByRole('checkbox', { name: 'Entendido' }));
@@ -516,7 +519,8 @@ describe('vinculada (§1.3)', () => {
   });
 
   it('sin conexión: «No hay conexión con ADEL POS Cloud…» por la pausa o por la consulta a la nube', async () => {
-    const offlineText = 'No hay conexión con ADEL POS Cloud. Los datos esperan y se enviarán solos.';
+    const offlineText =
+      'No hay conexión con ADEL POS Cloud. Los datos esperan y se enviarán solos.';
     show(offline);
     await renderCloud();
     expect(textOf(screen.getByTestId('cloud-summary'))).toBe(offlineText);
@@ -723,7 +727,11 @@ describe('desconectar (§1.3 y N2-D9)', () => {
 
   it('se puede no forzar, y los demás rechazos solo se dicen', async () => {
     show(upToDate);
-    replies.cloud_unlink = rejection(503, 'CLOUD_UNAVAILABLE', 'ADEL POS Cloud no está disponible en este momento.');
+    replies.cloud_unlink = rejection(
+      503,
+      'CLOUD_UNAVAILABLE',
+      'ADEL POS Cloud no está disponible en este momento.',
+    );
     await renderCloud();
     fireEvent.click(within(statusSection()).getByRole('button', { name: 'Desconectar' }));
     let dialog = await screen.findByRole('alertdialog', { name: 'Desconectar esta sucursal' });
@@ -777,7 +785,9 @@ describe('«Empezar de nuevo el envío» (§1.3)', () => {
     await screen.findByText(
       'Se empezó de nuevo el envío: los datos de esta sucursal se vuelven a enviar a ADEL POS Cloud.',
     );
-    await waitFor(() => expect(fact(statusSection(), 'Historial')).toBe('Subiendo historial: 45 %'));
+    await waitFor(() =>
+      expect(fact(statusSection(), 'Historial')).toBe('Subiendo historial: 45 %'),
+    );
   });
 
   it('sin vincular no existe', async () => {
