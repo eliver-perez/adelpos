@@ -54,6 +54,11 @@ export type Operation =
   | 'license_deactivate'
   | 'license_identity_regenerate'
   | 'license_time_check'
+  // Etapa N2 (N2-D5): «Reportes en línea» (services/cloud.ts), las rutas cloud/* de la N1 con su plazo propio en Rust.
+  | 'cloud_status'
+  | 'cloud_link'
+  | 'cloud_unlink'
+  | 'cloud_new_epoch'
   | 'restaurant_draft_preview'
   | 'setup_status'
   // Etapa 9G (§5.1): versión del servidor, para avisar si es más viejo de lo que necesita la aplicación.
