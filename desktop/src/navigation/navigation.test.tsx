@@ -212,6 +212,21 @@ describe('registro de secciones', () => {
     ]);
   });
 
+  it('«Reportes en línea» no es mosaico: se abre desde Configuración, junto a «Licencia» (etapa N2)', () => {
+    for (const parent of ['administration', 'system', 'settings'] as ScreenID[]) {
+      expect(tilesOf(parent, [...administrator, 'cloud.manage']).map((entry) => entry.id)).not.toContain(
+        'cloud',
+      );
+    }
+    expect(breadcrumbOf('cloud').map((entry) => entry.label)).toEqual([
+      'Administración',
+      'Sistema',
+      'Configuración',
+      'Reportes en línea',
+    ]);
+    expect(barHighlight('cloud')).toBe('administration');
+  });
+
   it('resalta Administración en sus pantallas y ninguna sección en las del usuario', () => {
     expect(barHighlight('devices')).toBe('administration');
     expect(barHighlight('status')).toBe('administration');
