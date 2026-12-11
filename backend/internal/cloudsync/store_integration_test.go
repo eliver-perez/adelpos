@@ -81,7 +81,7 @@ func TestPostgresStoreAndLock(t *testing.T) {
 		LiveStoppedCode: "sequence_conflict", StoppedEpoch: "epoca-de-la-parada", Cloud: []byte(`{"active":true,"reason":"active"}`),
 		ClockWarning: true, QuarantinedRecords: 2, LicenseDeliveredSHA256: strings.Repeat("a", 64),
 		LicenseRejectedSHA256: strings.Repeat("b", 64), LicenseRejectedReason: "stale_revision",
-		CheckpointID: checkpointA, CheckpointResult: CheckpointMismatch, CheckpointAt: &later,
+		CheckpointID: checkpointA, CheckpointResult: CheckpointMismatch, CheckpointAt: &later, CheckpointEpoch: "epoca-del-corte",
 	}
 	if err := store.Save(ctx, saved); err != nil {
 		t.Fatal(err)
@@ -93,7 +93,8 @@ func TestPostgresStoreAndLock(t *testing.T) {
 		loaded.StoppedEpoch != "epoca-de-la-parada" || !loaded.ClockWarning || loaded.QuarantinedRecords != 2 ||
 		loaded.LicenseDeliveredSHA256 != strings.Repeat("a", 64) || loaded.LicenseRejectedSHA256 != strings.Repeat("b", 64) ||
 		loaded.LicenseRejectedReason != "stale_revision" || !strings.Contains(string(loaded.Cloud), `"active": true`) ||
-		loaded.CheckpointID != checkpointA || loaded.CheckpointResult != CheckpointMismatch || !loaded.CheckpointAt.Equal(later) {
+		loaded.CheckpointID != checkpointA || loaded.CheckpointResult != CheckpointMismatch || !loaded.CheckpointAt.Equal(later) ||
+		loaded.CheckpointEpoch != "epoca-del-corte" {
 		t.Fatalf("estado guardado: %+v %v", loaded, err)
 	}
 	// Etapa N2 (N2-D3): el corte comparado va completo o no va (la restricción de la 0034); un Save que lo rompiera no
@@ -108,6 +109,16 @@ func TestPostgresStoreAndLock(t *testing.T) {
 	if err := store.Save(ctx, broken); err == nil {
 		t.Fatal("se guardó un corte not_compared")
 	}
+	broken = saved
+	broken.CheckpointEpoch = ""
+	if err := store.Save(ctx, broken); err == nil {
+		t.Fatal("se guardó un corte sin su época")
+	}
+	broken = saved
+	broken.CheckpointEpoch = "época con espacios"
+	if err := store.Save(ctx, broken); err == nil {
+		t.Fatal("se guardó un corte con una época inválida")
+	}
 	if again, err := store.Load(ctx); err != nil || again.CheckpointID != checkpointA || again.RetryAttempts != 3 {
 		t.Fatalf("un Save rechazado cambió el estado: %+v %v", again, err)
 	}
@@ -116,7 +127,7 @@ func TestPostgresStoreAndLock(t *testing.T) {
 	}
 	if cleared, _ := store.Load(ctx); cleared.PausedUntil != nil || cleared.Cloud != nil || cleared.LastErrorCode != "" ||
 		cleared.StoppedEpoch != "" || cleared.LastContactAt != nil || cleared.CheckpointID != "" ||
-		cleared.CheckpointResult != "" || cleared.CheckpointAt != nil {
+		cleared.CheckpointResult != "" || cleared.CheckpointAt != nil || cleared.CheckpointEpoch != "" {
 		t.Fatalf("estado limpio: %+v", cleared)
 	}
 	var lastAccepted time.Time
@@ -257,9 +268,10 @@ func TestSlowCloudNeverDelaysASale(t *testing.T) {
 	}
 }
 
-// Etapa N2 (N2-D3), contra PostgreSQL: el último corte comparado se guarda en app.cloud_state (sección «Fase A» de la
-// 0034) con el 200 del lote, lo lee un servidor que vuelve a arrancar, un match posterior lo reemplaza y desconectar lo
-// vacía. Lo escribe el estado propio en su transacción corta del pool propio, con el ciclo ya terminado.
+// Etapa N2 (N2-D3, con las correcciones R-1 y R-2 de la revisión), contra PostgreSQL: el último corte comparado se
+// guarda en app.cloud_state (sección «Fase A» de la 0034) con su época, antes de sacar el lote de la cola; lo lee un
+// servidor que vuelve a arrancar; un match de la misma época no lo quita y uno de la época nueva sí; desconectar lo
+// vacía. Lo escribe el estado propio en su transacción corta del pool propio.
 func TestCheckpointInTheDatabase(t *testing.T) {
 	shared := integrationPool(t)
 	ctx := context.Background()
@@ -276,18 +288,22 @@ func TestCheckpointInTheDatabase(t *testing.T) {
 	h.service = newService()
 	h.link()
 	h.engine.SetHistoryComplete(true)
-	row := func() (string, string, *time.Time) {
+	type savedCheckpoint struct {
+		id, result, epoch string
+		at                *time.Time
+	}
+	row := func() savedCheckpoint {
 		t.Helper()
-		var id, result *string
+		var id, result, epoch *string
 		var at *time.Time
-		if err := shared.QueryRow(ctx, `SELECT compared_checkpoint_id::text, compared_checkpoint_result, compared_checkpoint_at
-            FROM app.cloud_state`).Scan(&id, &result, &at); err != nil {
+		if err := shared.QueryRow(ctx, `SELECT compared_checkpoint_id::text, compared_checkpoint_result, compared_checkpoint_at,
+            compared_checkpoint_epoch FROM app.cloud_state`).Scan(&id, &result, &at, &epoch); err != nil {
 			t.Fatal(err)
 		}
-		if id == nil || result == nil {
-			return "", "", at
+		if id == nil || result == nil || epoch == nil {
+			return savedCheckpoint{at: at}
 		}
-		return *id, *result, at
+		return savedCheckpoint{id: *id, result: *result, epoch: *epoch, at: at}
 	}
 	send := func(checkpoint cloudtest.Checkpoint) {
 		t.Helper()
@@ -300,13 +316,15 @@ func TestCheckpointInTheDatabase(t *testing.T) {
 			t.Fatalf("no salió el lote: %v", h.engine.Calls())
 		}
 	}
-	if id, result, at := row(); id != "" || result != "" || at != nil {
-		t.Fatalf("recién vinculada: %q %q %v", id, result, at)
+	if saved := row(); saved.id != "" || saved.result != "" || saved.at != nil {
+		t.Fatalf("recién vinculada: %+v", saved)
 	}
+	firstEpoch := h.engineEpoch()
 	mismatchAt := h.clock.Now()
 	send(cloudtest.Checkpoint{ID: checkpointA, Result: CheckpointMismatch})
-	if id, result, at := row(); id != checkpointA || result != CheckpointMismatch || at == nil || !at.Equal(mismatchAt) {
-		t.Fatalf("mismatch en la base: %q %q %v", id, result, at)
+	if saved := row(); saved.id != checkpointA || saved.result != CheckpointMismatch || saved.at == nil ||
+		!saved.at.Equal(mismatchAt) || saved.epoch != firstEpoch {
+		t.Fatalf("mismatch en la base: %+v", saved)
 	}
 	// Otro arranque del servidor lo lee de la base.
 	h.service = newService()
@@ -315,17 +333,32 @@ func TestCheckpointInTheDatabase(t *testing.T) {
 		view.Checkpoint.At != contract.FormatInstant(mismatchAt) {
 		t.Fatalf("después de reiniciar: %+v %v", view.Checkpoint, err)
 	}
+	// Un match de la misma época no lo quita (R-1).
+	h.clock.Advance(time.Minute)
+	send(cloudtest.Checkpoint{ID: checkpointC, Result: CheckpointMatch})
+	if saved := row(); saved.id != checkpointA || saved.result != CheckpointMismatch || !saved.at.Equal(mismatchAt) {
+		t.Fatalf("un match de la misma época quitó el mismatch: %+v", saved)
+	}
+	// La época nueva por soporte: su primer resultado lo reemplaza.
+	if _, err := h.service.NewEpoch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.engine.SetHistoryComplete(true)
+	if saved := row(); saved.result != CheckpointMismatch {
+		t.Fatalf("la época nueva quitó el mismatch antes de un resultado: %+v", saved)
+	}
 	h.clock.Advance(time.Minute)
 	matchAt := h.clock.Now()
 	send(cloudtest.Checkpoint{ID: checkpointC, Result: CheckpointMatch})
-	if id, result, at := row(); id != checkpointC || result != CheckpointMatch || at == nil || !at.Equal(matchAt) {
-		t.Fatalf("match en la base: %q %q %v", id, result, at)
+	if saved := row(); saved.id != checkpointC || saved.result != CheckpointMatch || saved.at == nil || !saved.at.Equal(matchAt) ||
+		saved.epoch != h.engineEpoch() || saved.epoch == firstEpoch {
+		t.Fatalf("match de la época nueva en la base: %+v", saved)
 	}
 	if _, err := h.service.Unlink(ctx, false); err != nil {
 		t.Fatal(err)
 	}
-	if id, result, at := row(); id != "" || result != "" || at != nil {
-		t.Fatalf("después de desconectar: %q %q %v", id, result, at)
+	if saved := row(); saved.id != "" || saved.result != "" || saved.epoch != "" || saved.at != nil {
+		t.Fatalf("después de desconectar: %+v", saved)
 	}
 	h.noFailures()
 }

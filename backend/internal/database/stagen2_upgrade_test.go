@@ -19,7 +19,7 @@ import (
 // Etapa N2 (Fase A, N2-D3): actualización desde el esquema 33 con lo que dejó la 0.20.0 (los datos de la prueba de la
 // K1.1, de la M1 y de la L2, sus renglones de la tabla de salida, y una sucursal vinculada con su estado del envío, una
 // pausa y un lote pendiente). La sección «Fase A» de la 0034 solo agrega a la fila de app.cloud_state el último corte de
-// control comparado, vacío, con sus restricciones; ninguna fila de ninguna tabla existente cambia (tampoco la del
+// control comparado (con su época), vacío, con sus restricciones; ninguna fila de ninguna tabla existente cambia (tampoco la del
 // estado). Es repetible y deja la base vacía.
 func TestStageN2Upgrade(t *testing.T) {
 	dsn := os.Getenv("ADEL_TEST_DATABASE_URL")
@@ -100,47 +100,49 @@ INSERT INTO app.cloud_batches(stream,sequence,batch_id,epoch,body,outbox_positio
     VALUES ('live',4,'88888888-8888-4888-8888-0000000000a4','epoca-0-20-0','\x7b7d','{}',1);
 `
 
-// checkStageN2PhaseA: la sección «Fase A» agrega a cloud_state exactamente las tres columnas del corte comparado
-// (compared_checkpoint_id, _result y _at), vacías en la fila que ya existía, que van juntas, con un resultado match o
-// mismatch y un id UUID.
+// checkStageN2PhaseA: la sección «Fase A» agrega a cloud_state exactamente las cuatro columnas del corte comparado
+// (compared_checkpoint_id, _result, _at y _epoch), vacías en la fila que ya existía, que van juntas, con un resultado
+// match o mismatch, un id UUID y una época con la forma del contrato.
 func checkStageN2PhaseA(ctx context.Context, t *testing.T, pool *pgxpool.Pool, columnsBefore string) {
 	t.Helper()
 	var added string
 	if err := pool.QueryRow(ctx, `SELECT string_agg(column_name::text || ':' || data_type, ',' ORDER BY column_name)
         FROM information_schema.columns WHERE table_schema='app' AND table_name='cloud_state'
             AND NOT (column_name = ANY(string_to_array($1, ',')))`, columnsBefore).Scan(&added); err != nil ||
-		added != "compared_checkpoint_at:timestamp with time zone,compared_checkpoint_id:uuid,compared_checkpoint_result:text" {
+		added != "compared_checkpoint_at:timestamp with time zone,compared_checkpoint_epoch:text,compared_checkpoint_id:uuid,"+
+			"compared_checkpoint_result:text" {
 		t.Fatalf("columnas nuevas de cloud_state: %q %v", added, err)
 	}
 	var empty bool
 	if err := pool.QueryRow(ctx, `SELECT compared_checkpoint_id IS NULL AND compared_checkpoint_result IS NULL
-            AND compared_checkpoint_at IS NULL FROM app.cloud_state`).Scan(&empty); err != nil || !empty {
+            AND compared_checkpoint_at IS NULL AND compared_checkpoint_epoch IS NULL FROM app.cloud_state`).Scan(&empty); err != nil || !empty {
 		t.Fatalf("el corte comparado nace vacío: %v %v", empty, err)
 	}
 	const id = "'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'"
+	const full = "UPDATE app.cloud_state SET compared_checkpoint_id=" + id +
+		",compared_checkpoint_result='mismatch',compared_checkpoint_at=now(),compared_checkpoint_epoch='epoca-1'"
 	for name, statement := range map[string]string{
-		"un resultado desconocido": "UPDATE app.cloud_state SET compared_checkpoint_id=" + id +
-			",compared_checkpoint_result='not_compared',compared_checkpoint_at=now()",
+		"un resultado desconocido":    strings.Replace(full, "'mismatch'", "'not_compared'", 1),
 		"un resultado sin id ni hora": "UPDATE app.cloud_state SET compared_checkpoint_result='mismatch'",
 		"un id sin resultado":         "UPDATE app.cloud_state SET compared_checkpoint_id=" + id,
 		"una hora sin resultado":      "UPDATE app.cloud_state SET compared_checkpoint_at=now()",
-		"sin hora": "UPDATE app.cloud_state SET compared_checkpoint_id=" + id +
-			",compared_checkpoint_result='mismatch'",
-		"un id que no es UUID": "UPDATE app.cloud_state SET compared_checkpoint_id='corte-1'," +
-			"compared_checkpoint_result='mismatch',compared_checkpoint_at=now()",
+		"una época sin resultado":     "UPDATE app.cloud_state SET compared_checkpoint_epoch='epoca-1'",
+		"sin hora":                    strings.Replace(full, ",compared_checkpoint_at=now()", "", 1),
+		"sin época":                   strings.Replace(full, ",compared_checkpoint_epoch='epoca-1'", "", 1),
+		"un id que no es UUID":        strings.Replace(full, id, "'corte-1'", 1),
+		"una época inválida":          strings.Replace(full, "'epoca-1'", "'época con espacios'", 1),
 	} {
 		if _, err := pool.Exec(ctx, statement); err == nil {
 			t.Fatalf("cloud_state acepta %s", name)
 		}
 	}
 	for _, result := range []string{"mismatch", "match"} {
-		if _, err := pool.Exec(ctx, "UPDATE app.cloud_state SET compared_checkpoint_id="+id+
-			",compared_checkpoint_result=$1,compared_checkpoint_at=now()", result); err != nil {
+		if _, err := pool.Exec(ctx, strings.Replace(full, "'mismatch'", "$1", 1), result); err != nil {
 			t.Fatalf("un corte %s: %v", result, err)
 		}
 	}
 	if _, err := pool.Exec(ctx, `UPDATE app.cloud_state SET compared_checkpoint_id=NULL,compared_checkpoint_result=NULL,
-        compared_checkpoint_at=NULL`); err != nil {
+        compared_checkpoint_at=NULL,compared_checkpoint_epoch=NULL`); err != nil {
 		t.Fatal(err)
 	}
 }
