@@ -1,12 +1,14 @@
 # Envío a ADEL POS Cloud · cómo está hecho
 
-Qué hace AD-EL POS 0.20.0 (esquema 33) para enviar sus datos a ADEL POS Cloud, el servicio donde el dueño consulta sus
-reportes en línea: cómo está construido el envío, qué decidió AD-EL POS en lo que el contrato le deja decidir, cómo se
-prueba y dónde quedó en el código cada cambio que AD-EL POS propuso al contrato. Es para quien mantenga AD-EL POS. Lo
-construyó la etapa N1; la pantalla «Reportes en línea», la prueba contra `cloud.sicrat.com` y el `.pkg` son de la N2,
-que agregó al envío el último corte de control comparado en el estado (migración 0034, esquema 34; §7 y §8) y la
-excepción de la guarda de red para esa prueba (`ADEL_CLOUD_ALLOW_REMOTE`, §8). Las decisiones `N2-…` están en el
-[avance de la N2](../ETAPA_N2_AVANCE.md).
+Qué hace AD-EL POS desde la 0.20.0 (esquema 33) para enviar sus datos a ADEL POS Cloud, el servicio donde el dueño
+consulta sus reportes en línea: cómo está construido el envío, qué decidió AD-EL POS en lo que el contrato le deja
+decidir, cómo se prueba y dónde quedó en el código cada cambio que AD-EL POS propuso al contrato. Es para quien mantenga
+AD-EL POS. Lo construyó la etapa N1; la pantalla «Reportes en línea», la prueba contra `cloud.sicrat.com` y el `.pkg`
+son de la N2 (servidor 0.21.0 al terminar la etapa), que agregó al envío el último corte de control comparado en el
+estado (migración 0034, esquema 34; §7 y §8) y la excepción de la guarda de red para esa prueba
+(`ADEL_CLOUD_ALLOW_REMOTE`, §8), y a las rutas la versión del aviso aceptado (`notice_version`, §10). Las decisiones
+`N2-…` están en el [avance de la N2](../ETAPA_N2_AVANCE.md); lo que ve el dueño, en su guía
+[REPORTES_EN_LINEA.md](../REPORTES_EN_LINEA.md).
 
 **Manda el contrato.** Las reglas están en el
 [contrato de la nube v1.0.0](../../contracts/nube/v1/CONTRATO_NUBE_ADEL_POS.md), copiado sin cambios de la etiqueta
@@ -24,7 +26,8 @@ sección.
 ## 1. Quién hace qué
 
 - **Solo el servidor Go de la computadora principal envía.** Las terminales de escritorio y Android no hablan con la
-  nube ni tienen la llave. La pantalla del escritorio (N2) solo mostrará lo que responden las rutas `cloud/*`.
+  nube ni tienen la llave. La pantalla del escritorio (Configuración › Reportes en línea, etapa N2) solo muestra lo que
+  responden las rutas `cloud/*` (§10).
 - **El envío nunca toca una venta.** Una venta solo inserta renglones en la tabla de salida con sus disparadores, dentro
   de su propia transacción y con los candados que ya tenía. Todo lo demás (leer, armar, firmar, enviar, borrar) lo hace
   un trabajo en segundo plano con su propio pool de conexiones. Si la nube no responde, el restaurante no se entera:
@@ -33,22 +36,24 @@ sección.
 
 ### Las piezas
 
-| Dónde                                                                                | Qué hace                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `contracts/nube/v1/`, `contracts/nube/ORIGEN.md`, `docs/nube/INTEGRACION.md`         | El contrato, sus esquemas, vectores y referencia en Go, y la guía, copiados sin cambios de la etiqueta `v1.0.0`. Están en `.prettierignore` y `.editorconfig`                                                                                                                                                                                                                                                                       |
-| `backend/internal/cloudsync/contract/`                                               | `record-types.json` embebido (`recordtypes.go`; la copia la escribe `scripts/sync-metadata.mjs` byte por byte y `--check` la vigila), el serializador único de lista blanca (`serializer.go`, `values.go`), los formatos (`encoding.go`, `decimal.go`), el sobre (`batch.go`), la revisión de un registro como la hace la nube (`check.go`), los mensajes firmados (`messages.go`), la clave (`linkcode.go`) y la hora (`clock.go`) |
-| `backend/internal/licensing/cloudsign.go`, `cloudlicense.go`                         | `(*Manager).SignCloud` y `CloudIdentity` (la firma, §8 de este documento); `CloudLicense` (la licencia vigente del gestor) y `OnLicenseAccepted` (el aviso de cada revisión nueva)                                                                                                                                                                                                                                                  |
-| `backend/migrations/0033_nube_envio.sql`                                             | La única migración de la etapa, con una sección por fase (B, C, E y G): la tabla de salida, sus 7 funciones y 97 disparadores en 42 tablas, el estado, la cola de lotes, la historia de las cancelaciones y el permiso `cloud.manage`                                                                                                                                                                                               |
-| `backend/internal/operations/cancellation_lines.go`                                  | La fila de la historia de cada cancelación, que escriben `cancellations.go` (`item.cancelled`), `amendments.go` (`item.modified`) y `account_cancellation.go` (`account.cancelled`); `reports/cancellations.go` (`changedPlaceSQL`) toma de ahí la mesa de «Modificaciones de cantidades»                                                                                                                                           |
-| `backend/internal/cloudsync/epoch/`                                                  | `Compute` (la época) y `RenewSeed` (una semilla nueva). Pequeño y sin ciclos: lo usan el motor y la importación del historial (`legacyimport/write.go`)                                                                                                                                                                                                                                                                             |
-| `backend/internal/cloudsync/engine/`                                                 | El motor: el estado y la época (`state.go`), `live` (`live.go`), la carga inicial (`history.go`) y la cola (`queue.go`). No llama a la red ni firma                                                                                                                                                                                                                                                                                 |
-| `backend/internal/cloudsync/records/`                                                | Los tres registros que arma el punto de venta: `unit_cancellation` (`cancellations.go`), `open_accounts` (`open_accounts.go`), `ledger_checkpoint` (`checkpoint.go`) y cuándo toca cada corte (`schedule.go`). Solo leen con la transacción que reciben                                                                                                                                                                             |
-| `backend/internal/cloudsync/client/`                                                 | El cliente HTTP del contrato: salud, desafío, vincular, estado, `PUT /license`, lotes con gzip y desvincular, firmado con `SignCloud`; la dirección por compilación (`address*.go`)                                                                                                                                                                                                                                                 |
-| `backend/internal/cloudsync/` (`service.go`, `worker.go`, `react.go`, `store.go`, …) | El trabajo de envío (ciclo, candado, pool propio), la tabla de respuestas, el estado propio, la entrega de la licencia, vincular, desconectar, la época nueva por soporte, el estado para la pantalla (`view.go`) y `cloud-link.json` (`linkfile.go`)                                                                                                                                                                               |
-| `backend/internal/cloudsync/engineapi/`, `realengine.go`                             | La interfaz del motor que usa el trabajo (N1-E-D1) y el adaptador del motor real (`cloudsync.NewEngine`)                                                                                                                                                                                                                                                                                                                            |
-| `backend/internal/cloudsync/cloudsynctest/`, `cloudtest/`                            | Solo pruebas: el motor simulado y la nube simulada (en loopback; verifica cada desafío y cada firma). No entran en el binario del servidor                                                                                                                                                                                                                                                                                          |
-| `backend/internal/administration/cloud.go`                                           | Las rutas `cloud/*`. El permiso está en `permissions.go` y `permission_catalog_entries.go`; la clase de la licencia en `licensing/operations.go`; la capacidad `cloud-link-v1` en `httpapi/router.go`                                                                                                                                                                                                                               |
-| `backend/cmd/ad-el-pos-server/cloud.go` (+ `main.go`)                                | El pool propio, el motor real y el trabajo en `serveHTTP` (en `serve` y en el `host` de macOS y Windows), que se espera al apagar                                                                                                                                                                                                                                                                                                   |
+| Dónde                                                                                       | Qué hace                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contracts/nube/v1/`, `contracts/nube/ORIGEN.md`, `docs/nube/INTEGRACION.md`                | El contrato, sus esquemas, vectores y referencia en Go, y la guía, copiados sin cambios de la etiqueta `v1.0.0`. Están en `.prettierignore` y `.editorconfig`                                                                                                                                                                                                                                                                       |
+| `backend/internal/cloudsync/contract/`                                                      | `record-types.json` embebido (`recordtypes.go`; la copia la escribe `scripts/sync-metadata.mjs` byte por byte y `--check` la vigila), el serializador único de lista blanca (`serializer.go`, `values.go`), los formatos (`encoding.go`, `decimal.go`), el sobre (`batch.go`), la revisión de un registro como la hace la nube (`check.go`), los mensajes firmados (`messages.go`), la clave (`linkcode.go`) y la hora (`clock.go`) |
+| `backend/internal/licensing/cloudsign.go`, `cloudlicense.go`                                | `(*Manager).SignCloud` y `CloudIdentity` (la firma, §8 de este documento); `CloudLicense` (la licencia vigente del gestor) y `OnLicenseAccepted` (el aviso de cada revisión nueva)                                                                                                                                                                                                                                                  |
+| `backend/migrations/0033_nube_envio.sql`                                                    | La única migración de la etapa, con una sección por fase (B, C, E y G): la tabla de salida, sus 7 funciones y 97 disparadores en 42 tablas, el estado, la cola de lotes, la historia de las cancelaciones y el permiso `cloud.manage`                                                                                                                                                                                               |
+| `backend/migrations/0034_nube_pantalla.sql`                                                 | Etapa N2, sección «Fase A»: las cuatro columnas del último corte de control comparado en `app.cloud_state` (§7), que aceptan vacío, con sus `CHECK` (el resultado, la forma de la época y «las cuatro o ninguna»). Solo agrega                                                                                                                                                                                                      |
+| `backend/internal/operations/cancellation_lines.go`                                         | La fila de la historia de cada cancelación, que escriben `cancellations.go` (`item.cancelled`), `amendments.go` (`item.modified`) y `account_cancellation.go` (`account.cancelled`); `reports/cancellations.go` (`changedPlaceSQL`) toma de ahí la mesa de «Modificaciones de cantidades»                                                                                                                                           |
+| `backend/internal/cloudsync/epoch/`                                                         | `Compute` (la época) y `RenewSeed` (una semilla nueva). Pequeño y sin ciclos: lo usan el motor y la importación del historial (`legacyimport/write.go`)                                                                                                                                                                                                                                                                             |
+| `backend/internal/cloudsync/engine/`                                                        | El motor: el estado y la época (`state.go`), `live` (`live.go`), la carga inicial (`history.go`) y la cola (`queue.go`). No llama a la red ni firma                                                                                                                                                                                                                                                                                 |
+| `backend/internal/cloudsync/records/`                                                       | Los tres registros que arma el punto de venta: `unit_cancellation` (`cancellations.go`), `open_accounts` (`open_accounts.go`), `ledger_checkpoint` (`checkpoint.go`) y cuándo toca cada corte (`schedule.go`). Solo leen con la transacción que reciben                                                                                                                                                                             |
+| `backend/internal/cloudsync/client/`                                                        | El cliente HTTP del contrato: salud, desafío, vincular, estado, `PUT /license`, lotes con gzip y desvincular, firmado con `SignCloud`; la dirección por compilación (`address*.go`)                                                                                                                                                                                                                                                 |
+| `backend/internal/cloudsync/` (`service.go`, `worker.go`, `react.go`, `store.go`, …)        | El trabajo de envío (ciclo, candado, pool propio), la tabla de respuestas, el estado propio, la entrega de la licencia, vincular, desconectar, la época nueva por soporte, el estado para la pantalla (`view.go`) y `cloud-link.json` (`linkfile.go`)                                                                                                                                                                               |
+| `backend/internal/cloudsync/engineapi/`, `realengine.go`                                    | La interfaz del motor que usa el trabajo (N1-E-D1) y el adaptador del motor real (`cloudsync.NewEngine`)                                                                                                                                                                                                                                                                                                                            |
+| `backend/internal/cloudsync/cloudsynctest/`, `cloudtest/`                                   | Solo pruebas: el motor simulado y la nube simulada (en loopback; verifica cada desafío y cada firma). No entran en el binario del servidor                                                                                                                                                                                                                                                                                          |
+| `backend/internal/administration/cloud.go`                                                  | Las rutas `cloud/*`. El permiso está en `permissions.go` y `permission_catalog_entries.go`; la clase de la licencia en `licensing/operations.go`; la capacidad `cloud-link-v1` en `httpapi/router.go`                                                                                                                                                                                                                               |
+| `backend/cmd/ad-el-pos-server/cloud.go` (+ `main.go`)                                       | El pool propio, el motor real y el trabajo en `serveHTTP` (en `serve` y en el `host` de macOS y Windows), que se espera al apagar                                                                                                                                                                                                                                                                                                   |
+| `desktop/src/pages/cloud/`, `desktop/src/services/cloud.ts`, `desktop/src-tauri/src/api.rs` | La pantalla Configuración › Reportes en línea (etapa N2): solo lee y muestra el estado y llama a las cuatro rutas; todos sus textos y el aviso con su versión en `services/cloud.ts`; Rust las tiene en su lista cerrada con un plazo de 155 s (§10)                                                                                                                                                                                |
 
 ### Dónde se guarda
 
@@ -300,6 +305,13 @@ falla, queda en la bitácora y el guardado del final del ciclo lo vuelve a inten
 igual (lo registra, `cloud_checkpoint_mismatch`, y soporte ve la alerta `control_mismatch` en la nube); la pantalla lo
 lee en `checkpoint` de `GET cloud/status` y avisa «Avisa a soporte».
 
+**La consecuencia aceptada** (revisión N2, R-6): dentro de una época, un `mismatch` también puede dejar de serlo (una
+cuarentena que se resuelve con una versión válida del mismo registro, contrato 8.6, o un renglón que vuelve a viajar al
+cambiar otra vez), y los cortes siguientes cuadran; aun así el aviso se queda hasta una época posterior o hasta
+desconectar. La salida de soporte es «Empezar de nuevo el envío» (`POST cloud/new-epoch`), que vuelve a subir todo. La
+guía del dueño lo dice ([REPORTES_EN_LINEA.md](../REPORTES_EN_LINEA.md), «Un corte de control que no cuadró»). Afinarlo
+(que un `match` quite un `mismatch` del mismo tipo de corte) exigiría guardar el tipo, que hoy solo conoce el motor.
+
 ---
 
 ## 8. El trabajo de envío
@@ -440,7 +452,17 @@ El detalle (cuerpos, respuestas, códigos y auditoría) está en [API_V1.md](../
   error, 10 s o su `Retry-After` hasta un minuto), en la memoria del proceso y por vinculación y época, con su hora en
   `remote_checked_at`. Una sola consulta a la vez: las llamadas que llegan mientras tanto esperan la misma. Vincular,
   desconectar y la época nueva la olvidan. Lo local se lee siempre, y `cloud` y `clock` son los de la respuesta más
-  reciente (la del trabajo o la de la consulta).
+  reciente (la del trabajo o la de la consulta). La pantalla de la N2 lo pide al abrirse, cada 30 s mientras está abierta
+  y con «Actualizar» (N2-D6).
+- **El aviso aceptado** (etapa N2, N2-D2): `POST cloud/link` exige `notice_accepted: true` y `notice_version` (la versión
+  del texto que mostró la pantalla, `^[A-Za-z0-9._-]{1,32}$`; hoy `"1"`, en `desktop/src/services/cloud.ts`, donde una
+  prueba fija cada versión con su texto); sin cualquiera de los dos, `CLOUD_NOTICE_REQUIRED` antes de la red. La versión
+  va en los detalles de `cloud.linked` y `cloud.link_failed`; quién y cuándo son el actor y la hora de la fila.
+- **El plazo del escritorio** (etapa N2, N2-D5): Rust lleva las cuatro rutas en su lista cerrada (`cloud_status`,
+  `cloud_link`, `cloud_unlink` y `cloud_new_epoch` de `api.rs`, sin identificador ni consulta) con
+  `CLOUD_TIMEOUT_SECONDS = 155` (`cloud_online`), un poco más que los 150 s de Go, para que la respuesta de Go llegue
+  siempre antes; con los 12 s de siempre, un estado que espera a la nube terminaría como «Sin conexión con el servidor».
+  El puente de Playwright (`desktop/e2e/native-driver.ts`) usa los mismos 155 s para `cloud/`.
 - **La clase en la tabla de la licencia** (`licensing/operations.go`): el estado es una lectura (F6); vincular,
   desconectar y la época nueva son administración (F7). El envío en segundo plano no pasa por la puerta ni ocupa cupo.
 - **La capacidad `cloud-link-v1`** en `GET version` (N1-E-D5). Las rutas son del escritorio: no van en `openapi.json`.
@@ -484,6 +506,16 @@ función de prueba de Go pone `AllowRemote` sin la dirección de la nube simulad
 dirección que no es de loopback o usando la de la compilación (`DefaultAddress`, o la dirección vacía en `BaseURL`,
 `Link`, `clientFor` o `NormalizeBaseURL`; R-5). `TestAllowRemoteInsideGoTests` (`client`) comprueba la guarda de
 `client.New` dentro de las pruebas (y que fuera de ellas no cambia nada) sin hacer ninguna petición.
+
+**La pantalla** (etapa N2): Vitest `desktop/src/services/cloud.test.ts` (la clave contra `link_code_normalization` de
+los vectores del contrato y el aviso fijado con su versión) y `desktop/src/pages/stageN2Cloud.test.tsx` (cada estado y
+cada aviso con el estado simulado); Rust `cloud_routes_are_closed` (`api.rs`); y Playwright
+`desktop/e2e/workflow-stagez-n2-cloud.spec.ts` en Chromium y WebKit **contra la nube local** (aceptar el aviso, vincular,
+la carga inicial hasta «Historial completo», sin conexión y desconectar), con el ayudante `desktop/e2e/cloud-flow.ts`.
+La carpeta de la nube local llega por `ADEL_BROWSER_CLOUD_DIR` (sin ella, la especificación se omite);
+`scripts/browser-tests.py` la arranca y la deja vacía y detenida con `ADEL_NUBE_LOCAL=<carpeta>`, y
+`ADEL_BROWSER_CLOUD_SHOTS=<carpeta>` guarda capturas con la clave tapada. La clave `CLD-…` nunca se imprime ni sale en
+una captura o un adjunto.
 
 **Contra la nube local** (Fase F, opcional y nunca en una suite): `scripts/nube-local-e2e.py` arranca el servidor Go
 compilado en `test_mode`, con una base `adel_pos_test_*` en un clúster aislado y licencias de `license-test`, y lo hace
@@ -553,9 +585,10 @@ disparador. Por eso la carga lee todo por su llave (sugerencia 1).
 
 ## 14. Lo que falta
 
-- **Etapa N2:** la pantalla Configuración › Reportes en línea (con el aviso de la guía 1.4 y los códigos `cloud/*`), la
-  prueba contra `cloud.sicrat.com` con una licencia de prueba con `cloud`, la documentación para el dueño y el `.pkg`.
-  La migración 0033 se aplica a la instalación real con ese `.pkg`.
+- **Etapa N2** (en curso): ya están la pantalla Configuración › Reportes en línea, sus pruebas y la guía del dueño
+  ([REPORTES_EN_LINEA.md](../REPORTES_EN_LINEA.md)); faltan la prueba contra `cloud.sicrat.com` con una licencia de
+  prueba con `cloud` y el `.pkg` (servidor 0.21.0 al terminar la etapa). Las migraciones 0033 y 0034 se aplican a la
+  instalación real con ese `.pkg`.
 - **Lo «No comprobado»** de cada fase está en el [avance](../ETAPA_N1_AVANCE.md): entre otros, el costo y la memoria en
   una computadora de restaurante y en Windows, y leer por llave una tabla muy grande que solo se agrega.
 
@@ -563,8 +596,8 @@ disparador. Por eso la carga lee todo por su llave (sugerencia 1).
 
 - **El estado se consulta con moderación.** `GET cloud/status` consulta la nube, y cada consulta gasta un desafío del
   límite que comparten los lotes (60 por minuto por dirección): consultado cada segundo, la carga inicial bajó a 5–12
-  lotes por minuto por las respuestas `429`. Ahora reutiliza su consulta 30 s (§10), pero la pantalla de la N2 no
-  necesita pedirlo más seguido que al abrir y cada 30–60 s, o con un botón.
+  lotes por minuto por las respuestas `429`. Ahora reutiliza su consulta 30 s (§10), y la pantalla de la N2 lo pide al
+  abrirse, cada 30 s y con «Actualizar».
 - **El ritmo de la carga inicial lo marca el límite de desafíos** de la nube, no AD-EL POS: unos 75 lotes por minuto
   (unos 5400 registros por segundo con el historial real; la nube tarda unos 0.26 s por lote). Los `429` son normales y
   el envío espera cada `Retry-After`.

@@ -77,7 +77,7 @@ corte de control comparado (`checkpoint`), con la misma capacidad `cloud-link-v1
    `license-unlock-v1` («Importar el archivo de desbloqueo (`.unlock`) desde la etapa L2», solo del escritorio en la
    computadora principal) y `license-cloud-v1` (`license.cloud` de «"Reportes en línea": la función `cloud` de la
    licencia»); desde la etapa N1, `cloud-link-v1` (las rutas `cloud/*` de «"Reportes en línea": vincular, estado del
-   envío y desconectar», solo del escritorio)). La aplicación
+   envío y desconectar», solo del escritorio; desde la N2, con `notice_version` y `checkpoint`)). La aplicación
    Android 0.1.0 exige un servidor 0.12.0 o posterior; el escritorio 0.12.0 sigue
    funcionando con un servidor 0.11.0 y solo muestra lo del PIN si el servidor anuncia `waiter-pin-v1`. La aplicación de
    cocina 0.1.0 exige `kitchen-display-v1` (servidor 0.16.0); el escritorio esconde lo de las pantallas de cocina si el
@@ -1265,7 +1265,7 @@ licencias (contrato de licencias §1). El escritorio y Android **solo muestran**
 Capacidad `license-cloud-v1` (servidor 0.19.0). El contrato de licencias v1.1.1 agrega funciones a la licencia (§4.1 y
 §11.5); la única es `cloud` (ADEL POS Cloud), que en AD-EL POS se llama «Reportes en línea». Go la evalúa y los clientes
 solo la muestran. No cambia nada de la operación: ningún estado, cupo ni operación depende de ella (el envío de datos a
-la nube será de otra etapa).
+la nube llegó en la etapa N1: sección siguiente).
 
 - **`license.cloud`** (`LicenseCloud`) en `getLicenseStatus` con sesión (y en las respuestas de las rutas de la licencia
   del escritorio que devuelven el estado). No va en el resumen sin sesión (`LicenseDeviceSummary`) ni en `license` de
@@ -1291,15 +1291,21 @@ la nube será de otra etapa).
 
 Capacidad `cloud-link-v1` (servidor 0.20.0; desde la etapa N2, con `notice_version` obligatorio en `cloud/link` y
 `checkpoint` en `cloud/status`: la 0.20.0 nunca se instaló, así que no hay escritorios que vinculen sin la versión del
-aviso). Es del escritorio (la pantalla Configuración › Reportes en línea es de la etapa N2), con el permiso «Administrar Reportes en línea» (`cloud.manage`, solo el rol Administrador de fábrica): no es
-de este contrato (`openapi.json`) y Android no la usa. El contrato con la nube es
-[nube/INTEGRACION.md](nube/INTEGRACION.md) y `contracts/nube/v1/`; cómo está hecho el envío,
-[nube/ENVIO.md](nube/ENVIO.md); aquí solo las rutas de AD-EL POS (`backend/internal/administration/cloud.go`).
+aviso). Es del escritorio, con el permiso «Administrar Reportes en línea» (`cloud.manage`, solo el rol Administrador de
+fábrica): no es de este contrato (`openapi.json`) y Android no la usa. La pantalla Configuración › Reportes en línea es
+de la etapa N2 (`desktop/src/pages/cloud/`, con todos sus textos en `desktop/src/services/cloud.ts`; la guía del dueño
+es [REPORTES_EN_LINEA.md](REPORTES_EN_LINEA.md)). El contrato con la nube es [nube/INTEGRACION.md](nube/INTEGRACION.md)
+y `contracts/nube/v1/`; cómo está hecho el envío, [nube/ENVIO.md](nube/ENVIO.md); aquí solo las rutas de AD-EL POS
+(`backend/internal/administration/cloud.go`).
 
 Las cuatro piden `cloud.manage` (sin él, 403 `PERMISSION_DENIED`, auditado como denegación). Una ruta `cloud/*` que no
 existe es 404 `NOT_FOUND` y otro método, 405 `METHOD_NOT_ALLOWED`. Los cuerpos no admiten propiedades desconocidas: un
 cuerpo vacío o inválido, o sin `confirmed: true` en desconectar y en la época nueva, es 400 `VALIDATION_ERROR`. Dentro
 de la transacción de la petición solo se valida; la red y lo local van después de confirmarla, con un plazo de 150 s.
+El escritorio las espera hasta **155 s** (`CLOUD_TIMEOUT_SECONDS` de `api.rs`, operaciones `cloud_status`, `cloud_link`,
+`cloud_unlink` y `cloud_new_epoch`; etapa N2), un poco más que Go, para que la respuesta de Go llegue siempre antes: con
+los 12 s de siempre, un estado que espera a la nube terminaría como «Sin conexión con el servidor». El puente de
+Playwright usa los mismos 155 s.
 
 - **`GET cloud/status`**: el estado (`StatusView` de `internal/cloudsync`). Lo local, siempre el del momento, y, con
   una vinculación vigente, lo que responde `GET /api/v1/status` de la nube (con su propio plazo de 20 s: si la nube tarda
@@ -1312,7 +1318,8 @@ de la transacción de la petición solo se valida; la red y lo local van despué
     otra) y reiniciar el servidor la olvidan. Las llamadas que llegan mientras una consulta está en curso esperan esa
     misma respuesta, así que por muchas veces que se pida el estado la nube recibe a lo más una consulta por
     intervalo. No hay un parámetro para forzar la consulta: la pantalla puede pedir el estado tan seguido como quiera
-    (lo local siempre es el del momento), aunque basta al abrirla y cada 30–60 s, o con un botón.
+    (lo local siempre es el del momento); la de la N2 lo pide al abrirse, cada 30 s mientras está abierta y con
+    «Actualizar».
   - `available` (falso si la versión no tiene el envío: `state: unavailable` y todo lo demás vacío, salvo
     `default_address`), `state` (`unavailable`,
     `not_linked`, `stopped`, `identity`, `paused`, `sending` o `up_to_date`), `linked`, `cloud_url` (la dirección
@@ -1322,7 +1329,8 @@ de la transacción de la petición solo se valida; la red y lo local van despué
   - `last_accepted_at` («Última sincronización»: el último lote con `200`, que el motor anota al confirmarlo) y
     `last_contact_at` (la última respuesta `200` de la nube a cualquier llamada).
   - `history` (`started`, `sent_records`, `total_records`, `complete` y `percent`, entero de 0 a 100 calculado en Go):
-    «Cargando historial: 45 %». `pending_batches` (`live`, `history`).
+    en la pantalla, «Subiendo historial: 45 %» o «Historial completo». `pending_batches` (`live`, `history`): en la
+    pantalla, «Pendientes por enviar» como envíos.
   - `pause` (`reason`, `until`): el envío espera (la nube no responde, `rate_limited`, `cloud_inactive`,
     `account_suspended`). `stopped` (`scope`: `all`, `live` o `history`; `code`; `message`): dejó de enviar; con
     `installation_not_linked` o `installation_unlinked` el texto es «Esta sucursal ya no está conectada a ADEL POS
@@ -1351,15 +1359,19 @@ de la transacción de la petición solo se valida; la red y lo local van despué
     guardado; un `match` reemplaza a un `match`, pero **no a un `mismatch` de la misma época**: el aviso se queda hasta
     el primer resultado de una época posterior (la de «Empezar de nuevo el envío» por indicación de soporte, o una
     restauración), o hasta vincular o desconectar, que lo vacían (revisión N2, R-1: los cortes no cubren las mismas
-    tablas, y dentro de una época lo que no cuadró no se corrige solo). `null` sin vincular o mientras ningún corte se
-    haya comparado (los cortes se comparan cuando termina la carga inicial).
+    tablas, y dentro de una época lo que no cuadró no se corrige solo). Si el corte cambió, el estado se guarda en
+    cuanto llega el resultado, antes de sacar el lote de la cola (revisión N2, R-2): ni un reinicio ni un guardado
+    fallido al final del ciclo lo pierden. `null` sin vincular o mientras ningún corte se haya comparado (los cortes se
+    comparan cuando termina la carga inicial).
   - `remote`: la respuesta de la nube (`link`, `cloud`, `data`, `last_contact_at`, `clock`, `server_time`).
     `remote_checked_at`: la hora de la consulta que se muestra, nueva o reutilizada (`null` si no se consultó);
     `remote_error.at` es la misma hora.
 - **`POST cloud/link`** `{address?, link_code, notice_accepted: true, notice_version}`: vincular. `notice_accepted` es
   el aviso de qué datos se guardan en la nube (guía 1.4), que el dueño acepta en la pantalla, y **`notice_version`**
   (etapa N2, N2-D2) la versión de ese texto que mostró la pantalla (`^[A-Za-z0-9._-]{1,32}$`; hoy `"1"`): sin
-  cualquiera de los dos, o con una versión mal formada, `CLOUD_NOTICE_REQUIRED`. Sin `address`, la de la compilación. Go
+  cualquiera de los dos, o con una versión mal formada, `CLOUD_NOTICE_REQUIRED`. Go acepta cualquier versión bien
+  formada; el texto de cada versión lo fija `desktop/src/services/cloud.ts`. Sin `address`, la de la compilación (la
+  pantalla siempre la manda: la que ya viene escrita o la que escribió el dueño, N2-A2-D2). Go
   revisa la dirección, la clave (`CLD-XXXX-XXXX-XXXX`, en cualquier forma que normalice), la licencia vigente y la
   identidad sin llamar a la nube; confirma la transacción y después consulta `GET /api/health`: si la nube es de otro
   entorno que la licencia responde `CLOUD_OTHER_ENVIRONMENT` («Esta dirección es de otro entorno.») sin presentar la
@@ -1373,14 +1385,17 @@ de la transacción de la petición solo se valida; la red y lo local van despué
   aviso aceptado queda auditado con quién (el actor de la fila) y cuándo (su hora).
 - **`POST cloud/unlink`** `{confirmed: true, force?}`: desconectar (`POST /api/v1/unlink`; la nube conserva los datos).
   Si la nube ya la había cerrado, solo se borra lo local. Si la nube no responde no se desconecta, salvo con
-  `force: true`: entonces se desconecta solo aquí. Lo local borra la vinculación, los lotes pendientes, la tabla de
-  salida y `cloud-link.json`, y conserva la dirección y la época. Responde `{cloud_unlinked, already_unlinked, status}`.
+  `force: true`: entonces se desconecta solo aquí (la pantalla lo ofrece como «Desconectar solo en esta computadora»
+  cuando desconectar responde `CLOUD_UNREACHABLE`, `CLOUD_UNAVAILABLE` o `CLOUD_BUSY`, N2-D9). Lo local borra la
+  vinculación, los lotes pendientes, la tabla de salida y `cloud-link.json`, y conserva la dirección y la época.
+  Responde `{cloud_unlinked, already_unlinked, status}`.
   Se audita `cloud.unlinked` (`force`, `cloud_unlinked`, `already_unlinked` y, si solo se desconectó aquí,
   `cloud_error`) o `cloud.unlink_failed` (el código).
 - **`POST cloud/new-epoch`** `{confirmed: true}`: empezar una **época nueva por indicación de soporte** (contrato §8.4 y
   §11.2): la salida de `sequence_conflict` (o `batch_id_conflict`) cuando soporte confirma que se restauró la carpeta de
   datos completa, que regresa las secuencias sin cambiar la época. Solo se usa si soporte lo pide: sin esa indicación,
-  el mismo código avisa de una copia del equipo.
+  el mismo código avisa de una copia del equipo. En la pantalla es «Empezar de nuevo el envío», en la sección
+  «Soporte técnico»; también es la salida de un corte de control que no cuadró (`checkpoint` en `mismatch`).
   - Pone una semilla nueva y hace lo mismo que una restauración: descarta los lotes pendientes, las dos secuencias
     vuelven a 1 y la carga inicial se envía completa otra vez. La nube lo ve como una base nueva (la alerta
     `data_restored`). La «Última sincronización» (`last_accepted_at`) no cambia hasta el siguiente `200`.
