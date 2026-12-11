@@ -93,10 +93,46 @@ func testPostgresBin(t *testing.T) string {
 	return ""
 }
 
+// serverCommand prepara el servidor de la prueba (este mismo binario con ADEL_HOST_TEST_MAIN) con test_mode y sin las
+// excepciones de la guarda de loopback de test_mode (ADEL_LICENSE_ALLOW_REMOTE, L1-D18; ADEL_CLOUD_ALLOW_REMOTE, etapa
+// N2, revisión R-3): aunque quien corre las pruebas las tenga exportadas (por ejemplo, después de una prueba a mano
+// contra los entornos de prueba reales), este servidor nunca habla con un servidor real.
 func serverCommand(arguments ...string) *exec.Cmd {
 	cmd := exec.Command(os.Args[0], arguments...)
-	cmd.Env = append(os.Environ(), "ADEL_HOST_TEST_MAIN=1", "ADEL_TEST_MODE=1")
+	cmd.Env = append(withoutRemoteExceptions(os.Environ()), "ADEL_HOST_TEST_MAIN=1", "ADEL_TEST_MODE=1")
 	return cmd
+}
+
+// withoutRemoteExceptions quita del entorno las dos variables que permiten hablar con un servidor que no es de
+// loopback en test_mode.
+func withoutRemoteExceptions(environment []string) []string {
+	result := make([]string, 0, len(environment))
+	for _, entry := range environment {
+		name, _, _ := strings.Cut(entry, "=")
+		if name == "ADEL_LICENSE_ALLOW_REMOTE" || name == "ADEL_CLOUD_ALLOW_REMOTE" {
+			continue
+		}
+		result = append(result, entry)
+	}
+	return result
+}
+
+// Revisión N2, R-3: el servidor de estas pruebas no hereda ADEL_LICENSE_ALLOW_REMOTE ni ADEL_CLOUD_ALLOW_REMOTE.
+func TestServerCommandDropsTheRemoteExceptions(t *testing.T) {
+	t.Setenv("ADEL_LICENSE_ALLOW_REMOTE", "1")
+	t.Setenv("ADEL_CLOUD_ALLOW_REMOTE", "1")
+	t.Setenv("ADEL_PRUEBA_HEREDADA", "si")
+	environment := serverCommand("version").Env
+	inherited := false
+	for _, entry := range environment {
+		if strings.HasPrefix(entry, "ADEL_LICENSE_ALLOW_REMOTE=") || strings.HasPrefix(entry, "ADEL_CLOUD_ALLOW_REMOTE=") {
+			t.Fatalf("el servidor de la prueba hereda %s", entry)
+		}
+		inherited = inherited || entry == "ADEL_PRUEBA_HEREDADA=si"
+	}
+	if !inherited || !strings.Contains(strings.Join(environment, "\n"), "ADEL_TEST_MODE=1") {
+		t.Fatal("el servidor de la prueba no hereda el resto del entorno o no lleva test_mode")
+	}
 }
 
 // runServer ejecuta un comando del servidor hasta que termina y devuelve su salida y su código.

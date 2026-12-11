@@ -3,6 +3,7 @@ package cloudsync
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -41,12 +42,14 @@ const (
 	checkpointC = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 	checkpointD = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 	checkpointE = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+	checkpointF = "ffffffff-ffff-4fff-8fff-ffffffffffff"
 )
 
-// Un corte que no cuadró (mismatch) queda en el estado con su id y su hora; uno no comparado no cambia nada; el mismo
-// corte repetido conserva su hora; un match posterior lo reemplaza (también dentro del mismo lote, el último de la
-// lista); un id o un resultado que no cumplen el contrato no se guardan. Sobrevive a un reinicio y a la época nueva por
-// soporte; desconectar y vincular lo vacían. La línea cloud_batch_accepted lleva siempre quarantined y
+// Un corte que no cuadró (mismatch) queda en el estado con su id, su hora y su época; uno no comparado no cambia nada;
+// el mismo corte repetido conserva su hora. Dentro de la misma época un match **no** quita el mismatch (revisión N2,
+// R-1) y un mismatch nuevo sí lo reemplaza (también dentro de un lote); lo que no cumple el contrato no se guarda. El
+// mismatch sobrevive a un reinicio y a la época nueva por soporte hasta el primer resultado de esa época; un match
+// reemplaza a un match; desconectar y vincular lo vacían. La línea cloud_batch_accepted lleva siempre quarantined y
 // excluded_columns_dropped.
 func TestCheckpointResultInTheState(t *testing.T) {
 	ctx := context.Background()
@@ -60,6 +63,7 @@ func TestCheckpointResultInTheState(t *testing.T) {
 	h.service = newService()
 	h.link()
 	h.engine.SetHistoryComplete(true)
+	firstEpoch := h.engineEpoch()
 	answer := func(list ...cloudtest.Checkpoint) {
 		h.cloud.SetCheckpoints(func(*contract.Batch) []cloudtest.Checkpoint {
 			return list
@@ -75,7 +79,7 @@ func TestCheckpointResultInTheState(t *testing.T) {
 			t.Fatalf("no salió el lote: %v", h.engine.Calls())
 		}
 	}
-	expect := func(label, result, id string, at time.Time) {
+	expect := func(label, result, id string, at time.Time, epoch string) {
 		t.Helper()
 		stored := h.store.get()
 		view, err := h.service.Status(ctx, false)
@@ -83,13 +87,16 @@ func TestCheckpointResultInTheState(t *testing.T) {
 			t.Fatal(err)
 		}
 		if result == "" {
-			if stored.CheckpointID != "" || stored.CheckpointResult != "" || stored.CheckpointAt != nil || view.Checkpoint != nil {
+			if stored.CheckpointID != "" || stored.CheckpointResult != "" || stored.CheckpointAt != nil ||
+				stored.CheckpointEpoch != "" || view.Checkpoint != nil {
 				t.Fatalf("%s: se esperaba sin corte: %+v %+v", label, stored, view.Checkpoint)
 			}
 			return
 		}
-		if stored.CheckpointResult != result || stored.CheckpointID != id || stored.CheckpointAt == nil || !stored.CheckpointAt.Equal(at) {
-			t.Fatalf("%s: estado %q %q %v", label, stored.CheckpointResult, stored.CheckpointID, stored.CheckpointAt)
+		if stored.CheckpointResult != result || stored.CheckpointID != id || stored.CheckpointAt == nil ||
+			!stored.CheckpointAt.Equal(at) || stored.CheckpointEpoch != epoch {
+			t.Fatalf("%s: estado %q %q %v %q", label, stored.CheckpointResult, stored.CheckpointID, stored.CheckpointAt,
+				stored.CheckpointEpoch)
 		}
 		if view.Checkpoint == nil || view.Checkpoint.Result != result || view.Checkpoint.ID != id ||
 			view.Checkpoint.At != contract.FormatInstant(at) {
@@ -98,15 +105,15 @@ func TestCheckpointResultInTheState(t *testing.T) {
 	}
 
 	// Vinculada, todavía sin ningún corte comparado; un lote sin cortes no cambia nada.
-	expect("sin cortes", "", "", time.Time{})
+	expect("sin cortes", "", "", time.Time{}, "")
 	send()
-	expect("un lote sin cortes", "", "", time.Time{})
+	expect("un lote sin cortes", "", "", time.Time{}, "")
 
 	// Un corte que no cuadró.
 	mismatchAt := h.clock.Now()
 	answer(cloudtest.Checkpoint{ID: checkpointA, Result: CheckpointMismatch})
 	send()
-	expect("mismatch", CheckpointMismatch, checkpointA, mismatchAt)
+	expect("mismatch", CheckpointMismatch, checkpointA, mismatchAt, firstEpoch)
 	if !strings.Contains(output.String(), `"msg":"cloud_checkpoint_mismatch"`) {
 		t.Fatal("el mismatch no quedó en la bitácora")
 	}
@@ -115,39 +122,35 @@ func TestCheckpointResultInTheState(t *testing.T) {
 	h.clock.Advance(time.Minute)
 	answer(cloudtest.Checkpoint{ID: checkpointB, Result: "not_compared"})
 	send()
-	expect("not_compared", CheckpointMismatch, checkpointA, mismatchAt)
+	expect("not_compared", CheckpointMismatch, checkpointA, mismatchAt, firstEpoch)
 	h.clock.Advance(time.Minute)
 	answer(cloudtest.Checkpoint{ID: checkpointA, Result: CheckpointMismatch})
 	send()
-	expect("el mismo corte otra vez", CheckpointMismatch, checkpointA, mismatchAt)
+	expect("el mismo corte otra vez", CheckpointMismatch, checkpointA, mismatchAt, firstEpoch)
 
-	// Un match posterior reemplaza al mismatch.
+	// Un match de la misma época no quita el mismatch (R-1): queda en la bitácora.
 	h.clock.Advance(time.Minute)
-	matchAt := h.clock.Now()
 	answer(cloudtest.Checkpoint{ID: checkpointC, Result: CheckpointMatch})
 	send()
-	expect("match", CheckpointMatch, checkpointC, matchAt)
-
-	// Dentro de un lote, el último de la lista: un mismatch y después un match dejan el match (el mismatch queda en la
-	// bitácora); un match y después un mismatch, el mismatch.
-	h.clock.Advance(time.Minute)
-	bothAt := h.clock.Now()
-	answer(cloudtest.Checkpoint{ID: checkpointD, Result: CheckpointMismatch},
-		cloudtest.Checkpoint{ID: checkpointE, Result: CheckpointMatch})
-	send()
-	expect("mismatch y match en un lote", CheckpointMatch, checkpointE, bothAt)
-	if !strings.Contains(output.String(), checkpointD) {
-		t.Fatal("el mismatch del mismo lote no quedó en la bitácora")
+	expect("match de la misma época", CheckpointMismatch, checkpointA, mismatchAt, firstEpoch)
+	if !strings.Contains(output.String(), `"msg":"cloud_checkpoint_mismatch_kept"`) {
+		t.Fatal("el match que no quitó el mismatch no quedó en la bitácora")
 	}
-	answer(cloudtest.Checkpoint{ID: checkpointC, Result: CheckpointMatch},
-		cloudtest.Checkpoint{ID: checkpointD, Result: CheckpointMismatch})
-	send()
-	expect("match y mismatch en un lote", CheckpointMismatch, checkpointD, bothAt)
+
+	// Un mismatch nuevo sí reemplaza al anterior; dentro de un lote, un match y después un mismatch dejan el mismatch, y
+	// un mismatch y después un match, también.
 	h.clock.Advance(time.Minute)
-	matchAt = h.clock.Now()
-	answer(cloudtest.Checkpoint{ID: checkpointE, Result: CheckpointMatch})
+	mismatchAt = h.clock.Now()
+	answer(cloudtest.Checkpoint{ID: checkpointD, Result: CheckpointMismatch})
 	send()
-	expect("match otra vez", CheckpointMatch, checkpointE, matchAt)
+	expect("otro mismatch", CheckpointMismatch, checkpointD, mismatchAt, firstEpoch)
+	h.clock.Advance(time.Minute)
+	mismatchAt = h.clock.Now()
+	answer(cloudtest.Checkpoint{ID: checkpointC, Result: CheckpointMatch},
+		cloudtest.Checkpoint{ID: checkpointE, Result: CheckpointMismatch},
+		cloudtest.Checkpoint{ID: checkpointF, Result: CheckpointMatch})
+	send()
+	expect("match, mismatch y match en un lote", CheckpointMismatch, checkpointE, mismatchAt, firstEpoch)
 
 	// Lo que no cumple el contrato no se guarda: un id que no es un UUID en minúsculas, un resultado desconocido.
 	h.clock.Advance(time.Minute)
@@ -155,7 +158,7 @@ func TestCheckpointResultInTheState(t *testing.T) {
 		cloudtest.Checkpoint{ID: strings.ToUpper(checkpointA), Result: CheckpointMismatch},
 		cloudtest.Checkpoint{ID: checkpointB, Result: "otro"})
 	send()
-	expect("fuera del contrato", CheckpointMatch, checkpointE, matchAt)
+	expect("fuera del contrato", CheckpointMismatch, checkpointE, mismatchAt, firstEpoch)
 	if log := output.String(); !strings.Contains(log, "cloud_checkpoint_id_invalid") || !strings.Contains(log, "cloud_checkpoint_result_unknown") {
 		t.Fatal("lo que no cumple el contrato no quedó en la bitácora")
 	}
@@ -175,39 +178,189 @@ func TestCheckpointResultInTheState(t *testing.T) {
 		t.Fatalf("líneas cloud_batch_accepted: %d de %d lotes", accepted, len(h.cloud.Batches()))
 	}
 
-	// Un mismatch sobrevive a un reinicio del servidor y a la época nueva por soporte.
-	h.clock.Advance(time.Minute)
-	mismatchAt = h.clock.Now()
-	answer(cloudtest.Checkpoint{ID: checkpointA, Result: CheckpointMismatch})
-	send()
+	// El mismatch sobrevive a un reinicio del servidor y a la época nueva por soporte, hasta el primer resultado de esa
+	// época: un match de la época nueva lo quita.
 	h.cloud.SetCheckpoints(nil)
 	h.service = newService()
-	expect("después de reiniciar", CheckpointMismatch, checkpointA, mismatchAt)
+	expect("después de reiniciar", CheckpointMismatch, checkpointE, mismatchAt, firstEpoch)
 	if _, err := h.service.NewEpoch(ctx); err != nil {
 		t.Fatal(err)
 	}
 	h.engine.SetHistoryComplete(true)
-	expect("con la época nueva", CheckpointMismatch, checkpointA, mismatchAt)
+	secondEpoch := h.engineEpoch()
+	if secondEpoch == firstEpoch {
+		t.Fatal("la época no cambió")
+	}
+	expect("con la época nueva, sin resultados", CheckpointMismatch, checkpointE, mismatchAt, firstEpoch)
+	h.clock.Advance(time.Minute)
+	matchAt := h.clock.Now()
+	answer(cloudtest.Checkpoint{ID: checkpointF, Result: CheckpointMatch})
+	send()
+	expect("match de la época nueva", CheckpointMatch, checkpointF, matchAt, secondEpoch)
+	// Un match reemplaza a un match.
+	h.clock.Advance(time.Minute)
+	matchAt = h.clock.Now()
+	answer(cloudtest.Checkpoint{ID: checkpointC, Result: CheckpointMatch})
+	send()
+	expect("otro match", CheckpointMatch, checkpointC, matchAt, secondEpoch)
 
 	// Desconectar lo vacía; vincular otra vez empieza sin corte.
 	if _, err := h.service.Unlink(ctx, false); err != nil {
 		t.Fatal(err)
 	}
-	if stored := h.store.get(); stored.CheckpointResult != "" || stored.CheckpointID != "" || stored.CheckpointAt != nil {
+	if stored := h.store.get(); stored.CheckpointResult != "" || stored.CheckpointID != "" || stored.CheckpointAt != nil ||
+		stored.CheckpointEpoch != "" {
 		t.Fatalf("después de desconectar: %+v", stored)
 	}
 	h.link()
-	expect("vinculada otra vez", "", "", time.Time{})
+	expect("vinculada otra vez", "", "", time.Time{}, "")
 	h.noFailures()
+}
+
+// engineEpoch es la época vigente del motor simulado.
+func (h *harness) engineEpoch() string {
+	h.t.Helper()
+	state, err := h.engine.State(context.Background())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return state.Epoch
+}
+
+// Revisión N2, R-1 (el caso del revisor): el corte del historial anterior viaja al final del último lote history y el
+// posterior a la carga, por live en el mismo ciclo, sin las tablas legacy_*. Si el primero no cuadra y el segundo sí, el
+// estado se queda con el mismatch. La época nueva por soporte lo conserva hasta su primer resultado, y los cortes de
+// esa época (que cuadran) lo quitan.
+func TestLegacyMismatchKeptOverPostLoadMatch(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, 1)
+	h.link()
+	historyResult, liveResult := CheckpointMismatch, CheckpointMatch
+	historyID, liveID := checkpointA, checkpointB
+	h.cloud.SetCheckpoints(func(batch *contract.Batch) []cloudtest.Checkpoint {
+		switch {
+		case batch.Stream == contract.StreamHistory && batch.History != nil && batch.History.Complete:
+			return []cloudtest.Checkpoint{{ID: historyID, Result: historyResult}}
+		case batch.Stream == contract.StreamLive:
+			return []cloudtest.Checkpoint{{ID: liveID, Result: liveResult}}
+		}
+		return nil
+	})
+	h.service.Cycle(ctx)
+	if sent := h.sent(); len(sent) != 2 || sent[0] != "history:1" || sent[1] != "live:1" {
+		t.Fatalf("lotes del ciclo: %v", sent)
+	}
+	firstEpoch := h.engineEpoch()
+	stored := h.store.get()
+	view, err := h.service.Status(ctx, false)
+	if err != nil || stored.CheckpointResult != CheckpointMismatch || stored.CheckpointID != checkpointA ||
+		stored.CheckpointEpoch != firstEpoch || view.Checkpoint == nil || view.Checkpoint.Result != CheckpointMismatch ||
+		view.Checkpoint.ID != checkpointA {
+		t.Fatalf("el mismatch del historial anterior se perdió: %+v %+v %v", stored, view.Checkpoint, err)
+	}
+
+	// Soporte pide la época nueva: el mismatch sigue hasta el primer resultado de esa época; sus dos cortes cuadran.
+	if _, err := h.service.NewEpoch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if stored := h.store.get(); stored.CheckpointResult != CheckpointMismatch {
+		t.Fatalf("la época nueva quitó el mismatch antes de un resultado: %+v", stored)
+	}
+	historyResult, historyID, liveID = CheckpointMatch, checkpointC, checkpointD
+	h.service.Cycle(ctx)
+	sent := h.sent()
+	if len(sent) != 4 || sent[2] != "history:1" || sent[3] != "live:1" {
+		t.Fatalf("lotes de la época nueva: %v", sent)
+	}
+	secondEpoch := h.engineEpoch()
+	if stored := h.store.get(); stored.CheckpointResult != CheckpointMatch || stored.CheckpointID != checkpointD ||
+		stored.CheckpointEpoch != secondEpoch || secondEpoch == firstEpoch {
+		t.Fatalf("los cortes de la época nueva no quitaron el mismatch: %+v", stored)
+	}
+	h.noFailures()
+}
+
+// checkpointStore es el estado en memoria que rechaza los guardados que diga fail (por su número, desde 1), como un
+// lock_timeout de la fila de cloud_state mientras la importación del historial la tiene, y anota cuántos lotes había
+// confirmado el motor en cada guardado.
+type checkpointStore struct {
+	inner    *memoryStore
+	engine   interface{ Count(string) int }
+	fail     map[int]bool
+	saves    int
+	accepted []int
+}
+
+func (store *checkpointStore) Load(ctx context.Context) (syncState, error) {
+	return store.inner.Load(ctx)
+}
+
+func (store *checkpointStore) Save(ctx context.Context, state syncState) error {
+	store.saves++
+	store.accepted = append(store.accepted, store.engine.Count("Accepted"))
+	if store.fail[store.saves] {
+		return errors.New("canceling statement due to lock timeout")
+	}
+	return store.inner.Save(ctx, state)
+}
+
+// Revisión N2, R-2: cuando el corte cambia, el estado se guarda enseguida, antes de sacar el lote de la cola. Si falla
+// el guardado del final del ciclo (o el proceso termina antes), el mismatch ya está guardado; si falla el guardado
+// inmediato, el del final del ciclo lo guarda.
+func TestCheckpointSavedRightAway(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		fail map[int]bool
+	}{
+		{"falla el guardado del final del ciclo", map[int]bool{2: true}},
+		{"falla el guardado inmediato", map[int]bool{1: true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t, 0)
+			h.link()
+			h.engine.SetHistoryComplete(true)
+			store := &checkpointStore{inner: h.store, engine: h.engine, fail: test.fail}
+			newService := func() *Service {
+				return New(Options{Engine: h.engine, License: h.manager, LinkFile: h.linkFile, AppVersion: "0.20.0",
+					TestMode: true, Now: h.clock.Now, RequestTimeout: 5 * time.Second, store: store, locker: h.locker})
+			}
+			service := newService()
+			h.cloud.SetCheckpoints(func(*contract.Batch) []cloudtest.Checkpoint {
+				return []cloudtest.Checkpoint{{ID: checkpointA, Result: CheckpointMismatch}}
+			})
+			acceptedBefore := h.engine.Count("Accepted")
+			h.engine.SetLiveToBuild(1)
+			service.Cycle(context.Background())
+			if h.engine.PendingCount("live") != 0 || store.saves != 2 {
+				t.Fatalf("lotes %v, guardados %d", h.sent(), store.saves)
+			}
+			// El guardado inmediato fue antes de sacar el lote de la cola.
+			if store.accepted[0] != acceptedBefore || store.accepted[1] != acceptedBefore+1 {
+				t.Fatalf("lotes confirmados en cada guardado: %v (antes %d)", store.accepted, acceptedBefore)
+			}
+			// Lo que quedó guardado (lo que leería un servidor que vuelve a arrancar después de una caída).
+			if stored := h.store.get(); stored.CheckpointResult != CheckpointMismatch || stored.CheckpointID != checkpointA {
+				t.Fatalf("el mismatch de un lote ya aceptado se perdió: %+v", stored)
+			}
+			h.cloud.SetCheckpoints(nil)
+			h.engine.SetLiveToBuild(1)
+			newService().Cycle(context.Background())
+			if stored := h.store.get(); stored.CheckpointResult != CheckpointMismatch || stored.CheckpointID != checkpointA {
+				t.Fatalf("después de otro ciclo: %+v", stored)
+			}
+		})
+	}
 }
 
 // Vincular empieza sin corte aunque el estado tuviera uno (por ejemplo, el de una vinculación que la nube ya cerró).
 func TestLinkClearsTheCheckpoint(t *testing.T) {
 	h := newHarness(t, 0)
 	at := h.clock.Now()
-	h.store.state = syncState{CheckpointID: checkpointA, CheckpointResult: CheckpointMismatch, CheckpointAt: &at}
+	h.store.state = syncState{CheckpointID: checkpointA, CheckpointResult: CheckpointMismatch, CheckpointAt: &at,
+		CheckpointEpoch: "epoca-anterior"}
 	h.link()
-	if stored := h.store.get(); stored.CheckpointResult != "" || stored.CheckpointID != "" || stored.CheckpointAt != nil {
+	if stored := h.store.get(); stored.CheckpointResult != "" || stored.CheckpointID != "" || stored.CheckpointAt != nil ||
+		stored.CheckpointEpoch != "" {
 		t.Fatalf("después de vincular: %+v", stored)
 	}
 	if view, err := h.service.Status(context.Background(), false); err != nil || view.Checkpoint != nil {
