@@ -118,6 +118,10 @@ func cloudRoutesScenario(t *testing.T, newEngine func(*pgxpool.Pool) cloudsync.E
 		status["default_address"] != "https://cloud.sicrat.com" {
 		t.Fatalf("sin vincular: %v", status)
 	}
+	// El corte comparado (etapa N2, N2-D3) siempre viene, null sin vincular.
+	if checkpoint, present := status["checkpoint"]; !present || checkpoint != nil {
+		t.Fatalf("checkpoint sin vincular: %v", status)
+	}
 
 	// El permiso: solo el Administrador de fábrica. Sin él, 403 y la denegación queda en la auditoría.
 	if env.scalar(`SELECT count(*)::int FROM app.role_permissions rp JOIN app.roles r ON r.id=rp.role_id
@@ -277,6 +281,10 @@ func cloudRoutesScenario(t *testing.T, newEngine func(*pgxpool.Pool) cloudsync.E
 	if upToDate["state"] != cloudsync.StateUpToDate || upToDate["last_accepted_at"] == nil || history["percent"] != float64(100) ||
 		license["delivered"] != true {
 		t.Fatalf("al día: %v", upToDate)
+	}
+	// La nube simulada no comparó ningún corte (su lista «checkpoints» va vacía): null.
+	if checkpoint, present := upToDate["checkpoint"]; !present || checkpoint != nil {
+		t.Fatalf("checkpoint sin cortes comparados: %v", upToDate)
 	}
 
 	// La parte remota del estado se reutiliza (N1-Y-D1): muchas llamadas seguidas hacen una sola consulta a la nube por
