@@ -1347,9 +1347,12 @@ de la transacción de la petición solo se valida; la red y lo local van despué
     (contrato §8.7 y §12.4), guardado en el estado del envío (`app.cloud_state`, migración 0034), así que sigue después
     de reiniciar el servidor. `result` es `match` (cuadró) o `mismatch` (no cuadró: la pantalla lo avisa con «Avisa a
     soporte»; soporte ve la alerta `control_mismatch` en la nube); `at`, cuándo llegó ese resultado (no es la hora del
-    corte); `id`, el del corte, para soporte. Un `not_compared` no lo cambia y un resultado posterior lo reemplaza (un
-    `match` quita el aviso de un `mismatch`). `null` sin vincular o mientras ningún corte se haya comparado (los cortes
-    se comparan cuando termina la carga inicial); vincular y desconectar lo vacían, la época nueva no.
+    corte); `id`, el del corte, para soporte. Un `not_compared` no lo cambia; un `mismatch` reemplaza siempre al
+    guardado; un `match` reemplaza a un `match`, pero **no a un `mismatch` de la misma época**: el aviso se queda hasta
+    el primer resultado de una época posterior (la de «Empezar de nuevo el envío» por indicación de soporte, o una
+    restauración), o hasta vincular o desconectar, que lo vacían (revisión N2, R-1: los cortes no cubren las mismas
+    tablas, y dentro de una época lo que no cuadró no se corrige solo). `null` sin vincular o mientras ningún corte se
+    haya comparado (los cortes se comparan cuando termina la carga inicial).
   - `remote`: la respuesta de la nube (`link`, `cloud`, `data`, `last_contact_at`, `clock`, `server_time`).
     `remote_checked_at`: la hora de la consulta que se muestra, nueva o reutilizada (`null` si no se consultó);
     `remote_error.at` es la misma hora.
