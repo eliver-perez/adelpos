@@ -1327,7 +1327,8 @@ de la transacción de la petición solo se valida; la red y lo local van despué
     `account_suspended`). `stopped` (`scope`: `all`, `live` o `history`; `code`; `message`): dejó de enviar; con
     `installation_not_linked` o `installation_unlinked` el texto es «Esta sucursal ya no está conectada a ADEL POS
     Cloud.» y para volver hace falta otra clave; con `sequence_conflict`, `batch_id_conflict` o `epoch_superseded`, el
-    texto de la nube y «Contacta a soporte.» (la salida, si soporte lo indica, es `POST cloud/new-epoch`). `last_error`
+    texto de la nube y «Contacta a soporte.», sin repetirlo si el texto ya termina así, como los del contrato (etapa
+    N2); la salida, si soporte lo indica, es `POST cloud/new-epoch`. `last_error`
     (`code`, `message`, `at`): el último error, con el texto de la nube.
   - `identity` (`reason`: `copied`, `machine_unverified` o `identity_unavailable`; `message`): la firma se niega y no
     se envía nada (el mismo estado que impide usar la licencia). En `remote_error`, la misma negativa lleva el código

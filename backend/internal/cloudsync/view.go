@@ -9,7 +9,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
+	"unicode"
 
 	"local/ad-el-pos/server/internal/cloudsync/client"
 	"local/ad-el-pos/server/internal/cloudsync/contract"
@@ -311,12 +313,18 @@ func (service *Service) stopView(stored syncState) *StopView {
 	return nil
 }
 
-// supportMessage es el texto de un conflicto: el de la nube y «Contacta a soporte».
+// supportMessage es el texto de un conflicto: el de la nube y «Contacta a soporte.». Los mensajes del contrato para
+// sequence_conflict, batch_id_conflict y epoch_superseded ya terminan así (openapi.yaml de contracts/nube/v1): entonces
+// no se agrega otra vez (etapa N2; sin contar los espacios finales), para que la pantalla no lo muestre dos veces.
 func supportMessage(cloudMessage string) string {
-	if cloudMessage == "" {
+	message := strings.TrimRightFunc(cloudMessage, unicode.IsSpace)
+	if message == "" {
 		return MessageContactSupport
 	}
-	return cloudMessage + " " + MessageContactSupport
+	if strings.HasSuffix(message, MessageContactSupport) {
+		return message
+	}
+	return message + " " + MessageContactSupport
 }
 
 func fallbackMessage(message string) string {
