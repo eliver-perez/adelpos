@@ -1316,3 +1316,31 @@ Ninguna base `adel_pos_test_r1*` quedó en 55499. Registros en `$SP/logs-a1/rev-
   revisión; sobre la fusión, `go test -race` de `cloudsync/...`, `cmd/ad-el-pos-server` y `database`, `sync --check` y
   `format-check` aprobados.
 - **R-5 y R-7** (menores) van en un ajuste aparte de A1; **R-6** en la guía del dueño (Fase C).
+
+### Ajuste de la segunda revisión (A1, R-5 y R-7)
+
+Árbol avanzado sin fusión a `etapa-n2` `4c7c194c`; commits `91fc054e` (R-5) y `72463cf8` (R-7). No se tocó la 0034
+ni el envío.
+
+- **R-5 (menor).** `client/client.go`: con `AllowRemote` **dentro de una prueba de Go** (`testing.Testing()`, en la
+  variable `insideGoTest` para poder probarlo), `client.New` solo acepta loopback o `0.0.0.0`/`::` (`hostAllowed`; lo
+  demás, `remote_not_allowed` sin conectarse) y la conexión usa `loopbackOrUnspecifiedOnly`. Un servidor de verdad
+  (`serve`, el servicio, la instancia de la Fase D con `ADEL_CLOUD_ALLOW_REMOTE=1`) no es un binario de `go test`: no
+  cambia nada para él. El detector de R-4 marca además, en una función que pone `AllowRemote`, `DefaultAddress` /
+  `DefaultAddressValue` y la dirección vacía en `BaseURL`, `Link`, `clientFor`, `NormalizeBaseURL` o `CheckLinkInput`.
+  Prueba nueva `TestAllowRemoteInsideGoTests` (`client`, interna: solo arma clientes, sin ninguna petición, y está en la
+  lista de excepciones del detector con su motivo): dentro de una prueba se niegan la dirección de la compilación,
+  `192.0.2.10`, un nombre y `127.0.0.1.nip.io`, y se aceptan loopback y `0.0.0.0`; simulando un servidor de verdad se
+  aceptan todas; sin `AllowRemote`, `0.0.0.0` sigue negada. Los tres casos de `TestRevisorDetectorMissesTheDefaultAddress`
+  (`5a45b9a7`) están en `TestCloudRemoteDetector`, y la prueba del revisor, copiada sin cambios en un archivo temporal
+  (ya fuera del árbol), **pasa**, igual que sus dos de R-1 y R-2.
+- **R-7 (menor, documento).** `docs/nube/ENVIO.md` §11: «cuatro columnas del corte comparado, con su época»; §8 y §11
+  explican la guarda de R-5. No queda otra mención a tres columnas ni a «un `match` quita el `mismatch`».
+- **R-6** (consecuencia del diseño): sin cambio de código; es para la guía del dueño (Fase C).
+
+Pruebas (resultado real): `gofmt` limpio; `go vet ./...` y con `-tags=integration` (cloudsync/…, cmd); Windows `go
+build ./...` y `go vet` (con y sin `integration`): **ok**. `go test -race -count=1 ./internal/cloudsync/...
+./cmd/ad-el-pos-server/`: **ok** (6 paquetes con pruebas); `TestServerCommandDropsTheRemoteExceptions` con
+`-tags=integration`: **ok**. `dev.sh format` y `format-check`: **ok**.
+
+Fusionado en `etapa-n2` (`a1fea8af`); sobre la fusión, `go test -race` de `cloudsync/...` y `cmd/ad-el-pos-server`, `go vet` y la compilación de Windows aprobados.
