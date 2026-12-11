@@ -46,6 +46,8 @@ let offline = false;
 let replaced = false;
 // Identidad que entrega `me` en cada prueba (permisos y pantalla de inicio de la terminal).
 let current: Identity = identity;
+// Capacidades que anuncia el servidor en `version` (etapa N2: «Reportes en línea» con cloud-link-v1).
+let capabilities: string[] = [];
 
 const settings = {
   name: 'ADEL POS',
@@ -64,6 +66,7 @@ beforeEach(() => {
   offline = false;
   replaced = false;
   current = identity;
+  capabilities = [];
   native.invoke.mockImplementation(async (command: string, args?: { operation?: string }) => {
     if (command === 'authentication_state') {
       return {
@@ -131,6 +134,19 @@ beforeEach(() => {
           };
         }
         return { status: 200, body: current };
+      case 'version':
+        return { status: 200, body: { capabilities } };
+      case 'cloud_status':
+        return {
+          status: 200,
+          body: {
+            available: true,
+            state: 'not_linked',
+            linked: false,
+            default_address: 'https://cloud.sicrat.com',
+            stopped: null,
+          },
+        };
       case 'settings':
         return { status: 200, body: settings };
       case 'settings_business_day':
@@ -477,6 +493,35 @@ describe('navegación de la etapa 9C', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Ver estado del sistema' }));
     await screen.findByRole('heading', { name: 'Estado del sistema' });
     expect(screen.queryByRole('button', { name: /Información para soporte/ })).toBeNull();
+  });
+
+  it('«Reportes en línea» en Sistema → Configuración, con cloud-link-v1 y su permiso (etapa N2)', async () => {
+    capabilities = ['cloud-link-v1'];
+    withPermissions(['settings.read', 'cloud.manage']);
+    await signedIn();
+    fireEvent.click(await screen.findByRole('button', { name: 'Sistema' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Configuración' }));
+    await screen.findByRole('heading', { name: 'Configuración general' });
+    fireEvent.click(screen.getByRole('button', { name: 'Reportes en línea' }));
+    await screen.findByRole('heading', { name: 'Reportes en línea' });
+    expect(screen.getByRole('navigation', { name: 'Ruta de navegación' }).textContent).toBe(
+      'Administración›Sistema›Configuración›Reportes en línea',
+    );
+    expect(await screen.findByRole('checkbox', { name: 'Entendido' })).toBeTruthy();
+    // Sin «Administrar Reportes en línea», o con un servidor sin la capacidad, no aparece.
+    for (const [announced, permissions] of [
+      [['cloud-link-v1'], ['settings.read', 'settings.manage']],
+      [[], ['settings.read', 'cloud.manage']],
+    ]) {
+      cleanup();
+      capabilities = announced!;
+      withPermissions(permissions!);
+      await signedIn();
+      fireEvent.click(await screen.findByRole('button', { name: 'Sistema' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Configuración' }));
+      await screen.findByRole('heading', { name: 'Configuración general' });
+      expect(screen.queryByRole('button', { name: 'Reportes en línea' })).toBeNull();
+    }
   });
 
   it('el diagnóstico antes de iniciar sesión usa el mismo lenguaje sencillo', async () => {

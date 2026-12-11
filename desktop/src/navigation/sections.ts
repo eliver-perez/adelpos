@@ -34,6 +34,7 @@ export type ScreenID =
   | 'legacy-migration'
   | 'status'
   | 'license'
+  | 'cloud'
   | 'clock'
   | 'server-status'
   | 'preferences'
@@ -297,6 +298,18 @@ export const sections: SectionEntry[] = [
     parent: 'settings',
     hiddenTile: true,
     capability: 'license-v1',
+  },
+  {
+    // Etapa N2 (§1.1, N2-D1): Configuración › Reportes en línea (ADEL POS Cloud), junto a «Licencia». Pide «Administrar
+    // Reportes en línea» (Go lo vuelve a exigir) y solo existe con un servidor que anuncia cloud-link-v1.
+    id: 'cloud',
+    label: 'Reportes en línea',
+    icon: 'cloud',
+    group: 'administration',
+    parent: 'settings',
+    permission: 'cloud.manage',
+    hiddenTile: true,
+    capability: 'cloud-link-v1',
   },
   {
     // Etapa L1 (Fase E, §6.2): «Sistema detenido por la fecha y hora de la computadora», en la computadora principal.

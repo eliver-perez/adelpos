@@ -2,9 +2,12 @@ package cloudsync
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -372,4 +375,39 @@ func TestNewEpochBySupport(t *testing.T) {
 		t.Fatalf("con la vinculación cerrada en la nube: %v", err)
 	}
 	h.noFailures()
+}
+
+// Etapa N2 (N2-D4): Options.AllowRemote (ADEL_CLOUD_ALLOW_REMOTE=1 con test_mode) llega al cliente de cada dirección; sin
+// él, una dirección que no es de loopback se niega sin conectarse. La dirección «remota» es https://0.0.0.0, que llega a
+// la nube simulada sin salir de la computadora (en Windows la prueba se omite).
+func TestAllowRemoteReachesTheClient(t *testing.T) {
+	cloud := cloudtest.New(t, cloudtest.Options{AnyAddress: true})
+	address := cloud.AnyAddressURL()
+	connection, err := net.DialTimeout("tcp", strings.TrimPrefix(address, "https://"), 2*time.Second)
+	if err != nil {
+		t.Skipf("este sistema no conecta 0.0.0.0 con loopback: %v", err)
+	}
+	_ = connection.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(cloud.HTTPServer().Certificate())
+	h := newHarness(t, 0)
+	baseURL, err := client.NormalizeBaseURL(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, allow := range []bool{false, true} {
+		service := New(Options{Engine: h.engine, License: h.manager, TestMode: true, AllowRemote: allow, RootCAs: roots,
+			Now: h.clock.Now, RequestTimeout: 5 * time.Second, store: h.store, locker: h.locker})
+		_, err := service.clientFor(baseURL).Health(context.Background())
+		var transport *client.TransportError
+		switch {
+		case allow && err != nil:
+			t.Fatalf("con AllowRemote: %v", err)
+		case !allow && (!errors.As(err, &transport) || transport.Reason != client.ReasonRemoteNotAllowed):
+			t.Fatalf("sin AllowRemote: %v", err)
+		}
+	}
+	if cloud.Count(cloudtest.RouteHealth) != 1 {
+		t.Fatalf("consultas de salud: %d", cloud.Count(cloudtest.RouteHealth))
+	}
 }

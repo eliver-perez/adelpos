@@ -18,6 +18,7 @@ import { saveBusinessDay } from '../services/reports';
 import type { BusinessDaySettings } from '../services/reports';
 import { Select } from '../components/Select';
 import { TimeField } from '../components/TimeField';
+import { cloudLinkCapability, cloudManagePermission } from '../services/cloud';
 import { licenseCapability } from '../services/license';
 import { serverHas } from '../services/serverCapabilities';
 
@@ -413,6 +414,7 @@ export function SettingsPage({
   onSaved,
   onOpenStatus,
   onOpenLicense,
+  onOpenCloud,
 }: {
   can: (key: string) => boolean;
   onSaved: () => Promise<void>;
@@ -420,6 +422,8 @@ export function SettingsPage({
   onOpenStatus?: () => void;
   // Etapa L1 (Fase E): Configuración › Licencia, con un servidor que anuncia license-v1.
   onOpenLicense?: () => void;
+  // Etapa N2 (§1.1, N2-D1): Configuración › Reportes en línea, con cloud-link-v1 y «Administrar Reportes en línea».
+  onOpenCloud?: () => void;
 }) {
   const resource = useResource<Settings>('settings');
   return (
@@ -429,6 +433,11 @@ export function SettingsPage({
           {onOpenLicense && serverHas(licenseCapability) && (
             <button type="button" className="secondary-button" onClick={onOpenLicense}>
               <IconLabel icon="key">Licencia</IconLabel>
+            </button>
+          )}
+          {onOpenCloud && serverHas(cloudLinkCapability) && can(cloudManagePermission) && (
+            <button type="button" className="secondary-button" onClick={onOpenCloud}>
+              <IconLabel icon="cloud">Reportes en línea</IconLabel>
             </button>
           )}
           {onOpenStatus && (

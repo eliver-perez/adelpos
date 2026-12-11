@@ -3,6 +3,7 @@ package administration
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -17,10 +18,12 @@ import (
 // de fábrica; N1-E-D4):
 //
 //   - GET cloud/status: el estado del envío (lo local y, con vinculación, GET /status de la nube).
-//   - POST cloud/link {address?, link_code, notice_accepted: true}: vincular. Antes consulta GET /api/health y, si la
-//     nube es de otro entorno que la licencia, responde «Esta dirección es de otro entorno» sin presentar la clave (C10).
-//     notice_accepted es el aviso de la guía 1.4, que el dueño acepta en la pantalla antes de conectar. Sin address, la
-//     dirección de la compilación (vacía en la de producción).
+//   - POST cloud/link {address?, link_code, notice_accepted: true, notice_version}: vincular. Antes consulta GET
+//     /api/health y, si la nube es de otro entorno que la licencia, responde «Esta dirección es de otro entorno» sin
+//     presentar la clave (C10). notice_accepted es el aviso de la guía 1.4, que el dueño acepta en la pantalla antes de
+//     conectar, y notice_version la versión de ese texto (etapa N2, N2-D2): se audita con la operación (quién y cuándo
+//     son el actor y la hora de la fila de auditoría). Sin address, la dirección de la compilación (vacía en la de
+//     producción).
 //   - POST cloud/unlink {confirmed: true, force?}: desconectar (POST /unlink; la nube conserva los datos). Con force, si
 //     la nube no responde, se desconecta solo aquí.
 //   - POST cloud/new-epoch {confirmed: true}: empezar una época nueva por indicación de soporte (especificación §4.3;
@@ -52,13 +55,19 @@ var cloudRoutesList = map[string]string{
 	"cloud/new-epoch": "POST",
 }
 
+// noticeVersionPattern es la forma de notice_version (etapa N2, N2-D2): la versión del texto del aviso que mostró la
+// pantalla, corta y sin espacios («1»).
+var noticeVersionPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
+
 // cloudOperation es una operación autorizada que se completa después de confirmar la autenticación.
 type cloudOperation struct {
 	principal Principal
 	action    string
 	address   string
 	linkCode  string
-	force     bool
+	// noticeVersion es la versión del aviso aceptado al vincular (se audita).
+	noticeVersion string
+	force         bool
 }
 
 func (service *Service) cloudRoutes(_ context.Context, _ pgx.Tx, request Request, principal Principal, route string) (any, error) {
@@ -80,11 +89,14 @@ func (service *Service) cloudRoutes(_ context.Context, _ pgx.Tx, request Request
 			Address        string `json:"address"`
 			LinkCode       string `json:"link_code"`
 			NoticeAccepted bool   `json:"notice_accepted"`
+			NoticeVersion  string `json:"notice_version"`
 		}
 		if err := decodeLicenseBody(request.Body, &input); err != nil {
 			return nil, err
 		}
-		if !input.NoticeAccepted {
+		// El aviso aceptado y la versión de su texto (N2-D2): sin cualquiera de los dos, o con una versión mal formada,
+		// no se vincula.
+		if !input.NoticeAccepted || !noticeVersionPattern.MatchString(input.NoticeVersion) {
 			return nil, &Fault{Status: 400, Code: "CLOUD_NOTICE_REQUIRED",
 				Message: "Antes de conectar, lee y acepta el aviso de qué datos se guardan en Reportes en línea."}
 		}
@@ -95,7 +107,8 @@ func (service *Service) cloudRoutes(_ context.Context, _ pgx.Tx, request Request
 		if _, err := service.Cloud.CheckLinkInput(input.Address, input.LinkCode); err != nil {
 			return nil, cloudFault(err)
 		}
-		return &cloudOperation{principal: principal, action: "link", address: input.Address, linkCode: input.LinkCode}, nil
+		return &cloudOperation{principal: principal, action: "link", address: input.Address, linkCode: input.LinkCode,
+			noticeVersion: input.NoticeVersion}, nil
 	case "cloud/new-epoch":
 		var input struct {
 			Confirmed bool `json:"confirmed"`
@@ -142,7 +155,8 @@ func (service *Service) completeCloudOperation(ctx context.Context, operation *c
 		return view, nil
 	case "link":
 		result, err := service.Cloud.Link(ctx, operation.address, operation.linkCode)
-		details := map[string]any{}
+		// La versión del aviso que aceptó quien vinculó (N2-D2), salga bien o mal.
+		details := map[string]any{"notice_version": operation.noticeVersion}
 		var fault *Fault
 		if err != nil {
 			fault = cloudFault(err)

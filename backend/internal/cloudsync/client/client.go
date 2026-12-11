@@ -14,8 +14,10 @@
 // licensing, y una instalación copiada o sin la huella comprobada no puede firmar (*SignatureError). Cada petición tiene
 // su plazo de 75 s (el contrato recomienda esperar por lo menos 60, sección 16.1), sin proxy ni redirecciones y con TLS
 // verificado. En test_mode solo habla con direcciones de loopback, también al conectar: ninguna prueba llega a
-// cloud.sicrat.com (como el cliente de licencias, licensing/client.go). El cliente nunca registra una licencia, una clave
-// de conexión ni un cuerpo.
+// cloud.sicrat.com (como el cliente de licencias, licensing/client.go). La única excepción es AllowRemote
+// (ADEL_CLOUD_ALLOW_REMOTE=1, etapa N2, N2-D4), que solo pide a mano la prueba contra la nube de pruebas real desde una
+// instancia de desarrollo en test_mode, como ADEL_LICENSE_ALLOW_REMOTE; dentro de una prueba de Go, ni con ella pasa de
+// loopback o 0.0.0.0 (revisión N2, R-5). El cliente nunca registra una licencia, una clave de conexión ni un cuerpo.
 package client
 
 import (
@@ -33,6 +35,7 @@ import (
 	"net/url"
 	"strings"
 	"syscall"
+	"testing"
 	"time"
 
 	"local/ad-el-pos/server/internal/cloudsync/contract"
@@ -89,8 +92,15 @@ type Options struct {
 	AppVersion string
 	// Signer firma (el gestor de la licencia).
 	Signer Signer
-	// TestMode: el servidor de las pruebas solo habla con direcciones de loopback.
+	// TestMode: el servidor de las pruebas solo habla con direcciones de loopback, salvo AllowRemote.
 	TestMode bool
+	// AllowRemote quita la guarda de loopback de TestMode (ADEL_CLOUD_ALLOW_REMOTE=1, etapa N2, N2-D4: la prueba a mano
+	// contra la nube de pruebas real desde una instancia de desarrollo). Sin TestMode no cambia nada. Lo demás sigue
+	// igual: https verificado, sin proxy ni redirecciones. Dentro de una prueba de Go (testing.Testing(), revisión N2,
+	// R-5) solo deja hablar con loopback o con 0.0.0.0 (la nube simulada con AnyAddress): ninguna prueba llega a una
+	// nube real, escriba la dirección como la escriba. Un servidor arrancado con «serve» o el servicio no es una prueba
+	// de Go, así que la excepción le sirve igual.
+	AllowRemote bool
 	// RootCAs reemplaza a las autoridades del sistema (pruebas con una nube simulada con TLS).
 	RootCAs *x509.CertPool
 	// Now es la hora del punto de venta que se firma (pos_time). Sin valor, time.Now.
@@ -112,8 +122,9 @@ type Client struct {
 	logger  *slog.Logger
 }
 
-// New prepara el cliente para una dirección. Una dirección inválida, o una que no es de loopback en test_mode, no es un
-// error aquí: cada llamada responde con su *TransportError (not_configured o remote_not_allowed).
+// New prepara el cliente para una dirección. Una dirección inválida, o una que no es de loopback en test_mode (sin
+// AllowRemote), no es un error aquí: cada llamada responde con su *TransportError (not_configured o
+// remote_not_allowed).
 func New(options Options) *Client {
 	client := &Client{options: options, logger: options.Logger}
 	if client.logger == nil {
@@ -132,7 +143,7 @@ func New(options Options) *Client {
 		client.base, _ = url.Parse(normalized)
 		client.host, _ = contract.HostFromBaseURL(normalized)
 		client.health, _ = contract.HealthURL(normalized)
-		if options.TestMode && !loopbackHost(client.base.Hostname()) {
+		if !hostAllowed(options, client.base.Hostname()) {
 			client.problem = &TransportError{Reason: ReasonRemoteNotAllowed}
 		}
 	}
@@ -148,11 +159,49 @@ func (client *Client) BaseURL() string {
 	return client.base.String()
 }
 
-// newHTTPClient: TLS 1.2 o más, sin proxy ni redirecciones y, en test_mode, una conexión que se niega a cualquier
-// dirección que no sea de loopback (también si un nombre la resuelve así).
+// insideGoTest dice si el código corre en una prueba de Go (un binario de «go test»). Es una variable solo para que la
+// prueba de la guarda pueda simular un servidor de verdad.
+var insideGoTest = testing.Testing
+
+// loopbackGuard dice si el cliente solo puede hablar con loopback: en test_mode, salvo AllowRemote.
+func loopbackGuard(options Options) bool {
+	return options.TestMode && !options.AllowRemote
+}
+
+// testRemoteGuard dice si AllowRemote está dentro de una prueba de Go (revisión N2, R-5): entonces solo loopback o
+// 0.0.0.0.
+func testRemoteGuard(options Options) bool {
+	return options.AllowRemote && insideGoTest()
+}
+
+// hostAllowed dice si el cliente puede hablar con un host (antes de resolverlo): en test_mode, solo loopback, salvo
+// AllowRemote; con AllowRemote dentro de una prueba de Go, solo loopback o 0.0.0.0.
+func hostAllowed(options Options, host string) bool {
+	switch {
+	case testRemoteGuard(options):
+		return loopbackHost(host) || unspecifiedHost(host)
+	case loopbackGuard(options):
+		return loopbackHost(host)
+	}
+	return true
+}
+
+// unspecifiedHost: la dirección sin especificar (0.0.0.0 o ::), que en macOS y Linux llega a loopback sin salir de la
+// computadora.
+func unspecifiedHost(host string) bool {
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsUnspecified()
+}
+
+// newHTTPClient: TLS 1.2 o más, sin proxy ni redirecciones y, en test_mode (sin AllowRemote), una conexión que se
+// niega a cualquier dirección que no sea de loopback (también si un nombre la resuelve así); con AllowRemote dentro de
+// una prueba de Go, una que solo acepta loopback o 0.0.0.0.
 func newHTTPClient(options Options) *http.Client {
 	dialer := &net.Dialer{Timeout: 15 * time.Second}
-	if options.TestMode {
+	switch {
+	case testRemoteGuard(options):
+		dialer.Control = loopbackOrUnspecifiedOnly
+	case loopbackGuard(options):
 		dialer.Control = loopbackOnly
 	}
 	transport := &http.Transport{
@@ -184,6 +233,20 @@ func loopbackOnly(_ string, address string, _ syscall.RawConn) error {
 	}
 	ip := net.ParseIP(host)
 	if ip == nil || !ip.IsLoopback() {
+		return errRemoteNotAllowed
+	}
+	return nil
+}
+
+// loopbackOrUnspecifiedOnly es el control de la conexión con AllowRemote dentro de una prueba de Go: loopback o
+// 0.0.0.0, ya resueltas.
+func loopbackOrUnspecifiedOnly(_ string, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return errRemoteNotAllowed
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || (!ip.IsLoopback() && !ip.IsUnspecified()) {
 		return errRemoteNotAllowed
 	}
 	return nil

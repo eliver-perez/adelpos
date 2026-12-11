@@ -26,6 +26,10 @@ const MAINTENANCE_TIMEOUT_SECONDS: u64 = 130;
 // Etapa L1 (Fase E): activar, transferir, buscar actualización, liberar la licencia y comprobar la hora hablan con el
 // servidor de licencias con sus reintentos; Go les da hasta 75 s.
 const LICENSE_TIMEOUT_SECONDS: u64 = 80;
+// Etapa N2 (N2-D5): las rutas cloud/* de «Reportes en línea» hablan con ADEL POS Cloud después de confirmar su
+// transacción (el estado puede esperar a la nube hasta 20 s; vincular, la salud, un desafío y la vinculación); Go les
+// da hasta 150 s. Sin este plazo, un estado lento terminaría en el de 12 s y contaría como «Sin conexión».
+const CLOUD_TIMEOUT_SECONDS: u64 = 155;
 
 pub(crate) fn resource_id(id: Option<&str>) -> Result<&str, String> {
     let value = id.ok_or("Falta el identificador del registro.")?;
@@ -182,6 +186,12 @@ fn route(operation: &str, id: Option<&str>) -> Result<(Method, String), String> 
         "license_deactivate" => Some((Method::POST, "license/deactivate")),
         "license_identity_regenerate" => Some((Method::POST, "license/identity/regenerate")),
         "license_time_check" => Some((Method::POST, "license/time-check")),
+        // Etapa N2 (N2-D5): Configuración › Reportes en línea (ADEL POS Cloud, etapa N1). Go exige «Administrar Reportes
+        // en línea» (cloud.manage) en las cuatro; la clave de conexión solo viaja en el cuerpo de cloud_link.
+        "cloud_status" => Some((Method::GET, "cloud/status")),
+        "cloud_link" => Some((Method::POST, "cloud/link")),
+        "cloud_unlink" => Some((Method::POST, "cloud/unlink")),
+        "cloud_new_epoch" => Some((Method::POST, "cloud/new-epoch")),
         "sessions" => Some((Method::GET, "sessions")),
         "audit" => Some((Method::GET, "audit")),
         "preferences" => Some((Method::GET, "preferences")),
@@ -942,6 +952,9 @@ pub async fn api_request(
     if license_online(&operation) {
         request = request.timeout(Duration::from_secs(LICENSE_TIMEOUT_SECONDS));
     }
+    if cloud_online(&operation) {
+        request = request.timeout(Duration::from_secs(CLOUD_TIMEOUT_SECONDS));
+    }
     if let Some(body) = body {
         request = request.json(&body);
     }
@@ -1032,6 +1045,15 @@ pub(crate) fn license_online(operation: &str) -> bool {
             | "license_refresh"
             | "license_deactivate"
             | "license_time_check"
+    )
+}
+
+// cloud_online dice si la operación es de «Reportes en línea» (etapa N2, N2-D5): las cuatro rutas cloud/* pueden
+// esperar a ADEL POS Cloud, también el estado.
+pub(crate) fn cloud_online(operation: &str) -> bool {
+    matches!(
+        operation,
+        "cloud_status" | "cloud_link" | "cloud_unlink" | "cloud_new_epoch"
     )
 }
 
@@ -2834,6 +2856,53 @@ mod tests {
         assert!(license_online("license_time_check"));
         assert!(!license_online("license_status"));
         assert!(allowed_query_keys("license_status").is_empty());
+    }
+
+    #[test]
+    fn cloud_routes_are_closed() {
+        // Etapa N2 (N2-D5): las cuatro rutas de «Reportes en línea», cerradas, sin identificador ni parámetros de
+        // consulta, y con su propio plazo (más que los 150 s de Go).
+        for (operation, method, path) in [
+            ("cloud_status", Method::GET, "cloud/status"),
+            ("cloud_link", Method::POST, "cloud/link"),
+            ("cloud_unlink", Method::POST, "cloud/unlink"),
+            ("cloud_new_epoch", Method::POST, "cloud/new-epoch"),
+        ] {
+            assert_eq!(
+                route(operation, None).unwrap(),
+                (method.clone(), path.to_string()),
+                "{operation}"
+            );
+            // Un identificador no cambia la ruta: nunca llega a Go por aquí.
+            assert_eq!(
+                route(operation, Some("../../license/deactivate")).unwrap(),
+                (method, path.to_string()),
+                "{operation}"
+            );
+            assert!(cloud_online(operation), "{operation}");
+            assert!(!license_online(operation), "{operation}");
+            assert!(allowed_query_keys(operation).is_empty(), "{operation}");
+        }
+        for operation in [
+            "cloud",
+            "cloud_other",
+            "cloud_link_status",
+            "cloud_new-epoch",
+            "cloud_relink",
+        ] {
+            assert!(route(operation, None).is_err(), "{operation}");
+            assert!(!cloud_online(operation), "{operation}");
+        }
+        for operation in [
+            "license_status",
+            "license_activate",
+            "reports_run",
+            "system_status",
+        ] {
+            assert!(!cloud_online(operation), "{operation}");
+        }
+        // Go da 150 s a cloud/* (cloudTimeout en administration/cloud.go); el puente de Playwright usa lo mismo.
+        assert_eq!(CLOUD_TIMEOUT_SECONDS, 155);
     }
 
     #[test]

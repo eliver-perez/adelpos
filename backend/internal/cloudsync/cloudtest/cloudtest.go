@@ -13,12 +13,19 @@ package cloudtest
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -88,6 +95,11 @@ type Options struct {
 	Environment string
 	// TLS sirve con https (httptest.NewTLSServer); sin él, http en loopback (la nube local de pruebas).
 	TLS bool
+	// AnyAddress (etapa N2, N2-D4; implica TLS) sirve con un certificado propio que también vale para 0.0.0.0: la
+	// dirección https://0.0.0.0:<puerto> (AnyAddressURL) no es de loopback para la guarda de test_mode, pero en macOS y
+	// Linux llega a este servidor sin salir de la computadora. Sirve para probar ADEL_CLOUD_ALLOW_REMOTE sin llamar a
+	// ningún servidor real. Solo GET /api/health responde por esa dirección: las firmas llevan el host de BaseURL.
+	AnyAddress bool
 }
 
 // link es la vinculación de un par.
@@ -130,6 +142,14 @@ type Server struct {
 	cloudOK   bool
 	legacy    []string
 	revisions map[string]int64
+	// checkpoints da «checkpoints» de la respuesta de cada lote aceptado (nil: la lista vacía).
+	checkpoints func(*contract.Batch) []Checkpoint
+}
+
+// Checkpoint es el resultado de un corte de control en la respuesta de un lote (contrato 8.7 y 12.4).
+type Checkpoint struct {
+	ID     string `json:"id"`
+	Result string `json:"result"`
 }
 
 // New arranca la nube simulada; se cierra sola al terminar la prueba.
@@ -153,7 +173,11 @@ func New(t *testing.T, options Options) *Server {
 		server.environment = contract.EnvironmentTest
 	}
 	handler := http.HandlerFunc(server.serve)
-	if options.TLS {
+	if options.AnyAddress {
+		server.server = httptest.NewUnstartedServer(handler)
+		server.server.TLS = &tls.Config{Certificates: []tls.Certificate{anyAddressCertificate(t)}}
+		server.server.StartTLS()
+	} else if options.TLS {
 		server.server = httptest.NewTLSServer(handler)
 	} else {
 		server.server = httptest.NewServer(handler)
@@ -170,6 +194,37 @@ func (server *Server) BaseURL() string {
 // Address es la dirección sin /api/v1 (como la escribiría el usuario).
 func (server *Server) Address() string {
 	return server.server.URL
+}
+
+// AnyAddressURL es https://0.0.0.0:<puerto> de un servidor con AnyAddress (sin /api/v1).
+func (server *Server) AnyAddressURL() string {
+	address := server.server.Listener.Addr().(*net.TCPAddr)
+	return "https://0.0.0.0:" + strconv.Itoa(address.Port)
+}
+
+// anyAddressCertificate es un certificado de prueba, de una hora, para 127.0.0.1, ::1 y 0.0.0.0.
+func anyAddressCertificate(t *testing.T) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "nube simulada"},
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback, net.IPv4zero},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
 // HTTPServer es el httptest.Server (para su certificado en las pruebas con TLS).
@@ -190,6 +245,28 @@ func (server *Server) SetCloudActive(active bool) {
 	server.mutex.Lock()
 	defer server.mutex.Unlock()
 	server.cloudOK = active
+}
+
+// SetCheckpoints fija la lista «checkpoints» de la respuesta de cada lote aceptado (también de uno repetido): answer
+// recibe el lote y la devuelve; nil vuelve a la lista vacía. La nube simulada no compara nada: lo decide la prueba
+// (etapa N2, N2-D3). answer corre con el servidor ocupado: no debe llamar a sus métodos.
+func (server *Server) SetCheckpoints(answer func(*contract.Batch) []Checkpoint) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.checkpoints = answer
+}
+
+// AnswerCheckpoints responde result a cada ledger_checkpoint del lote, en su orden (para SetCheckpoints).
+func AnswerCheckpoints(result string) func(*contract.Batch) []Checkpoint {
+	return func(batch *contract.Batch) []Checkpoint {
+		answers := []Checkpoint{}
+		for _, record := range batch.Records {
+			if record.Type == contract.TypeLedgerCheckpoint {
+				answers = append(answers, Checkpoint{ID: record.ID, Result: result})
+			}
+		}
+		return answers
+	}
 }
 
 // SetLegacyComplete fija data.legacy_batches_complete.
@@ -635,7 +712,13 @@ func (server *Server) acceptBatchLocked(current *link, batch *contract.Batch, bo
 	body2["accepted_sequence"] = batch.Sequence
 	body2["duplicate"] = duplicate
 	body2["records"] = map[string]any{"applied": len(batch.Records), "unchanged": 0, "quarantined": 0, "excluded_columns_dropped": 0}
-	body2["checkpoints"] = []any{}
+	checkpoints := []Checkpoint{}
+	if server.checkpoints != nil {
+		if answers := server.checkpoints(batch); answers != nil {
+			checkpoints = answers
+		}
+	}
+	body2["checkpoints"] = checkpoints
 	return jsonReply(200, body2)
 }
 

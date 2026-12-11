@@ -66,6 +66,7 @@ import { ActivationStartPage } from './pages/license/ActivationStartPage';
 import { ClockBlockPage } from './pages/license/ClockBlockPage';
 import { LicenseNotices } from './pages/license/LicenseNotices';
 import { LicensePage } from './pages/license/LicensePage';
+import { CloudPage } from './pages/cloud/CloudPage';
 import {
   licenseCapability,
   licenseChangeEvent,
@@ -677,6 +678,7 @@ function ApplicationContent({
             onSaved={session.refresh}
             onOpenStatus={() => requestScreen('status')}
             onOpenLicense={() => requestScreen('license')}
+            onOpenCloud={() => requestScreen('cloud')}
           />
         );
       case 'status':
@@ -694,6 +696,9 @@ function ApplicationContent({
             onChanged={session.refresh}
           />
         );
+      case 'cloud':
+        // Etapa N2 (§1, N2-D1): Configuración › Reportes en línea.
+        return <CloudPage timezone={identity.establishment.timezone} />;
       case 'clock':
         // Etapa L1 (Fase E, §6.2): la pantalla de la fecha y hora de la computadora principal.
         return license ? (

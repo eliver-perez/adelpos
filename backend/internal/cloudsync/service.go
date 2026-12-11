@@ -60,8 +60,11 @@ type Options struct {
 	LinkFile string
 	// AppVersion es la versión de AD-EL POS.
 	AppVersion string
-	// TestMode: el servidor de las pruebas solo habla con loopback (client.Options.TestMode).
+	// TestMode: el servidor de las pruebas solo habla con loopback (client.Options.TestMode), salvo AllowRemote.
 	TestMode bool
+	// AllowRemote: con TestMode, también con direcciones que no son de loopback (ADEL_CLOUD_ALLOW_REMOTE=1, etapa N2,
+	// N2-D4; client.Options.AllowRemote). Solo la prueba a mano contra la nube de pruebas real.
+	AllowRemote bool
 	// RootCAs reemplaza a las autoridades del sistema (pruebas con una nube simulada con TLS).
 	RootCAs *x509.CertPool
 	// Logger recibe los avisos técnicos (sin licencias, claves ni cuerpos).
@@ -223,6 +226,7 @@ func (service *Service) clientFor(baseURL string) *client.Client {
 		AppVersion:  service.options.AppVersion,
 		Signer:      service.license,
 		TestMode:    service.options.TestMode,
+		AllowRemote: service.options.AllowRemote,
 		RootCAs:     service.options.RootCAs,
 		Now:         service.now,
 		Timeout:     service.options.RequestTimeout,

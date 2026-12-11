@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import secrets
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -25,6 +26,12 @@ CLEAN_PORT = 8185
 UNLICENSED_PORT = 8187
 LICENSE_PORT = 8189
 LICENSE_TRUST = ROOT / "contracts/licencias/v1/fixtures/vectors.json"
+# Etapa N2 (Fase B, N2-D10): con ADEL_NUBE_LOCAL=<carpeta de la nube local de la N1> (ADEL POS Cloud con su propio
+# clúster; su guion nube.sh y su MANUAL.md) también corre workflow-stagez-n2-cloud.spec.ts, la pantalla «Reportes en
+# línea» contra esa nube: se revisa que sus puertos estén libres (API 8720, proxy 8721, clúster 55720), se arranca vacía
+# una sola vez para los dos motores, Playwright recibe la carpeta en ADEL_BROWSER_CLOUD_DIR y al final queda vacía y
+# detenida, también si algo falla. Sin la variable la especificación se omite. Nunca se habla con cloud.sicrat.com.
+CLOUD_PORTS = (8720, 8721, 55720)
 
 
 def prepare_server(port, license_url):
@@ -67,6 +74,10 @@ def start_server(server, license_ca):
         ADEL_TEST_LICENSE_CA=str(license_ca),
         ADEL_TEST_CLOCK_FILE=str(server["clock"]),
     )
+    # Ningún servidor de las pruebas habla con un servidor real: sin las excepciones de la guarda de loopback de
+    # test_mode, que solo se usan a mano contra los entornos de prueba reales (L1-D18; etapa N2, N2-D4).
+    environment.pop("ADEL_LICENSE_ALLOW_REMOTE", None)
+    environment.pop("ADEL_CLOUD_ALLOW_REMOTE", None)
     log = (server["directory"] / "server.log").open("w")
     server["log"] = log
     server["process"] = subprocess.Popen(
@@ -126,7 +137,34 @@ def start_license_simulator(tools):
     raise RuntimeError("El servidor de licencias simulado no quedó listo")
 
 
-def run_browser(engine):
+def port_in_use(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.5)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+def local_cloud_folder():
+    """La carpeta de la nube local de ADEL_NUBE_LOCAL, o None sin la variable. No arranca nada."""
+    value = os.environ.get("ADEL_NUBE_LOCAL")
+    if not value:
+        return None
+    folder = Path(value).expanduser().resolve()
+    if not (folder / "nube.sh").is_file():
+        raise SystemExit(f"ADEL_NUBE_LOCAL no es la carpeta de la nube local: falta {folder / 'nube.sh'}")
+    busy = [str(port) for port in CLOUD_PORTS if port_in_use(port)]
+    if busy:
+        raise SystemExit(
+            f"Los puertos de la nube local ya están ocupados ({', '.join(busy)}): no se toca nada. "
+            "Si es la misma nube local, detenla con nube.sh detener."
+        )
+    return folder
+
+
+def local_cloud(folder, *args):
+    subprocess.run([str(folder / "nube.sh"), *args], cwd=folder, check=True)
+
+
+def run_browser(engine, cloud_folder=None):
     database = runpy.run_path(str(ROOT / "scripts/database.py"))
     database["ensure_owned"]()
     servers = []
@@ -166,6 +204,13 @@ def run_browser(engine):
             ADEL_BROWSER_UNLICENSED_PROVISIONING=str(unlicensed["directory"] / "provisioning-token"),
             PLAYWRIGHT_BROWSERS_PATH=str(ROOT / ".cache/playwright"),
         )
+        # Los servidores que arrancan las especificaciones (ADEL_BROWSER_SERVER_BINARY) heredan este entorno.
+        environment.pop("ADEL_LICENSE_ALLOW_REMOTE", None)
+        environment.pop("ADEL_CLOUD_ALLOW_REMOTE", None)
+        # Etapa N2: la nube local solo llega por ADEL_NUBE_LOCAL (la arranca este guion).
+        environment.pop("ADEL_BROWSER_CLOUD_DIR", None)
+        if cloud_folder is not None:
+            environment["ADEL_BROWSER_CLOUD_DIR"] = str(cloud_folder)
         subprocess.run(
             ["npm", "run", "test:browser", "--", "--project", engine],
             cwd=ROOT / "desktop",
@@ -193,5 +238,18 @@ def run_browser(engine):
         shutil.rmtree(tools, ignore_errors=True)
 
 
-for engine in ("chromium", "webkit"):
-    run_browser(engine)
+cloud = local_cloud_folder()
+cloud_started = False
+try:
+    if cloud is not None:
+        cloud_started = True
+        local_cloud(cloud, "iniciar")
+        local_cloud(cloud, "reiniciar-base", "--si")
+    for engine in ("chromium", "webkit"):
+        run_browser(engine, cloud)
+finally:
+    if cloud_started:
+        try:
+            local_cloud(cloud, "reiniciar-base", "--si")
+        finally:
+            local_cloud(cloud, "detener")

@@ -1,10 +1,11 @@
 package cloudsync
 
-// El estado propio del trabajo de envío (las columnas de la sección «Fase E» de la 0033 en app.cloud_state): la última
-// respuesta de la nube, el último error, la pausa con su motivo y la espera creciente, lo que dejó de enviarse, lo
-// último que dijo la nube y la entrega de la licencia. El resto de la fila (la vinculación, la época, las secuencias, la
-// carga inicial y la «Última sincronización», last_accepted_at) es del motor. Vive en la base, como el del motor: al
-// restaurar un respaldo vuelve el de entonces.
+// El estado propio del trabajo de envío (las columnas de la sección «Fase E» de la 0033 y de la sección «Fase A» de la
+// 0034 en app.cloud_state): la última respuesta de la nube, el último error, la pausa con su motivo y la espera
+// creciente, lo que dejó de enviarse, lo último que dijo la nube, la entrega de la licencia y el último corte de
+// control comparado (etapa N2, N2-D3). El resto de la fila (la vinculación, la época, las secuencias, la carga inicial y
+// la «Última sincronización», last_accepted_at) es del motor. Vive en la base, como el del motor: al restaurar un
+// respaldo vuelve el de entonces.
 
 import (
 	"context"
@@ -50,6 +51,14 @@ type syncState struct {
 	LicenseDeliveredSHA256 string
 	LicenseRejectedSHA256  string
 	LicenseRejectedReason  string
+	// CheckpointID, CheckpointResult, CheckpointAt y CheckpointEpoch son el último corte de control que la nube comparó
+	// (etapa N2, N2-D3; contrato 8.7 y 12.4): su id, «match» o «mismatch», cuándo llegó el resultado y la época del lote
+	// que lo trajo. Van juntos (los cuatro vacíos: ninguno todavía). La regla está en noteCheckpoints (worker.go);
+	// vincular y desconectar los vacían.
+	CheckpointID     string
+	CheckpointResult string
+	CheckpointAt     *time.Time
+	CheckpointEpoch  string
 }
 
 // stateStore guarda syncState. El de PostgreSQL es pgStore; las pruebas sin base usan uno en memoria.
@@ -58,8 +67,8 @@ type stateStore interface {
 	Save(ctx context.Context, state syncState) error
 }
 
-// pgStore lee y escribe las columnas de la «Fase E» en la única fila de app.cloud_state, con el pool propio del envío.
-// Nunca toma un candado consultivo ni toca otra tabla.
+// pgStore lee y escribe las columnas de la «Fase E» (0033) y de la «Fase A» (0034) en la única fila de app.cloud_state,
+// con el pool propio del envío. Nunca toma un candado consultivo ni toca otra tabla.
 type pgStore struct {
 	pool *pgxpool.Pool
 }
@@ -80,11 +89,14 @@ func (store pgStore) Load(ctx context.Context) (syncState, error) {
             coalesce(stopped_code,''), coalesce(live_stopped_code,''), coalesce(history_stopped_code,''),
             coalesce(streams_stopped_epoch,''), cloud_status,
             clock_warning, quarantined_records, coalesce(license_delivered_sha256,''),
-            coalesce(license_rejected_sha256,''), coalesce(license_rejected_reason,'')
+            coalesce(license_rejected_sha256,''), coalesce(license_rejected_reason,''),
+            coalesce(compared_checkpoint_id::text,''), coalesce(compared_checkpoint_result,''), compared_checkpoint_at,
+            coalesce(compared_checkpoint_epoch,'')
         FROM app.cloud_state`).Scan(&state.LastContactAt, &state.LastErrorCode,
 		&state.LastErrorMessage, &state.LastErrorAt, &state.PausedUntil, &state.PauseReason, &state.RetryAttempts,
 		&state.StoppedCode, &state.LiveStoppedCode, &state.HistoryStoppedCode, &state.StoppedEpoch, &cloud, &state.ClockWarning,
-		&state.QuarantinedRecords, &state.LicenseDeliveredSHA256, &state.LicenseRejectedSHA256, &state.LicenseRejectedReason)
+		&state.QuarantinedRecords, &state.LicenseDeliveredSHA256, &state.LicenseRejectedSHA256, &state.LicenseRejectedReason,
+		&state.CheckpointID, &state.CheckpointResult, &state.CheckpointAt, &state.CheckpointEpoch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return state, errors.New("falta la fila del estado de la nube")
 	}
@@ -117,11 +129,14 @@ func (store pgStore) Save(ctx context.Context, state syncState) error {
             pause_reason=NULLIF($6,''), retry_attempts=$7, stopped_code=NULLIF($8,''), live_stopped_code=NULLIF($9,''),
             history_stopped_code=NULLIF($10,''), streams_stopped_epoch=NULLIF($11,''), cloud_status=$12::jsonb,
             clock_warning=$13, quarantined_records=$14, license_delivered_sha256=NULLIF($15,''),
-            license_rejected_sha256=NULLIF($16,''), license_rejected_reason=NULLIF($17,''), updated_at=now()`,
+            license_rejected_sha256=NULLIF($16,''), license_rejected_reason=NULLIF($17,''),
+            compared_checkpoint_id=NULLIF($18,'')::uuid, compared_checkpoint_result=NULLIF($19,''),
+            compared_checkpoint_at=$20, compared_checkpoint_epoch=NULLIF($21,''), updated_at=now()`,
 		state.LastContactAt, state.LastErrorCode, truncate(state.LastErrorMessage, 500),
 		state.LastErrorAt, state.PausedUntil, state.PauseReason, state.RetryAttempts, state.StoppedCode,
 		state.LiveStoppedCode, state.HistoryStoppedCode, state.StoppedEpoch, cloud, state.ClockWarning,
-		state.QuarantinedRecords, state.LicenseDeliveredSHA256, state.LicenseRejectedSHA256, state.LicenseRejectedReason)
+		state.QuarantinedRecords, state.LicenseDeliveredSHA256, state.LicenseRejectedSHA256, state.LicenseRejectedReason,
+		state.CheckpointID, state.CheckpointResult, state.CheckpointAt, state.CheckpointEpoch)
 	if err != nil {
 		return err
 	}

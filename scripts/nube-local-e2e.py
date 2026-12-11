@@ -59,6 +59,8 @@ LICENSE_VECTORS = ROOT / "contracts/licencias/v1/fixtures/vectors.json"
 RECORD_TYPES = ROOT / "contracts/nube/v1/schemas/record-types.json"
 FORBIDDEN_PORTS = {55432, 55710, 8181, 8443}
 CLIENT_HEADERS = {"X-Client-Version": "0.20.0", "X-Client-Kind": "desktop"}
+# La versión del texto del aviso que acepta la pantalla antes de vincular (etapa N2, N2-D2): cloud/link la exige.
+NOTICE_VERSION = "1"
 
 
 class Falla(Exception):
@@ -271,6 +273,7 @@ class Pos:
         environment = dict(os.environ, ADEL_TEST_LICENSE_TRUST=str(LICENSE_VECTORS),
                            ADEL_TEST_CLOUD_INTERVAL=self.options.intervalo)
         environment.pop("ADEL_LICENSE_ALLOW_REMOTE", None)
+        environment.pop("ADEL_CLOUD_ALLOW_REMOTE", None)
         self.log_file = open(self.log_path, "a")
         self.process = subprocess.Popen([str(self.binary), "serve", "--config", str(self.config)], cwd=self.folder,
                                         env=environment, stdout=self.log_file, stderr=self.log_file)
@@ -871,7 +874,7 @@ class Prueba:
         other = OtherEnvironment("production")
         try:
             code_status, body = pos.request("POST", "cloud/link", {"address": other.address, "link_code": code,
-                                                                   "notice_accepted": True}, timeout=90)
+                                                                   "notice_accepted": True, "notice_version": NOTICE_VERSION}, timeout=90)
         finally:
             other.close()
         error = body.get("error", {})
@@ -879,8 +882,12 @@ class Prueba:
               f"Otro entorno: se esperaba 409 CLOUD_OTHER_ENVIRONMENT y llegó {code_status} {error.get('code')}")
         check(other.received == [("GET", "/api/health")], f"La nube de otro entorno recibió {other.received}")
         status = pos.call("POST", "cloud/link", {"address": self.nube.address, "link_code": code,
-                                                 "notice_accepted": True}, timeout=180)
+                                                 "notice_accepted": True, "notice_version": NOTICE_VERSION}, timeout=180)
         check(status.get("linked"), "No quedó vinculada")
+        # Etapa N2 (N2-D2): el aviso aceptado queda auditado con la versión de su texto.
+        notice = pos.scalar("SELECT after_state->>'notice_version' FROM app.audit_events WHERE action='cloud.linked' "
+                            "ORDER BY occurred_at DESC LIMIT 1")
+        check(notice == NOTICE_VERSION, f"La auditoría de vincular no lleva la versión del aviso: {notice!r}")
         log("Vinculada con la misma clave después del rechazo por otro entorno (la clave no se gastó)")
         # Sin «cloud»: la carga inicial espera (cloud_inactive).
         pos.wait_state(lambda state: state["pause"] == "cloud_inactive", 120, "Sin la función cloud")
@@ -903,10 +910,19 @@ class Prueba:
         revision = self.nube.scalar("SELECT max(revision) FROM core.licenses WHERE license_id = :'p1'::uuid",
                                     first["license_id"]) if self._has_license_revision() else None
         status = pos.cloud_status()
+        # Etapa N2 (N2-D3): la nube comparó el corte posterior a la carga inicial y cuadró, y queda en el estado; cada
+        # lote aceptado dice su cuarentena y sus columnas descartadas, en cero.
+        checkpoint = status.get("checkpoint") or {}
+        check(checkpoint.get("result") == "match", f"El corte posterior a la carga no quedó en match: {checkpoint}")
+        accepted = pos.log_events("cloud_batch_accepted")
+        check(accepted and all(event.get("quarantined") == 0 and event.get("excluded_columns_dropped") == 0
+                               for event in accepted),
+              "Un lote aceptado no dice cuarentena y columnas descartadas en cero")
         self.note("vincular", "con_cloud", {"segundos_hasta_al_dia": round(time.time() - started, 1),
                                             "espera_al_dia": round(elapsed, 1), "revision_en_la_nube": revision,
                                             "licencia_entregada": status["license"]["delivered"],
-                                            "historial": status["history"]})
+                                            "historial": status["history"], "corte": checkpoint.get("result"),
+                                            "lotes_aceptados": len(accepted)})
         log(f"Licencia con cloud entregada y carga inicial completa en {time.time() - started:.1f} s")
 
     def _has_license_revision(self):
@@ -1142,7 +1158,7 @@ class Prueba:
             self.prepare("limpio", self.options.zona, seed=False, cloud=True, port=self.options.puerto + 1)
             self.new_branch(self.license["license_id"], "Sucursal del historial sintético")
             self.pos.call("POST", "cloud/link", {"address": self.nube.address, "link_code": self.link_code(),
-                                                 "notice_accepted": True}, timeout=180)
+                                                 "notice_accepted": True, "notice_version": NOTICE_VERSION}, timeout=180)
             self.pos.wait_synced(label="la instalación limpia vinculada")
             self.scenario_history()
         finally:
@@ -1363,6 +1379,9 @@ class Prueba:
         batches_before = int(nube.scalar("SELECT count(*) FROM ingest.batches WHERE branch_id = :'p1'::uuid",
                                          self.branch_id))
         nube.admin("desvincular", "--sucursal", self.branch_id)
+        if shop.shift_id is None:
+            # Solo con «vincular,desvincular» (etapa N2): nadie abrió el turno que necesita el cobro.
+            shop.open_shift("500")
         account_id = shop.account("Después de desvincular", "Mesa 10", [shop.line("soda", 1)])
         shop.pay(account_id, "cash", "total", received="50")
         pos.wait_state(lambda state: state["stopped"], 180, "Desvincular desde la nube")
@@ -1581,7 +1600,7 @@ def main():
             test.new_branch(first["license_id"], "Sucursal con el historial")
             started = time.time()
             pos.call("POST", "cloud/link", {"address": test.nube.address, "link_code": test.link_code(),
-                                            "notice_accepted": True}, timeout=180)
+                                            "notice_accepted": True, "notice_version": NOTICE_VERSION}, timeout=180)
             cut = test.cut_during_load(options.cortar_en) if options.cortar_en else None
             elapsed = pos.wait_synced(timeout=14400, label="la carga inicial con el historial")
             total = time.time() - started

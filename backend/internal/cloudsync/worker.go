@@ -395,6 +395,11 @@ func (service *Service) sendBatch(ctx context.Context, run *cycleRun, batch *Bat
 		}
 		return false, &out
 	}
+	// El resultado de los cortes del lote se anota y, si cambió, se guarda enseguida, antes de sacar el lote de la cola
+	// (revisión N2, R-2): una vez fuera, la nube no vuelve a mandar ese resultado, así que un fallo del guardado del final
+	// del ciclo o una caída no deben perder un mismatch. Si Accepted falla, el lote se reenvía y la nube responde lo que
+	// ya comparó (contrato 12.4), que no cambia nada.
+	service.noteCheckpoints(ctx, run, batch, response.Checkpoints)
 	// Engine.Accepted también anota la «Última sincronización» (last_accepted_at, en la misma transacción que saca el
 	// lote de la cola).
 	if err := service.engine.Accepted(ctx, batch); err != nil {
@@ -428,10 +433,13 @@ func (service *Service) sendBatch(ctx context.Context, run *cycleRun, batch *Bat
 }
 
 // logBatchResult deja en la bitácora lo que la nube dijo del lote: con un mismatch se sigue enviando (soporte ve la
-// alerta en la nube); cuarentena o columnas descartadas son un error del programa.
+// alerta en la nube); cuarentena o columnas descartadas son un error del programa. La línea cloud_batch_accepted lleva
+// siempre quarantined y excluded_columns_dropped, también en cero (etapa N2: la prueba contra la nube real los revisa
+// en cada lote).
 func (service *Service) logBatchResult(batch *Batch, response *client.BatchResponse) {
 	service.logger.Info("cloud_batch_accepted", "stream", batch.Stream, "sequence", batch.Sequence,
-		"records", batch.RecordCount, "duplicate", response.Duplicate, "applied", response.Records.Applied)
+		"records", batch.RecordCount, "duplicate", response.Duplicate, "applied", response.Records.Applied,
+		"quarantined", response.Records.Quarantined, "excluded_columns_dropped", response.Records.ExcludedColumnsDropped)
 	if response.Records.Quarantined > 0 || response.Records.ExcludedColumnsDropped > 0 {
 		service.logger.Error("cloud_batch_records_rejected", "stream", batch.Stream, "sequence", batch.Sequence,
 			"quarantined", response.Records.Quarantined, "excluded_columns_dropped", response.Records.ExcludedColumnsDropped)
@@ -441,6 +449,77 @@ func (service *Service) logBatchResult(batch *Batch, response *client.BatchRespo
 			service.logger.Error("cloud_checkpoint_mismatch", "checkpoint_id", checkpoint.ID, "stream", batch.Stream,
 				"sequence", batch.Sequence)
 		}
+	}
+}
+
+// Resultados de un corte de control (contrato 12.4) que se guardan en el estado: los que dicen si cuadró.
+const (
+	CheckpointMatch    = "match"
+	CheckpointMismatch = "mismatch"
+)
+
+// noteCheckpoints guarda en el estado el último corte de control comparado de la respuesta 200 de un lote (etapa N2,
+// N2-D3; contrato 8.7 y 12.4), con la época del lote. Recorre la lista «checkpoints» en su orden:
+//
+//   - «not_compared» no cambia nada;
+//   - «mismatch» reemplaza siempre al resultado guardado;
+//   - «match» reemplaza a un «match» o a nada, pero no a un «mismatch» de la misma época (revisión N2, R-1, decisión del
+//     coordinador): los cortes no cubren las mismas tablas (el del historial anterior, el posterior a la carga, el
+//     diario), y dentro de una época lo perdido no se vuelve a enviar, así que un «mismatch» no se corrige solo. Lo quita
+//     el primer resultado de una época posterior (la época nueva que pide soporte, una restauración), o vincular o
+//     desconectar, que vacían el estado.
+//
+// El mismo corte con el mismo resultado en la misma época (un lote repetido: la nube responde lo que ya había comparado)
+// conserva su hora. Un id que no es un UUID en minúsculas, un resultado desconocido o un lote sin época válida no se
+// guardan (la nube o el lote no cumplirían el contrato): queda en la bitácora. Si el corte cambió, el estado del ciclo se
+// guarda enseguida (R-2), en la transacción corta de store.Save, con lock_timeout y sin candado consultivo; si ese
+// guardado falla, queda en la bitácora y el del final del ciclo lo vuelve a intentar.
+func (service *Service) noteCheckpoints(ctx context.Context, run *cycleRun, batch *Batch, checkpoints []client.Checkpoint) {
+	changed := false
+	for _, checkpoint := range checkpoints {
+		switch checkpoint.Result {
+		case CheckpointMatch, CheckpointMismatch:
+		case "not_compared":
+			continue
+		default:
+			service.logger.Warn("cloud_checkpoint_result_unknown", "checkpoint_id", checkpoint.ID, "result", checkpoint.Result,
+				"stream", batch.Stream, "sequence", batch.Sequence)
+			continue
+		}
+		if !contract.IsUUID(checkpoint.ID) {
+			service.logger.Warn("cloud_checkpoint_id_invalid", "result", checkpoint.Result, "stream", batch.Stream,
+				"sequence", batch.Sequence)
+			continue
+		}
+		if !contract.ValidDataEpoch(batch.Epoch) {
+			service.logger.Error("cloud_checkpoint_epoch_invalid", "checkpoint_id", checkpoint.ID, "stream", batch.Stream,
+				"sequence", batch.Sequence)
+			continue
+		}
+		stored := run.state
+		sameEpoch := stored.CheckpointResult != "" && stored.CheckpointEpoch == batch.Epoch
+		if sameEpoch && stored.CheckpointID == checkpoint.ID && stored.CheckpointResult == checkpoint.Result &&
+			stored.CheckpointAt != nil {
+			continue
+		}
+		if sameEpoch && stored.CheckpointResult == CheckpointMismatch && checkpoint.Result == CheckpointMatch {
+			service.logger.Info("cloud_checkpoint_mismatch_kept", "checkpoint_id", checkpoint.ID,
+				"mismatch_checkpoint_id", stored.CheckpointID, "stream", batch.Stream, "sequence", batch.Sequence)
+			continue
+		}
+		now := service.now()
+		run.state.CheckpointID = checkpoint.ID
+		run.state.CheckpointResult = checkpoint.Result
+		run.state.CheckpointAt = &now
+		run.state.CheckpointEpoch = batch.Epoch
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	run.dirty = true
+	if err := service.store.Save(ctx, run.state); err != nil {
+		service.logger.Warn("cloud_sync_state_not_saved", "reason", err.Error(), "after", "checkpoint")
 	}
 }
 

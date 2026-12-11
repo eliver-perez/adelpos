@@ -296,6 +296,7 @@ Las pruebas de integración crean y eliminan únicamente bases aleatorias `adel_
 - [docs/API_V1.md](docs/API_V1.md): contrato de la API v1 para clientes y la aplicación Android (etapa 9G; al día con las etapas A1 y A2).
 - [docs/ANDROID_INSTALAR.md](docs/ANDROID_INSTALAR.md): guía corta de la aplicación Android de meseros: instalar el APK de prueba, pasar de la 0.1.0 a la 0.2.0, emparejar, permisos y PIN de los meseros, sin conexión, Para llevar, precuenta y avisos de platillos listos (etapas A1 y A2).
 - [docs/MIGRAR_SISTEMA_ANTERIOR.md](docs/MIGRAR_SISTEMA_ANTERIOR.md): guía corta para migrar el sistema anterior: instalar Docker Desktop, preparar el paquete, importarlo, repetirlo al pasar a producción y qué hacer si la validación no cuadra (etapa 9H).
+- [docs/REPORTES_EN_LINEA.md](docs/REPORTES_EN_LINEA.md): guía corta de Reportes en línea (ADEL POS Cloud): qué datos suben, conectar la sucursal con la clave de conexión, qué dice la pantalla y cada aviso, qué pasa sin internet, al restaurar un respaldo, al cambiar de computadora o al dejar de pagar la función, y desconectar (etapa N2).
 - [docs/MIGRACION_ANALISIS.md](docs/MIGRACION_ANALISIS.md) y [docs/MIGRACION_FORMATO.md](docs/MIGRACION_FORMATO.md): análisis del sistema anterior (estructura, conteos y correspondencia) y formato del paquete de migración y del lector (etapa 9H).
 - [docs/CODING_CONVENTIONS.md](docs/CODING_CONVENTIONS.md): reglas permanentes de legibilidad.
 - [NEXT_STEPS_FOR_SOL.md](NEXT_STEPS_FOR_SOL.md): continuidad y decisiones pendientes.
