@@ -199,6 +199,8 @@ export async function cloudShot(
   const directory = process.env.ADEL_BROWSER_CLOUD_SHOTS;
   if (!directory) return;
   mkdirSync(directory, { recursive: true });
+  // El puntero fuera de los botones (sin el resaltado de «Conectar» o «Desconectar» que se acaban de pulsar).
+  await page.mouse.move(4, (page.viewportSize()?.height ?? 900) - 4);
   await page.evaluate(() => window.scrollTo(0, 0));
   // Los avisos entran con una animación corta.
   await page.waitForTimeout(400);

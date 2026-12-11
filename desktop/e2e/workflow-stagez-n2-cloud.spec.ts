@@ -348,6 +348,7 @@ test('Configuración › Reportes en línea contra la nube local: el aviso, cone
     await expect(linkForm).toBeVisible();
     await expect(statusPanel).toHaveCount(0);
     await expect(accept).not.toBeChecked();
+    await cloudShot(page, testInfo, 'reportes-desconectada');
     const unlinked = await cloudStatus(control);
     expect(unlinked.linked).toBe(false);
     expect(unlinked.state).toBe('not_linked');
@@ -373,8 +374,6 @@ test('Configuración › Reportes en línea contra la nube local: el aviso, cone
     expect(
       cloud.requestsSince(afterUnlink).filter((request) => request.serverID === serverID),
     ).toEqual([]);
-    await dismissNotices(page);
-    await cloudShot(page, testInfo, 'reportes-desconectada');
     passed = true;
   } finally {
     // La clave no se queda en la página (la captura del fallo y el resumen de la página que Playwright guarda al fallar).
