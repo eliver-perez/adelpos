@@ -22,14 +22,20 @@ import (
 //  1. ningún guion ni prueba pone la variable de la excepción en «1» (Setenv, una entrada «NOMBRE=1» de un entorno, un
 //     diccionario o un objeto, export…), salvo la prueba que comprueba que el arnés de Go la quita;
 //  2. en Go, una función de prueba que pone AllowRemote (con cualquier valor que no sea false) toma la dirección de la
-//     nube simulada (cloudtest: AnyAddressURL) y no escribe ninguna dirección que no sea de loopback.
+//     nube simulada (cloudtest: AnyAddressURL), no escribe ninguna dirección que no sea de loopback y no usa la de la
+//     compilación (DefaultAddress, o la dirección vacía en BaseURL, Link, clientFor o NormalizeBaseURL, que es la
+//     misma: en desarrollo, la nube real; revisión N2, R-5).
+//
+// Además, client.New niega con AllowRemote, dentro de una prueba de Go, todo lo que no sea loopback o 0.0.0.0 (R-5): esta
+// revisión es la segunda línea.
 //
 // El nombre de la variable se arma por partes para que este archivo no la contenga.
 var cloudRemoteVariable = "ADEL_CLOUD_" + "ALLOW_REMOTE"
 
-// cloudRemoteAllowedTests son las funciones que sí ponen la variable, con su motivo.
+// cloudRemoteAllowedTests son las funciones que sí ponen la variable o AllowRemote con otra dirección, con su motivo.
 var cloudRemoteAllowedTests = map[string]string{
 	"backend/cmd/ad-el-pos-server/host_unix_integration_test.go:TestServerCommandDropsTheRemoteExceptions": "comprueba que el servidor de la prueba no la hereda",
+	"backend/internal/cloudsync/client/guard_internal_test.go:TestAllowRemoteInsideGoTests":                "solo arma clientes, sin ninguna petición, para comprobar la guarda de client.New (R-5)",
 }
 
 func TestNoAutomatedTestEnablesTheRealCloud(t *testing.T) {
@@ -143,6 +149,12 @@ func goNodeProblems(files *token.FileSet, relative, name string, node ast.Node) 
 	allowed := cloudRemoteAllowedTests[relative+":"+name] != ""
 	enables, simulated := false, false
 	addresses := []string{}
+	// compiled son los usos de la dirección de la compilación (DefaultAddress o la dirección vacía).
+	compiled := []string{}
+	emptyString := func(expression ast.Expr) bool {
+		basic, ok := expression.(*ast.BasicLit)
+		return ok && basic.Kind == token.STRING && (basic.Value == `""` || basic.Value == "``")
+	}
 	literal := func(expression ast.Expr) (string, bool) {
 		basic, ok := expression.(*ast.BasicLit)
 		if !ok || basic.Kind != token.STRING {
@@ -174,6 +186,26 @@ func goNodeProblems(files *token.FileSet, relative, name string, node ast.Node) 
 			if selector, ok := value.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "AnyAddressURL" {
 				simulated = true
 			}
+			// Link(ctx, "", …), clientFor(""), NormalizeBaseURL(""): la dirección de la compilación.
+			callee := ""
+			switch function := value.Fun.(type) {
+			case *ast.SelectorExpr:
+				callee = function.Sel.Name
+			case *ast.Ident:
+				callee = function.Name
+			}
+			if callee == "Link" || callee == "clientFor" || callee == "NormalizeBaseURL" || callee == "CheckLinkInput" {
+				for _, argument := range value.Args {
+					if emptyString(argument) {
+						compiled = append(compiled, where(argument.Pos())+": "+callee+" con la dirección vacía")
+					}
+				}
+			}
+		case *ast.Ident:
+			// También el nombre de client.DefaultAddress (ast.Inspect visita el Sel de cada selector).
+			if value.Name == "DefaultAddress" || value.Name == "DefaultAddressValue" {
+				compiled = append(compiled, where(value.Pos())+": "+value.Name)
+			}
 		case *ast.BasicLit:
 			text, ok := literal(value)
 			if !ok {
@@ -190,6 +222,9 @@ func goNodeProblems(files *token.FileSet, relative, name string, node ast.Node) 
 			if identifier, ok := value.Key.(*ast.Ident); ok && identifier.Name == "AllowRemote" && !isFalse(value.Value) {
 				enables = true
 			}
+			if identifier, ok := value.Key.(*ast.Ident); ok && identifier.Name == "BaseURL" && emptyString(value.Value) {
+				compiled = append(compiled, where(value.Pos())+": BaseURL vacía")
+			}
 			if key, ok := literal(value.Key); ok && key == cloudRemoteVariable && !allowed {
 				if setting, ok := literal(value.Value); !ok || (setting != "" && setting != "0") {
 					problems = append(problems, where(value.Pos())+": un entorno con "+cloudRemoteVariable)
@@ -198,7 +233,13 @@ func goNodeProblems(files *token.FileSet, relative, name string, node ast.Node) 
 		case *ast.AssignStmt:
 			for index, target := range value.Lhs {
 				selector, ok := target.(*ast.SelectorExpr)
-				if !ok || selector.Sel.Name != "AllowRemote" || index >= len(value.Rhs) || isFalse(value.Rhs[index]) {
+				if !ok || index >= len(value.Rhs) {
+					continue
+				}
+				if selector.Sel.Name == "BaseURL" && emptyString(value.Rhs[index]) {
+					compiled = append(compiled, where(value.Pos())+": BaseURL vacía")
+				}
+				if selector.Sel.Name != "AllowRemote" || isFalse(value.Rhs[index]) {
 					continue
 				}
 				enables = true
@@ -206,7 +247,7 @@ func goNodeProblems(files *token.FileSet, relative, name string, node ast.Node) 
 		}
 		return true
 	})
-	if !enables {
+	if !enables || allowed {
 		return problems
 	}
 	label := name
@@ -215,6 +256,9 @@ func goNodeProblems(files *token.FileSet, relative, name string, node ast.Node) 
 	}
 	if !simulated {
 		problems = append(problems, relative+": "+label+" pone AllowRemote sin la dirección de la nube simulada (AnyAddressURL)")
+	}
+	for _, use := range compiled {
+		problems = append(problems, use+": "+label+" pone AllowRemote y usa la dirección de la compilación (la nube real en desarrollo)")
 	}
 	for _, address := range addresses {
 		parsed, err := url.Parse(address)
@@ -243,6 +287,24 @@ func TestC(t *testing.T) { client.New(client.Options{BaseURL: "https://nube.exam
 func TestD(t *testing.T) { options.AllowRemote = true; options.BaseURL = cloud.AnyAddressURL(); _ = "https://nube.example/api/v1" }`,
 		"sin la simulada": `package x
 func TestE(t *testing.T) { options := client.Options{BaseURL: address, AllowRemote: allow} }`,
+		// Los tres casos de la segunda revisión (R-5, TestRevisorDetectorMissesTheDefaultAddress de etapa-n2-rev).
+		"dirección vacía": `package x
+func TestI(t *testing.T) {
+	cloud := cloudtest.New(t, cloudtest.Options{AnyAddress: true}); _ = cloud.AnyAddressURL()
+	client.New(client.Options{BaseURL: "", TestMode: true, AllowRemote: true}).Health(ctx)
+}`,
+		"la de la compilación": `package x
+func TestJ(t *testing.T) {
+	options := client.Options{BaseURL: cloud.AnyAddressURL(), TestMode: true, AllowRemote: true}
+	options.BaseURL = client.DefaultAddress
+	client.New(options).Health(ctx)
+}`,
+		"vincular sin dirección": `package x
+func TestK(t *testing.T) {
+	_ = cloud.AnyAddressURL()
+	service := New(Options{TestMode: true, AllowRemote: true})
+	service.Link(ctx, "", "CLD-7K9M-2XQ4-HT6B")
+}`,
 	}
 	for label, source := range bad {
 		if problems := goCloudRemoteProblems("x_test.go", []byte(source)); len(problems) == 0 {
@@ -257,6 +319,9 @@ func TestG(t *testing.T) { t.Setenv("` + cloudRemoteVariable + `", ""); _ = clie
 		"comentario": `package x
 // ` + cloudRemoteVariable + `=1 solo en un comentario.
 func TestH(t *testing.T) {}`,
+		// Sin AllowRemote, la dirección de la compilación no importa (la guarda de test_mode la niega).
+		"sin AllowRemote": `package x
+func TestL(t *testing.T) { client.New(client.Options{BaseURL: client.DefaultAddress, TestMode: true}); service.Link(ctx, "", code) }`,
 	}
 	for label, source := range good {
 		if problems := goCloudRemoteProblems("x_test.go", []byte(source)); len(problems) != 0 {
