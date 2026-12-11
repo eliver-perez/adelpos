@@ -1413,15 +1413,267 @@ Fusionada en `etapa-n2` (`caf49ca7`); sobre la fusión, `format-check` y `go tes
 
 ---
 
-## Fase D · Parte 1 (11/12/2026, en espera)
+## Fase D · Prueba contra `cloud.sicrat.com` con el propietario (11/12/2026)
 
-Instancia de desarrollo nueva en `~/.adel-pos-dev/instancias-n2/` (identidad propia, `server_id` `8eab346f-…`, base
-`adel_pos_test_n2d_…` del clúster aislado 55499, puertos 8411/8412, `test_mode`), con el servidor de `4c7c194c`.
+Lo hace el agente de la Fase D, con el árbol `$SP/wt-d` (rama `etapa-n2-d`, en `etapa-n2` `4c7c194c`: fases A y B y las
+correcciones de la revisión) y **sin commits**: las herramientas y la instancia viven fuera del repositorio. Autorizado
+por el propietario solo para esta fase (especificación §0 y §4), con una instancia de desarrollo separada del servicio
+instalado.
 
-- **La Mensual no se pudo activar**: a las 15:08:19 UTC `licensing.sicrat.com` respondió **409
-  `LICENSE_ACTIVATION_LIMIT`** («La licencia ya está activa en otra computadora…», `transfer_available: true`). Quedó
-  liberada al cerrar la L2 (rev. 6); alguien la volvió a activar después. **No se transfirió** (le quitaría la activación
-  a otro equipo). Una revisión de solo lectura confirmó que no está en la instalación real del propietario (que tiene la
-  Perpetua).
-- **Decisión del propietario**: usar otra licencia; él da una licencia nueva para esta prueba. Mientras tanto la
-  instancia sigue detenida, sin activar, y no hubo otra llamada a servidores reales.
+### Reglas de la fase (cumplidas hasta aquí)
+
+- **Los códigos** solo los lee `g.py` dentro de su proceso (como en la L1 y la L2): nunca se abrieron, imprimieron,
+  copiaron ni escribieron. Aquí se nombra «la Mensual». **La Perpetua y la Prueba no se usan** (`g.py` solo acepta la
+  Mensual).
+- **La clave `CLD-…`**: la lee solo el programa que la pega en la pantalla (Parte 2); `g.py` y `scan.py` la buscan para
+  redactarla si aparece. Nunca en la bitácora, capturas, informe ni avance.
+- **Nunca se tocó** el servicio instalado (8181, 8443, 55432, `/Library/Application Support/AD-EL POS`), la hora de la
+  Mac, el panel de licencias, el VPS ni el clúster 55710.
+- **Solo datos sintéticos**: la base de la instancia es nueva (`adel_pos_test_n2d_*` del clúster aislado 55499).
+
+### Instancia y binario
+
+- **Binario**: `$SP/d/bin/ad-el-pos-server`, de desarrollo (sin etiquetas), compilado con el entorno de `$SP/env.sh`
+  (Go 1.27.3 de `.tools`, `GOFLAGS=-mod=readonly`, `GOPROXY=off`) desde `$SP/wt-d`, commit
+  **`4c7c194c3d4a7ea22c2bdeeced580ddc1596ad84`**. SHA-256
+  `c5f3e7615426f2c53a24f244391cb877f8ddebbc6f69e18c333097f692f03b8d`. Dice versión 0.20.0 (la sube la Fase E).
+- **Carpeta**: `~/.adel-pos-dev/instancias-n2/mensual` (0700), identidad **nueva** creada en el primer arranque
+  (`server_id` `8eab346f-…`); las de la L1 y la L2 no se copiaron ni se tocaron.
+- **Configuración**: `test_mode`, `license_server_url https://licensing.sicrat.com`, local `127.0.0.1:8411`, red
+  `127.0.0.1:8412`, `allow_lan: false`, base `adel_pos_test_n2d_eade002710` en 127.0.0.1:55499 (rol `adel_app`).
+
+#### Herramientas (en `~/.adel-pos-dev/instancias-n2/herramientas/`)
+
+| Archivo       | Qué hace                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `levantar.sh` | Copia adaptada de la L2: `nueva`, `up` (base nueva, `migrate`, `prepare-setup`, `serve`), **`reiniciar`** (SIGTERM, espera a que salga y vuelve a arrancar con **la misma base**), `detener`, `arrancar`, `down` (borra la base) y `estado`. Opciones `--en-linea` (`ADEL_LICENSE_ALLOW_REMOTE=1`), `--nube` (`ADEL_CLOUD_ALLOW_REMOTE=1`) e `--intervalo` (`ADEL_TEST_CLOUD_INTERVAL`); sin opciones, `reiniciar` usa las del último arranque. Solo los puertos 8411/8412; quita del entorno las demás variables `ADEL_*`. Deja `arranques` con cada arranque y parada |
+| `g.py`        | Copia adaptada de la L2: `setup`, `status` (con `server_id`, `license.cloud` y el texto de «Licencia»), `licinfo`, `activate mensual`, `refresh`, `deactivate`, `cloud-status`, `auditoria` (`license.*` y `cloud.*`), `esperar-arranque` y `raw`. Lee los códigos (y la clave, si existe) dentro del proceso, redacta toda salida y termina con error si encontrara uno. Salida en `$SP/d/resultados.jsonl`                                                                                                                                                            |
+| `scan.py`     | Busca los códigos y la clave (sin mostrarlos) en archivos, carpetas y bases del clúster 55499                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `resumen.py`  | Resumen corto en español de una línea de `g.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+
+### Lo que se ejecutó contra los servidores reales (redactado)
+
+Horas UTC del 11/12/2026.
+
+| Hora     | Servidor               | Operación                                                                                                                                                                                                                                                                     | Respuesta                                                                                                                                                                                                                                                                                                    |
+| -------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 15:08:19 | `licensing.sicrat.com` | Activar la Mensual (`license/activate`, `g.py activate mensual`), después de esperar 310 s desde el arranque (15:03:02) a que pasara el primer turno de la consulta automática, como en la L1 y la L2 (no hubo consultas automáticas: sin licencia no hay nada que consultar) | **409 `LICENSE_ACTIVATION_LIMIT`** (`details.transfer_available: true`), «La licencia ya está activa en otra computadora. Puedes transferirla a esta computadora.»; bitácora `license_server_error` `ACTIVATION_LIMIT`, intento 1; auditoría `license.activation_failed`. La instancia sigue `not_activated` |
+
+#### Parte 1: la Mensual está activa en otra computadora (parada)
+
+- La Fase 0 y la memoria daban la Mensual por **libre**: la L2 la liberó el 03/12/2026 (la bitácora de
+  `~/.adel-pos-dev/instancias-l2/mensual` termina en `license_server_ok` `deactivate`, rev. 6, `revoked`; solo se leyó la
+  bitácora, la identidad de la L2 no se usó). Entre el 03/12 y hoy **alguien la activó en otra computadora**: no se sabe
+  cuál (puede ser el simulador de la nube, la instalación real o una prueba del propietario).
+- **No se transfirió**: `license/transfer` le quitaría la activación a esa computadora, y eso no está autorizado. Lo
+  decide el propietario (liberarla desde donde está, revocar esa activación en el panel, o autorizar la transferencia
+  sabiendo qué computadora la pierde).
+- La instancia quedó **detenida con su base** (`levantar.sh detener`): identidad `8eab346f-…`, `not_activated`, solo
+  la configuración inicial (`setup`). Un respaldo automático de esa base sintética quedó en `mensual/backups/`.
+- `scan.py` sobre `~/.adel-pos-dev/instancias-n2/`, `resultados.jsonl`, este fragmento, el estado y la base de la
+  instancia: **ningún código** (3 códigos buscados; la clave aún no existe).
+- **Decisión del propietario (11/12/2026, por el coordinador)**: la Mensual ya no se toca (sigue activa en la otra
+  computadora) y **nunca se transfiere**. Primero indicó usar la Prueba (`g.py` se ajustó para aceptarla); enseguida el
+  coordinador mandó **parar**: el propietario dará **una licencia nueva**. **La Prueba no se activó**: desde las
+  15:08:19 no hubo ninguna otra llamada a `licensing.sicrat.com` y la instancia no se volvió a arrancar. `g.py` quedó
+  sin ninguna licencia permitida hasta que llegue la nueva. La Perpetua nunca (está activa en la instalación real).
+- **La licencia N2** (11/12/2026): el propietario dio una licencia nueva para esta prueba, en el archivo de códigos con el
+  nombre `n2`. `g.py` solo acepta esa (`ALLOWED = {"n2"}`; la Mensual, la Prueba y la Perpetua no), y `scan.py` busca los
+  cuatro códigos del archivo y exige que esté la línea `n2`.
+
+| Hora     | Servidor               | Operación                                                                                                               | Respuesta                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 15:33:23 | —                      | `levantar.sh arrancar … --en-linea --nube --intervalo 5s` (la misma base, sin licencia)                                 | La bitácora dice `license_remote_allowed_in_test_mode`, `cloud_test_interval_enabled` (5s) y **`cloud_remote_allowed_in_test_mode`**. Sin vincular no hay llamadas a la nube (el ciclo solo busca `cloud-link.json`, que no existe)                                                                                                                                                                                                                                                                                      |
+| 15:38:42 | `licensing.sicrat.com` | Activar la licencia N2 (`g.py activate n2`), después de esperar 310 s desde el arranque (no hubo consultas automáticas) | **200, «Vigente»** (`state: active`), **rev. 1**, `subscription`/`monthly` (no es `trial`), **Plan elemental** (3 cajas / 3 meseros / 3 cocinas), `period_starts_at` y `issued_at` 11/12/2026 15:38:42Z, **vence 11/01/2027 15:38:42Z**, tolerancia 5 días, `environment: test`, `features: {}`. `license_id` **`8851c61d-…`**, `activation_id` `080257c2-…`. `license.cloud`: `{active: false, reason: not_in_features}` → «Licencia» dice «No incluido». Bitácora: `license_accepted` y `license_server_ok` `activate` |
+
+- `vigente.lic`: `typ` `adelpos-lic+jws`, `kid` `adelpos-test-202611-1`, `schema_version` 1.1. `estado.json`: rev. 1
+  aceptada; la última hora confiable sale del `server_time` (15:38:42Z).
+- `GET cloud/status`: `not_linked`, `default_address` `https://cloud.sicrat.com`.
+- `scan.py` sobre `~/.adel-pos-dev/instancias-n2/`, `resultados.jsonl`, este fragmento, el estado y la base de la
+  instancia: **ningún código** (4 buscados).
+- **Parte 1 terminada**: la instancia quedó **encendida** con `--en-linea --nube --intervalo 5s`, sin vincular, para
+  que el propietario agregue `cloud` a la licencia N2 y cree la cuenta y la sucursal con su `license_id`.
+
+### Parte 2 (11/12/2026): el propietario agregó `cloud` a la licencia N2, creó la cuenta y la sucursal y generó la clave (hacia las 15:42 UTC)
+
+#### Paso 3 · «Buscar actualización» y la línea de la licencia
+
+| Hora     | Servidor               | Operación                                                  | Respuesta                                                                                                                                                                                     |
+| -------- | ---------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 15:42:45 | `licensing.sicrat.com` | «Buscar actualización» (`license/refresh`, `g.py refresh`) | 200, **rev. 2**, `features: {cloud: true}`; `license.cloud`: `{active: true, reason: active, source: addon, until: 2027-01-11T15:38:42Z, grace_days: 5, grace_ends_at: 2027-01-16T15:38:42Z}` |
+
+- **En la pantalla** (Playwright, `$SP/d/fase-d-paso3.spec.ts`, Chromium, terminal «Pantalla Fase D»): «Licencia» dice
+  en «Reportes en línea» **«Agregado activo hasta el 11 de enero de 2027 a las 9:38 a.m.»** y «Reportes en línea» dice la
+  misma línea («En tu licencia: …»; la prueba compara los dos textos). Sin vincular, la dirección viene escrita con
+  `https://cloud.sicrat.com`. Capturas `paso3-licencia.png` y `paso3-reportes-sin-vincular.png`.
+- Cómo corre la pantalla: el escritorio de `$SP/wt-d` compilado (`npm run build`) y servido con `vite preview` en
+  127.0.0.1:1431; `$SP/d/playwright.config.ts` (sin capturas, trazas ni videos automáticos) con
+  `desktop/e2e/native-driver.ts` contra la instancia (`installDriver` con `server` = 8411 y `terminal` = la credencial de
+  «Pantalla Fase D», dada de alta con una invitación por `datos.py terminal-pantalla`: la página no comparte sesión con
+  `g.py` ni `datos.py`, que usan la «Caja principal»). Las capturas tapan siempre el campo de la clave (`mask`).
+
+#### Paso 4 · Datos sintéticos antes de vincular (N2-D11)
+
+- **Historial anterior** (`datos.py historial`, 15:49:53–55): `legacy-synthetic` (32 664 bytes; la frase de paso al azar,
+  nunca impresa; el paquete se borró después) importado con `import_package` de `scripts/nube-local-e2e.py` sobre la
+  instalación limpia: 1 parte, analizado e importado en 1 s cada uno, **sin diferencias**. 1931 renglones: 1 lote, 240
+  ventas, 503 renglones de venta, 242 cobros, 11 cancelaciones, 8 turnos, 7 retiros, 364 complementos, 33 cambios de
+  cantidad, 12 descuentos, 2 gastos y 508 reconocimientos de venta.
+- **Día con volumen** (`datos.py dia-grande 2000`, 15:50:00–15:51:20): `Restaurante.seed` (3 categorías, 3 productos, un
+  área con 16 mesas), un turno con **2000 cuentas** (la mitad de mesa y la mitad para llevar; efectivo, débito, crédito
+  y transferencia, algunas con pago parcial en efectivo y propina; 4 hilos, 80 s), un corte parcial y el cierre del turno.
+- Antes de vincular la instancia tenía **16 446 registros** de los tipos del contrato (`datos.py conteos`,
+  `$SP/d/conteos-antes.json`): suficientes para una carga inicial de 5 lotes.
+
+#### Pasos 5 y 6 · Vincular desde la pantalla y reiniciar a media carga inicial
+
+| Hora                  | Servidor           | Operación                                                                                                                                                                                                                         | Respuesta                                                                                                                                                                                                                                                                |
+| --------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 15:51:46.6            | `cloud.sicrat.com` | «Conectar» en la pantalla (Playwright `fase-d-paso5.spec.ts`): dirección `https://cloud.sicrat.com` (la que ya viene escrita), la clave pegada por el programa (nunca impresa; campo tapado en las capturas), «Entendido» marcado | 15:51:47.07 `cloud_linked` (`link_id` `f3f92ee6-…`, `cloud_active: true`); aviso «Sucursal conectada a ADEL POS Cloud: **AD-EL POS desarrollo — Pruebas**.»; «Conectado a AD-EL POS desarrollo — Pruebas». Auditoría `cloud.linked` de `admin` con `notice_version: "1"` |
+| 15:51:47.4            | `cloud.sicrat.com` | Lote `live` 1 (1 registro)                                                                                                                                                                                                        | 200, `applied` 1, `duplicate: false`, `quarantined` 0, `excluded_columns_dropped` 0                                                                                                                                                                                      |
+| 15:51:47.7            | —                  | **El vigilante** (`datos.py vigilar`, lee `app.cloud_state` cada 50 ms) vio la carga a medias (`history_sent_records` 3519 de 16 445, 1 lote `history` pendiente) y mandó `levantar.sh reiniciar` (SIGTERM, la misma base)        | El lote `history` 1 iba en camino: `cloud_unreachable` (`POST`, `network`) al apagar; `server_shutdown_complete` 15:51:47.77; arrancó otra vez a las 15:51:48.66 con la misma base y las mismas opciones. Quedó la pausa `network` de ese corte                          |
+| 15:52:18.7–15:52:21.4 | `cloud.sicrat.com` | Al terminar la pausa: lotes `history` 1 a 5 (1 = **el mismo lote guardado**, reenviado)                                                                                                                                           | Los cinco 200: 3519, 2397, 4973, 4999 y 558 registros, todos `duplicate: false`, `applied` = registros, `quarantined` 0, `excluded_columns_dropped` 0. El último trajo el corte de control: **`match`** (`ede145e7-…`, 15:52:21.5)                                       |
+| 15:52:21.5            | `cloud.sicrat.com` | Lote `live` 2 (1 registro)                                                                                                                                                                                                        | 200, igual que arriba                                                                                                                                                                                                                                                    |
+
+- **Sin perder ni duplicar**: `history` con secuencias **1–5 seguidas** y `live` 1–2, ninguna repetida, ningún
+  `duplicate: true`; 16 446 registros aplicados en el historial (uno más que el `total_records` de la carga, 16 445: el
+  corte de control que viaja en el último lote, deducido de `ENVIO.md` y no comprobado aparte). La nube dice lo mismo en
+  `remote.data.streams` de `cloud/status`: `history` con `last_sequence` 5 y `sent_records` 16 445 = `total_records`;
+  `quarantined_records` 0. Ni `cloud_batch_records_rejected` ni `cloud_checkpoint_mismatch` en la bitácora.
+- **Lo que mostró la pantalla** (`$SP/d/paso5-pantalla.json`): «Subiendo historial: 0 %» con «Enviando los datos…»
+  (15:51:48.0) → **«Subiendo historial: 21 %» con «No hay conexión con ADEL POS Cloud. Los datos esperan y se enviarán
+  solos.»** (15:51:51, el reinicio y su pausa) → «Subiendo historial: 66 %» con «Enviando…» (15:52:21.7) → **«Historial
+  completo»** y **«Al día: todo lo registrado ya está en ADEL POS Cloud.»** (15:52:23.7). La sesión de la página siguió
+  después del reinicio (no pidió entrar otra vez). «Función en la nube: Activa hasta el 11 de enero de 2027 a las 9:38
+  a.m.»; sin avisos.
+- **Observaciones (no son defectos)**:
+  - `history_sent_records` sube cuando el lote se arma y se guarda, no con su `200`: el vigilante disparó con el
+    primer lote **en camino**, así que el reinicio cortó una petición a la nube y el mismo lote se reenvió después (la
+    nube no lo había aplicado: `duplicate: false`). No hubo reinicio con un lote ya aceptado y otros por armar.
+  - Tras el reinicio la pausa `network` guardada (espera creciente de N1) retrasó el envío unos 30 s y la pantalla dijo
+    «No hay conexión» mientras tanto, lo que es fiel al estado.
+
+#### Paso 7 · El día de operación en vivo (después de vincular)
+
+`datos.py dia-vivo` (15:53:01–03), un turno nuevo: mesa 1 en efectivo con propina; mesa 2 con efectivo parcial y
+débito con propina; para llevar en efectivo con devolución de 20; mesa 3 con descuento, cargo y crédito con propina; para
+llevar con transferencia; **`item.cancelled`** (mesa 4: 1 refresco cancelado por unidades); **`item.modified`** (mesa 5:
+hamburguesa doble de 4 a 3); **`account.cancelled`** (mesas 6 y 7 unidas, la cuenta cancelada); ingreso de caja 200 y
+retiro 150; un corte parcial y el **cierre del turno (corte de caja)**. Todo viajó en el lote `live` 3 (15:53:07.4: 200,
+75 registros, `applied` 75, `quarantined` 0, `excluded_columns_dropped` 0); al día otra vez a las 15:53:17.
+
+#### Paso 8 · Comprobaciones
+
+- **Bitácora** (`datos.py bitacora`, `$SP/d/bitacora-paso8.txt`): 8 lotes aceptados, todos con `quarantined` 0 y
+  `excluded_columns_dropped` 0; `live` 1–3 (77 registros) e `history` 1–5 (16 446), sin huecos ni repetidas ni
+  `duplicate: true`. **Cero** líneas `ERROR` en toda la bitácora de la instancia; los únicos avisos son los de las
+  opciones de prueba (`*_remote_allowed_in_test_mode`, `cloud_test_interval_enabled`), el `ACTIVATION_LIMIT` de la Mensual
+  y el `cloud_unreachable` del lote cortado por el reinicio.
+- **`cloud/status`** (15:53:35): `up_to_date`; `history` completo (100 %, 16 445 de 16 445); `pending_batches` 0 y 0;
+  `pause`, `stopped`, `last_error`, `identity` y `remote_error` nulos; `clock.warning: false`; `quarantined_records` 0;
+  `delayed: false`; `license.delivered: true`; **`checkpoint: {result: match, id: ede145e7-…}`**; `cloud` de la nube
+  activo (`addon`… hasta el 11/01/2027, `license_revision` 2).
+- **La pantalla** (`fase-d-paso8.spec.ts`): «Conectado a AD-EL POS desarrollo — Pruebas», «Al día…», «Historial
+  completo», «Última sincronización: 11 de diciembre de 2026 a las 9:53 a.m.», sin pendientes y **sin avisos**.
+
+**Conteos por tipo de registro de la instancia** (`datos.py conteos`: los renglones vigentes de cada tipo del contrato,
+lo que la nube debe tener; `$SP/d/conteos-final.json`), para compararlos con `admin registros`:
+
+| Tipo                    | Registros | Tipo                      | Registros |
+| ----------------------- | --------: | ------------------------- | --------: |
+| establishment           |         1 | restaurant_accounts       |      2008 |
+| inventory_settings      |         1 | sales_recognitions        |      3517 |
+| payment_settings        |         1 | payments                  |      2208 |
+| establishment_features  |         3 | payment_refunds           |         1 |
+| users                   |         5 | account_adjustments       |         2 |
+| roles                   |         7 | account_cancellations     |         1 |
+| devices                 |         2 | cash_shifts               |         2 |
+| registers               |         1 | cash_movements            |      2209 |
+| restaurant_areas        |         2 | cash_operations           |         2 |
+| restaurant_tables       |        31 | cash_shift_closures       |         2 |
+| catalog_categories      |         7 | restaurant_item_versions  |      4515 |
+| catalog_products        |        23 | cash_shift_reports        |         4 |
+| catalog_variants        |         1 | inventory_warehouses      |         1 |
+| catalog_price_lists     |         1 | inventory_units           |         6 |
+| payment_methods         |         5 | unit_cancellation         |         6 |
+| discount_reasons        |         5 | open_accounts             |         1 |
+| account_cancel_reasons  |         4 | legacy_import_batches     |         1 |
+| cash_expense_categories |         4 | legacy_sales              |       240 |
+| legacy_sale_lines       |       503 | legacy_payments           |       242 |
+| legacy_cancellations    |        11 | legacy_cash_shifts        |         8 |
+| legacy_cash_withdrawals |         7 | legacy_line_complements   |       364 |
+| legacy_quantity_changes |        33 | legacy_discounts          |        12 |
+| legacy_cash_expenses    |         2 | legacy_sales_recognitions |       508 |
+
+En cero: `takeaway_deliveries`, `account_adjustment_voids`, `payment_authorizations`, `cash_closure_comments` y los
+cuatro de inventario (`inventory_categories`, `inventory_items`, `inventory_stock`, `inventory_stock_levels`). Total
+16 520. `ledger_checkpoint`: al menos el corte `ede145e7-…` (`match`). Enviado en total: 16 523 registros en 8 lotes.
+
+#### Capturas (`$SP/capturas-d/`, Chromium, tema claro, el campo de la clave tapado)
+
+`paso3-licencia.png`, `paso3-reportes-sin-vincular.png`, `paso5-listo-para-conectar.png`, `paso5-conectada.png`,
+`paso6-subiendo-historial.png` («Subiendo historial: 0 %»: la primera vez que la pantalla lo mostró),
+`paso6-historial-completo.png`, `paso6-al-dia.png` y `paso8-al-dia-despues-del-dia-en-vivo.png`.
+
+#### Defectos
+
+- **De la nube**: ninguno visto; todo como dice el contrato.
+- **De AD-EL POS**: ninguno.
+
+#### No comprobado (hasta el paso 8)
+
+- Lo que tiene la nube por dentro (`admin registros`, `admin cuarentena`, `admin alertas`): lo confirma el propietario en
+  el VPS (paso 9). El identificador (UUID) de la sucursal no sale en `cloud/status`: allí solo están el `link_id`
+  `f3f92ee6-755c-4383-95fc-eaf5cf026e47`, la cuenta «AD-EL POS desarrollo» y la sucursal «Pruebas».
+- Un reinicio con un lote del historial ya aceptado y otros por armar (el vigilante cortó el primero en camino).
+- La pantalla en WebKit (solo Chromium).
+
+#### Paso 9 · Confirmación del propietario en el VPS (11/12/2026, por el coordinador)
+
+- `admin registros` de la sucursal «Pruebas»: **16 522 registros vigentes**, 0 borrados, 0 «ya no están en el POS». La
+  diferencia con los 16 520 de la tabla son los **2 `ledger_checkpoint`** que la nube cuenta como tipo; todos los demás
+  tipos que se ven coinciden con la tabla. El lote del historial anterior aparece «vigente» con **1 930 filas** (los 11
+  tipos `legacy_*` suman 1 930).
+- `admin cuarentena` y `admin alertas`: el propietario **no los mandó todavía** (no comprobado desde aquí).
+
+### Parte 3 (11/12/2026)
+
+| Hora       | Servidor               | Operación                                                                                                                                                                                                                                              | Respuesta                                                                                                                                                                                                                                                                                                    |
+| ---------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 15:55:54   | `licensing.sicrat.com` | Consulta automática de la licencia (la instancia, sola)                                                                                                                                                                                                | 200, `refresh`, `active`, rev. 2                                                                                                                                                                                                                                                                             |
+| 16:05:27.6 | `cloud.sicrat.com`     | **«Desconectar» en la pantalla** (`fase-d-paso10.spec.ts`): el diálogo «Desconectar esta sucursal» («Dejarás de enviar datos. Los que ya subieron se quedan en la nube. Para volver a conectar necesitarás una clave nueva.») y su botón «Desconectar» | 200: aviso «Sucursal desconectada de ADEL POS Cloud. Los datos que ya subieron se quedan en la nube.»; vuelve «Conectar esta sucursal» con «Entendido» sin marcar. Bitácora `cloud_unlinked` (`cloud_unlinked: true`, `already: false`); auditoría `cloud.unlinked` (`force: false`, `cloud_unlinked: true`) |
+| 16:06:05   | `licensing.sicrat.com` | **Liberar la licencia N2** (`license/deactivate`, `g.py deactivate`)                                                                                                                                                                                   | 200, **rev. 3, `revoked`/`deactivated`** (el cierre firmado, guardado en `identity/licencia/vigente.lic`); `license.cloud` → `license_revoked`, «Licencia» dice «No incluido». Bitácora `license_accepted` y `license_server_ok` `deactivate`                                                                |
+
+- **Paso 10, ya no envía**: `cloud/status` dice `not_linked`, `linked: false`, `cloud_url: null`, sin `link` ni lotes
+  pendientes; `cloud-link.json` se borró; la salida y los lotes quedaron vacíos (la época se conserva, como dice
+  `API_V1.md`). En los 30 s siguientes, con ciclos cada 5 s, no hubo ninguna línea `cloud_*` en la bitácora. Capturas
+  `paso10-desconectar-confirmacion.png` y `paso10-desconectada.png`.
+- **Paso 11, libre**: el servidor de licencias firmó el cierre (rev. 3, `deactivated`). Que la activación quedó libre
+  en el servidor se deduce de ese cierre firmado; no se comprobó activándola en otro lado.
+- **Paso 12 (por ahora)**: la instancia quedó **detenida con su base** (`levantar.sh detener`; por indicación del
+  coordinador no se usó `down`) y la vista previa del escritorio (1431) apagada; 8411, 8412 y 1431 libres. Falta
+  `levantar.sh down` cuando lo diga el coordinador; la identidad se queda en `~/.adel-pos-dev/instancias-n2/mensual`.
+- `scan.py` final sobre `~/.adel-pos-dev/instancias-n2/`, `$SP/d/`, `$SP/capturas-d/`, este fragmento, el estado y la
+  base de la instancia: el único archivo con un secreto es **`~/.adel-pos-dev/instancias-n2/clave-cld`**, el que dejó el
+  coordinador con la clave (ya gastada: es de un solo uso). Se puede borrar.
+
+#### Lo que quedó en la nube (para que decida el propietario)
+
+- La cuenta **«AD-EL POS desarrollo»** y su sucursal **«Pruebas»** (creadas por el propietario con la licencia N2,
+  `license_id` `8851c61d-…`), ya **desconectada** (vinculación `f3f92ee6-…` cerrada por la nube). Conserva lo recibido:
+  16 522 registros vigentes (la carga inicial con el historial anterior sintético y el día de 2000 cuentas, y el día en
+  vivo), todos sintéticos, de la instalación `8eab346f-…`, época `35450c62-…`.
+- **Le toca al propietario**: quitar `cloud` de la licencia N2 en el panel si no lo quiere dejar (la licencia ya está
+  liberada, rev. 3), y decidir si borra la cuenta y la sucursal de prueba.
+
+#### Defectos
+
+- **De la nube**: ninguno. **De AD-EL POS**: ninguno.
+
+#### No comprobado (al cierre)
+
+- `admin cuarentena` y `admin alertas` del VPS (no llegaron); lo demás de la nube por dentro lo confirmó el propietario
+  con `admin registros`.
+- Un reinicio con un lote del historial ya aceptado y otros por armar (el vigilante cortó el primero en camino).
+- Que la licencia N2 quedó libre, comprobado activándola en otra instancia (solo el cierre firmado).
+- La pantalla en WebKit (solo Chromium).
