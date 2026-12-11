@@ -471,6 +471,7 @@ const screenKeywords: Partial<Record<ScreenID, string[]>> = {
   system: ['sistema'],
   settings: ['configuración', 'establecimiento', 'hora de inicio del día', 'funciones'],
   license: ['licencia', 'activar', 'plan', 'cupos', 'vencimiento'],
+  cloud: ['adel pos cloud', 'nube', 'conectar sucursal', 'sincronización', 'reportes desde internet'],
   devices: ['terminales', 'equipos', 'pantalla inicial'],
   registers: ['cajas físicas'],
   audit: ['registro de movimientos', 'auditoría', 'bitácora', 'historial'],

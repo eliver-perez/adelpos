@@ -70,7 +70,8 @@ export type IconName =
   | 'chevron-down'
   | 'help'
   | 'keyboard'
-  | 'logout';
+  | 'logout'
+  | 'cloud';
 
 const paths: Record<IconName, ReactNode> = {
   server: (
@@ -411,6 +412,8 @@ const paths: Record<IconName, ReactNode> = {
       <path d="M10 12h10M16.5 8.5 20 12l-3.5 3.5" />
     </>
   ),
+  // Etapa N2: «Reportes en línea» (ADEL POS Cloud).
+  cloud: <path d="M7.5 19h9.75a4.25 4.25 0 0 0 .7-8.44A6 6 0 0 0 6.36 9.4 4.8 4.8 0 0 0 7.5 19Z" />,
 };
 
 export function Icon({

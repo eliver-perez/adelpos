@@ -10134,3 +10134,104 @@ th[aria-sort='descending'] {
   font-size: 14px;
   line-height: 1.5;
 }
+
+/* Etapa N2 (Fase A): Configuración › Reportes en línea (pages/cloud/). Solo tokens; los datos y su cuadrícula usan las
+   clases de la pantalla «Licencia» (license-facts, license-key-input y field-problem). */
+.cloud-license-line {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 20px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.cloud-privacy {
+  padding: 14px 16px;
+  border: 1px solid var(--info);
+  border-radius: 12px;
+  background: var(--info-soft);
+  font-size: 14px;
+  line-height: 1.6;
+  max-width: 880px;
+}
+.cloud-accept {
+  min-height: 44px;
+  padding: 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  align-self: start;
+}
+.cloud-accept input[type='checkbox'] {
+  width: 24px;
+  min-height: 24px;
+}
+.cloud-address-input {
+  max-width: 520px;
+}
+.cloud-connected {
+  font-size: 18px;
+  line-height: 1.4;
+}
+.cloud-summary {
+  padding: 12px 16px;
+  border: 1px solid var(--accent-border);
+  border-radius: 12px;
+  background: var(--accent-soft);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.cloud-summary-info {
+  border-color: var(--info);
+  background: var(--info-soft);
+}
+.cloud-summary-warning {
+  border-color: var(--warning);
+  background: var(--warning-soft);
+}
+.cloud-summary-danger {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+.cloud-progress {
+  height: 10px;
+  max-width: 520px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--subtle);
+}
+.cloud-progress span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.cloud-notices {
+  display: grid;
+  gap: 12px;
+}
+.cloud-notice {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--warning);
+  border-radius: 12px;
+  background: var(--warning-soft);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.cloud-notice p {
+  color: var(--muted);
+  max-width: 880px;
+}
+.cloud-notice-danger {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+.cloud-notice .cloud-notice-support {
+  color: var(--text);
+  font-weight: 600;
+}
+.cloud-support {
+  margin-top: 24px;
+}
