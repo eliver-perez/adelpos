@@ -1344,3 +1344,84 @@ build ./...` y `go vet` (con y sin `integration`): **ok**. `go test -race -count
 `-tags=integration`: **ok**. `dev.sh format` y `format-check`: **ok**.
 
 Fusionado en `etapa-n2` (`a1fea8af`); sobre la fusión, `go test -race` de `cloudsync/...` y `cmd/ad-el-pos-server`, `go vet` y la compilación de Windows aprobados.
+
+---
+
+## Fase C · La guía del dueño y la documentación (11/12/2026)
+
+Árbol `$SP/wt-c`, rama `etapa-n2-c` desde `etapa-n2` `5b7f6c7e`; último commit `7b723d74`. **Solo documentos**
+(Markdown): sin código, sin `docs/etapas/`, `contracts/nube/v1/` ni `docs/nube/INTEGRACION.md`. Sin datos reales ni
+secretos; no se abrió `~/.adel-pos-dev/licencias-prueba.txt`; ningún servidor real ni la nube local.
+
+### Qué se hizo
+
+| Commit     | Qué                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `f4e3b055` | **`docs/REPORTES_EN_LINEA.md`** (nuevo), para el dueño, con las palabras de la pantalla: 1 qué datos suben (el aviso tal cual, lo que también sube y que nunca suben contraseñas ni PIN); 2 antes de empezar (la clave de 24 horas y un solo uso, internet en la computadora principal, la licencia, el permiso); 3 conectar (paso a paso y los rechazos con qué hacer); 4 qué muestra la pantalla; 5 cada aviso y qué hacer (la hora, registros no leídos, el corte que no cuadró —se queda hasta que soporte lo resuelva o hasta desconectar, R-6—, el envío detenido con sus textos, el retrasado); 6 sin internet, restaurar un respaldo, cambiar de computadora, dejar de pagar; 7 desconectar (y «Desconectar solo en esta computadora»); 8 «Empezar de nuevo el envío»; «Pendiente de comprobar»                                                          |
+| `e3ff70c0` | **`docs/API_V1.md`**: la capacidad con `notice_version` y `checkpoint`; la pantalla y la guía; los **155 s** del escritorio (`CLOUD_TIMEOUT_SECONDS`) y del puente; «Subiendo historial» en lugar de «Cargando historial»; el corte guardado enseguida (R-2); Go acepta cualquier versión bien formada y la pantalla siempre manda la dirección; «Desconectar solo en esta computadora» (N2-D9) y «Empezar de nuevo el envío»; la L2 ya no dice que el envío «será de otra etapa». **`docs/nube/ENVIO.md`**: encabezado (servidor 0.21.0 al terminar la etapa, la guía), §1 (la pantalla ya existe; filas de la 0034 y de la pantalla en «Las piezas»), §7 (la consecuencia R-6), §10 (la versión del aviso y el plazo de 155 s), §11 (las pruebas de la pantalla y `ADEL_NUBE_LOCAL`/`ADEL_BROWSER_CLOUD_DIR`/`ADEL_BROWSER_CLOUD_SHOTS`), §14 (la N2 en curso) |
+| `6cc75105` | **`CLAUDE.md`**: encabezado (la revisión de la N2; la N1 pasa a «La etapa anterior» y la L2 se conserva como «Antes, la L2»), §3 (el corte en el estado; bullet «Etapa N2»: `notice_version`, `checkpoint`, `ADEL_CLOUD_ALLOW_REMOTE` solo con `test_mode`, Rust 155 s, **ningún lock nuevo: el siguiente libre sigue siendo 7820148313**), §4 (cloudsync, la 0034 y la siguiente 0035, `pages/cloud/` y `services/cloud.ts`, `api.rs`, la especificación y `cloud-flow.ts`, `browser-tests.py`, `REPORTES_EN_LINEA`, `ETAPA_N2_AVANCE` y la especificación N2), §5 (`ADEL_NUBE_LOCAL`, `ADEL_BROWSER_CLOUD_DIR`, `ADEL_BROWSER_CLOUD_SHOTS`, `ADEL_CLOUD_ALLOW_REMOTE` y los puertos de la nube local), §6 (bullet «Etapa N2»), §7 (bullet «Reportes en línea»)                                                                                                 |
+| `8bb91912` | **`CLAUDE.md`**: §11–12 «Reportes en línea en la interfaz (etapa N2)» y «Reglas permanentes desde la etapa N2» (textos en `services/cloud.ts`, el aviso con su versión, los 155 s de Rust, el estado con moderación, R-1, la clave nunca impresa), §13–14 (fila N2 «En curso»), §15 (decisiones de la N2), §16, §18, §19 («Etapa N2 sin verificar y limitaciones»), §20 (la 0034 y la siguiente 0035; el plazo propio de una operación lenta). **`README.md`**: la guía en «Documentación»                                                                                                                                                                                                                                                                                                                                                                       |
+| `7b723d74` | `./scripts/dev.sh format` (solo alineó tablas)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+
+**No puse la versión 0.21.0 ni el `.pkg`** (Fase E): donde hacía falta dice «servidor 0.21.0 al terminar la etapa».
+
+### Decisiones
+
+- **N2-C-D1 · La guía dice todo lo que sube**, no solo lo del aviso: además, el catálogo, los nombres de usuario, los
+  textos del personal y el historial del sistema anterior (guía de la nube 1.4 y §14). Motivo: el encargo pide «qué
+  datos suben» y el aviso v1 (P1) no los nombra. No cambia el aviso ni su versión. Lo de quién ve los datos se deja como
+  dice el aviso (P1); la guía de la nube 1.4 menciona también al personal que administra el servicio (anotado en §19).
+- **N2-C-D2 · El encabezado de CLAUDE.md conserva las tres etapas** (N2, «La etapa anterior, N1» y «Antes, la L2»): la N1
+  quitó la M1 al escribir la suya, pero el encargo pide no borrar lo de las etapas anteriores.
+- **N2-C-D3 · Las variables de la N2 en §5** (la lista de variables y los puertos), con su detalle en §6: la L1 las había
+  puesto solo en §6; el encargo pide §5.
+- **N2-C-D4 · La guía no lleva número de versión**: «Desde la etapa N2 (servidor 0.21.0 al terminar la etapa)». La Fase
+  E puede dejarlo como las otras guías («Desde la versión 0.21.0 (etapa N2)»).
+- **N2-C-D5 · Lo deducido del código va en palabras prudentes**: en la computadora nueva «puede aparecer «Conectar de
+  nuevo»» (el respaldo trae la vinculación anterior y la nube responde que el par nuevo no está vinculado); con una
+  identidad nueva «hace falta una clave de conexión nueva»; «Reiniciar» del servidor «en Mantenimiento o reiniciando la
+  computadora principal».
+
+### Pruebas (resultado real)
+
+| Prueba                                                                                                                                                                                  | Resultado                                                                             |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `./scripts/dev.sh format`                                                                                                                                                               | **ok**; solo realineó tablas de `CLAUDE.md`, la guía y `ENVIO.md` (`7b723d74`)        |
+| `./scripts/dev.sh format-check`                                                                                                                                                         | **ok** («All matched files use Prettier code style!», sin datos del sistema anterior) |
+| `md5` de todos los archivos de `docs/etapas/` antes y después                                                                                                                           | **igual** (`31fcd4196da7c4225002c3e3bebba61e`)                                        |
+| `go test -count=1 ./internal/apicontract/ ./internal/legacypkg/ ./internal/cloudsync/` y `./internal/administration -run 'Waiter\|Scope'` (leen `API_V1.md`, `README.md` y los guiones) | **ok** los cuatro                                                                     |
+| Búsqueda de «época», «lote», «flujo» y «cuarentena» en la guía                                                                                                                          | **ninguna**                                                                           |
+
+Cada afirmación de la guía se comparó con `desktop/src/services/cloud.ts`, `pages/cloud/*.tsx`,
+`administration/cloud.go`, `cloudsync/view.go` y `react.go`, el contrato (§5.1, §5.4, §5.5, §7.2, §11.3–11.4, §14,
+§15.3–15.5), la guía de la nube (§1, §6, §10, §13, §14) y el avance.
+
+### No comprobado
+
+- No se abrió la aplicación: la guía se comprobó leyendo el código y el avance, no en la pantalla.
+- **El cambio de computadora de punta a punta** y la **identidad nueva** (que la nube responda al par nuevo que no está
+  vinculado y la pantalla muestre «Conectar de nuevo»): deducido del contrato y del código, no probado.
+- **Si con la función inactiva el dueño todavía puede consultar** lo que ya subió: es de la nube; la guía solo dice que
+  lo ya subido se queda.
+- **El aviso de la hora** sale con más de 24 horas de diferencia: es el umbral por omisión del contrato (§14), que la
+  nube puede cambiar.
+- **«Reiniciar»** de Mantenimiento en Windows (Fase W).
+- **Para el coordinador**: después de las fases D y E, actualizar «Pendiente de comprobar» de la guía, la fila N2 de
+  §13–14, el encabezado y §19 de `CLAUDE.md` (hoy dicen que faltan la D y la E).
+
+Fusionada en `etapa-n2` (`caf49ca7`); sobre la fusión, `format-check` y `go test` de `apicontract` y `cloudsync` aprobados.
+
+---
+
+## Fase D · Parte 1 (11/12/2026, en espera)
+
+Instancia de desarrollo nueva en `~/.adel-pos-dev/instancias-n2/` (identidad propia, `server_id` `8eab346f-…`, base
+`adel_pos_test_n2d_…` del clúster aislado 55499, puertos 8411/8412, `test_mode`), con el servidor de `4c7c194c`.
+
+- **La Mensual no se pudo activar**: a las 15:08:19 UTC `licensing.sicrat.com` respondió **409
+  `LICENSE_ACTIVATION_LIMIT`** («La licencia ya está activa en otra computadora…», `transfer_available: true`). Quedó
+  liberada al cerrar la L2 (rev. 6); alguien la volvió a activar después. **No se transfirió** (le quitaría la activación
+  a otro equipo). Una revisión de solo lectura confirmó que no está en la instalación real del propietario (que tiene la
+  Perpetua).
+- **Decisión del propietario**: usar otra licencia; él da una licencia nueva para esta prueba. Mientras tanto la
+  instancia sigue detenida, sin activar, y no hubo otra llamada a servidores reales.
