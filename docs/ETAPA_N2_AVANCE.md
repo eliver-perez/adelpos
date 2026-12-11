@@ -724,3 +724,595 @@ se corrieron en la rama de A1 (el Go no cambió al unir).
 **Pausa pedida por el propietario** (10/12/2026): al cerrar la Fase A el trabajo se detiene antes de lanzar otra fase.
 Lo siguiente, cuando el propietario diga: la revisión independiente de N2-D3 y N2-D4 (encargo listo) y la Fase B en
 paralelo.
+
+---
+
+## Fase B · Playwright de «Reportes en línea» contra la nube local (11/12/2026)
+
+Árbol `$SP/wt-b`, rama `etapa-n2-b` desde `etapa-n2` `22e9bc9b` (con A1 y A2); último commit `06ee7341`. Sin datos
+reales ni secretos: la clave `CLD-…` de cada corrida la genera la nube local y nunca se imprimió (ni en la bitácora,
+ni en los JSON de Playwright, ni en las capturas, ni en este documento); no se abrió
+`~/.adel-pos-dev/licencias-prueba.txt`; ningún servidor real (`cloud.sicrat.com`, `licensing.sicrat.com`), ni 55432,
+8181, 8443 ni 55710. Bases en el clúster aislado 55499; la nube local de la N1 solo por el arnés, y quedó **vacía y
+detenida** (8720, 8721 y 55720 libres).
+
+### Qué se hizo (commits y archivos)
+
+| Commit     | Qué                                                                                                                                                                                                                                                                                                                                                                                |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `219a6962` | `desktop/e2e/cloud-flow.ts` (nuevo): `LocalCloud` sobre `nube.sh` (`expectRunning`, `createAccount`, `createBranch`, `linkCode`, `branchListing`, `records`, `stopAPI`/`startAPI`, `logPosition`/`requestsSince` del registro de peticiones), `cloudShot` y `failureShot` con la clave tapada. `desktop/e2e/workflow-stagez-n2-cloud.spec.ts` (nuevo): el camino completo de la §3 |
+| `c41e8ebd` | La ruta de vincular de la nube es `/api/v1/links`; los avisos de la pantalla se buscan en `.cloud-notices` (N2-B-D9)                                                                                                                                                                                                                                                               |
+| `f8265ebd` | `scripts/browser-tests.py`: `ADEL_NUBE_LOCAL=<carpeta>` (N2-B-D10)                                                                                                                                                                                                                                                                                                                 |
+| `06ee7341` | Capturas: la sucursal desconectada con su aviso y el puntero fuera de los botones                                                                                                                                                                                                                                                                                                  |
+
+Fuera del repositorio: **`$SP/pw-iso.py`** (el arnés aislado, copia adaptada del de la N1) y
+`$SP/tmp-b-check/check-browser-tests.py` (el ensayo de la parte nueva de `browser-tests.py`).
+
+**La especificación** (`workflow-stagez-n2-cloud.spec.ts`, ordena después de `workflow-stagez-m1-*` y antes de
+`workflow-zz-test-data.spec.ts`), en el Go temporal compartido:
+
+1. Licencia `defaultTestLicense` + `--cloud plan` instalada desde otra terminal de administración (`otherTerminal`,
+   como `workflow-stagez-l2-cloud.spec.ts`); su `license_id` y el `server_id` de `license/status`. En la nube local:
+   `admin cuenta-crear` («Restaurante N2 <sufijo>»), `sucursal-crear` («Sucursal Centro», con ese `license_id`) y
+   `clave-generar`.
+2. Configuración › «Reportes en línea»: la ruta `Administración›Sistema›Configuración›Reportes en línea`, «En tu
+   licencia: Incluido en el plan», la región «Conectar esta sucursal», el aviso (`note` «Aviso», la primera frase en
+   negritas y el final del texto v1), «Entendido» sin marcar, «Conectar» deshabilitado y «Marca «Entendido» para poder
+   conectar.»; la dirección prellenada igual a `default_address` de Go (`https://cloud.sicrat.com`).
+3. Se reemplaza la dirección por `http://127.0.0.1:8720` y se pega la clave (`keyboard.insertText`): «La clave tiene el
+   formato correcto.», pero **sin «Entendido» no se puede conectar**: el botón sigue deshabilitado, Intro no hace nada,
+   Go sigue sin vincular y **la nube no recibe ninguna petición** (su registro, desde ese punto, vacío).
+4. «Entendido» y «Conectar»: el aviso «Sucursal conectada a ADEL POS Cloud: Restaurante N2 … — Sucursal Centro.»,
+   «Conectado a Restaurante N2 … — Sucursal Centro», el formulario y el campo de la clave desaparecen; la nube anotó
+   `POST /api/v1/links` 200 con el `server_id` de este Go; la auditoría `cloud.linked` tiene actor `admin` y
+   `notice_version` `1`.
+5. El historial, con «Actualizar», hasta «Historial completo» (se anota cada texto visto y si apareció la barra);
+   después «Al día: todo lo registrado ya está en ADEL POS Cloud.», sin barra, sin «Pendientes por enviar» y sin
+   avisos. Contra `GET cloud/status`: carga completa, sin pendientes ni cuarentena, `cloud_url` de la nube local;
+   «Función en la nube» = «Activa hasta el <cloud.until>» y «Última sincronización» = `last_accepted_at`, con la fecha
+   como la pantalla (zona del restaurante). Contra la nube (`admin listar`): vinculada con este `server_id`, «Carga
+   inicial: completa (N registros)» con el mismo N que `history.sent_records` de Go, «En cuarentena: 0»; `admin
+registros` con registros.
+6. **Sin conexión**: `nube.sh api-detener`; «Actualizar» hasta «No hay conexión con ADEL POS Cloud. Los datos esperan y
+   se enviarán solos.» (Go reutiliza 30 s la última respuesta), sigue «Conectado a …»; `api-iniciar` y vuelve «Al día».
+7. **Desconectar**: el diálogo «Desconectar esta sucursal» con el texto de la §1.3; «Seguir conectado» no cambia nada;
+   otra vez y «Desconectar» del diálogo: «Sucursal desconectada de ADEL POS Cloud. Los datos que ya subieron se quedan
+   en la nube.», vuelve «Conectar esta sucursal» con «Entendido» sin marcar; Go `not_linked`; la nube anotó
+   `POST /api/v1/unlink` 200 de este Go y `admin listar` dice «Vinculación: ninguna»; **ya no envía**: después de
+   «Actualizar» y 3 s, ninguna petición más con su `server_id`.
+8. `finally`: vacía el campo de la clave si se ve, captura del fallo tapada, enciende la API si quedó apagada,
+   desconecta por la API si quedó vinculada (`force: true` si la nube no responde) y `restoreTestLicense`.
+
+Sin `ADEL_BROWSER_CLOUD_DIR`: `test.skip` con «Sin la nube local (ADEL_BROWSER_CLOUD_DIR): se omite la prueba de
+Reportes en línea contra la nube.» (así en Windows, con `dev.mjs`, que no cambia).
+
+### Decisiones
+
+- **N2-B-D1 · La clave nunca sale en los adjuntos.** `test.use({ screenshot: 'off' })` en la especificación: la captura
+  automática al fallar y el `error-context.md` (Playwright 1.65 guarda al fallar un resumen ARIA de la página, con los
+  valores de los campos) podrían mostrarla. En su lugar, el `finally` vacía el campo antes de que se cierre la página y
+  `failureShot` toma la captura del fallo con `mask`. Ninguna comprobación lee el valor del campo (un `toHaveValue`
+  que falla lo imprimiría): la clave se comprueba por «La clave tiene el formato correcto.». El reportero JSON solo
+  guarda los pasos `test.step` (no `fill` ni `insertText`) y `list` no imprime los pasos. Los errores de `nube.sh`
+  llevan solo el final de stderr, nunca su salida.
+- **N2-B-D2 · La clave se pega** con `keyboard.insertText` (un solo evento `input`, como pegar), no se teclea.
+- **N2-B-D3 · «Sin conexión» va en la corrida normal**, no solo en las capturas: es un texto de la §1.3 con la red real
+  y cuesta unos 35 s. La espera de vuelta a «Al día» es de hasta 150 s por si el envío intentó en ese rato (la espera
+  creciente empieza en 30 s).
+- **N2-B-D4 · Capturas solo con `ADEL_BROWSER_CLOUD_SHOTS=<carpeta>`** (`cloudShot`): con la clave tapada y el
+  puntero fuera de los botones. La corrida normal no deja ninguna captura (ni en `.local/browser-artifacts`, a
+  diferencia de `shot` de `license-flow.ts`).
+- **N2-B-D5 · Lo que dice la nube** se lee por `nube.sh admin listar` y `admin registros` y por su registro de
+  peticiones (`registros/api.log`: método, ruta, código y `server_id`; nunca el contenido). Así se comprueba que
+  «Entendido» sin marcar no llamó a nada, que vinculó y desconectó este Go y que después ya no envía.
+- **N2-B-D6 · La licencia** es la de siempre más `--cloud plan` (los mismos cupos holgados: las especificaciones que
+  siguen no se enteran) y al final `restoreTestLicense`; vincular y desconectar van por la pantalla, la limpieza por la
+  API de la terminal de control.
+- **N2-B-D7 · Nombres en la nube** con un sufijo al azar por corrida: la nube puede tener cuentas de otro motor sin
+  chocar (`browser-tests.py` la arranca una sola vez para los dos).
+- **N2-B-D8 · El avance del historial** no se exige a la mitad (con la base de una corrida aislada son 46 registros en
+  3 envíos y casi siempre se ve solo «Subiendo historial: 0 %»): se exige llegar a «Historial completo» y se anota lo
+  visto (`testInfo.annotations`, tipo `historial`) y el corte de control (tipo `envío`).
+- **N2-B-D9 · Los avisos de la pantalla se buscan en `.cloud-notices`**: `getByRole('region', { name: 'Avisos' })`
+  (la guía de A2) también encuentra la pila de avisos de la aplicación (`AppToaster.tsx`, `containerAriaLabel="Avisos"`).
+- **N2-B-D10 · `browser-tests.py` con `ADEL_NUBE_LOCAL`**: antes de tocar nada revisa que exista `nube.sh` y que 8720,
+  8721 y 55720 estén libres (con un socket, sin `lsof`); si alguno está ocupado se detiene sin tocar la nube. La
+  arranca **una vez** para los dos motores (`iniciar` y `reiniciar-base --si`), pasa `ADEL_BROWSER_CLOUD_DIR` a
+  Playwright y en el `finally` la deja vacía y detenida (`reiniciar-base --si` y `detener`), también si Playwright
+  falla. Sin la variable, igual que antes, y quita del entorno un `ADEL_BROWSER_CLOUD_DIR` que traiga la terminal (la
+  nube solo llega por `ADEL_NUBE_LOCAL`).
+- **N2-B-D11 · El arnés aislado** (`$SP/pw-iso.py`): `SP` de la N2, árbol `ADEL_PW_ROOT` (por omisión `$SP/wt-b`,
+  para la Fase E), registros `ADEL_PW_LOGS` (por omisión `$SP/logs-b`), nube `ADEL_PW_NUBE` (por omisión la de la N1),
+  contraseña `iso-n2-app`, bases `adel_pos_test_n2b_*`, carpeta `$SP/tmp-b-pw`, puertos 8611–8615; quita
+  `ADEL_LICENSE_ALLOW_REMOTE`, `ADEL_CLOUD_ALLOW_REMOTE` y `ADEL_BROWSER_CLOUD_DIR`; se niega a correr en el repositorio
+  principal. Con `--nube` hace lo de N2-B-D10 (empieza con la base vacía) y copia a los registros solo las líneas del
+  `api.log` de la nube de esa corrida (`pw-<etiqueta>-nube-api.log`).
+
+### Cómo correr la especificación
+
+- **Con `browser-tests.py`** (el propietario; usa el clúster real 55432, como siempre):
+  `ADEL_NUBE_LOCAL=<carpeta de la nube local> ./scripts/dev.sh test-browser` (en esta etapa la carpeta es
+  `…/3b1d3ed2-…/scratchpad/n1/nube-local`; ver su `MANUAL.md`). Sin la variable, la especificación se omite.
+- **Con el arnés aislado** (agentes; clúster 55499, puertos 8611–8615), dentro de `caffeinate -di`:
+  `python3 $SP/pw-iso.py --nube <chromium|webkit> <etiqueta> e2e/workflow-stagez-n2-cloud.spec.ts
+[e2e/workflow-zz-test-data.spec.ts]`; sin archivos, la corrida completa. Capturas:
+  `ADEL_BROWSER_CLOUD_SHOTS=$SP/capturas python3 $SP/pw-iso.py --nube chromium <etiqueta>
+e2e/workflow-stagez-n2-cloud.spec.ts`. Para la Fase E: `ADEL_PW_ROOT=<árbol> ADEL_PW_LOGS=<carpeta>`.
+
+### Pruebas (resultado real)
+
+| Prueba                                                                                                                                                   | Resultado                                                                                                                                                                                                                                                                  |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| La especificación sola, Chromium, arnés `--nube` (`b-final-sola-chromium`, commit `06ee7341`)                                                            | **pasó** (51.5 s). Historial: «Subiendo historial: 0 %» → «Historial completo» con la barra; 46 registros en la carga inicial; corte de control `match`                                                                                                                    |
+| La especificación sola, WebKit (`b-final-sola-webkit`)                                                                                                   | **pasó** (51.7 s), lo mismo                                                                                                                                                                                                                                                |
+| La especificación + `workflow-zz-test-data.spec.ts`, Chromium (`b-final-zz-chromium`)                                                                    | **pasaron las 2** (51.5 s y 1.5 s): «Quitar datos de prueba» no tropieza con lo que deja la nube                                                                                                                                                                           |
+| Lo mismo en WebKit (`b-final-zz-webkit`)                                                                                                                 | **pasaron las 2** (51.6 s y 1.6 s); aquí se vio también «Subiendo historial: 99 %»                                                                                                                                                                                         |
+| Corridas anteriores con el commit `c41e8ebd` (sola y con `zz` en los dos motores)                                                                        | **pasaron** las 6 pruebas (la nueva, de 51.6 a 52.2 s); también la primera corrida de capturas (53.2 s). Las dos primeras corridas en Chromium fallaron por la propia prueba (la ruta `/api/v1/link` en vez de `/api/v1/links`, y la región «Avisos» de N2-B-D9)           |
+| Sin `--nube` (`b-sin-nube-chromium-1`)                                                                                                                   | **omitida** con el mensaje de la especificación                                                                                                                                                                                                                            |
+| Capturas (`b-capturas-chromium-2`, `ADEL_BROWSER_CLOUD_SHOTS=$SP/capturas`)                                                                              | **pasó** (54.6 s), 7 capturas                                                                                                                                                                                                                                              |
+| `browser-tests.py`: la parte nueva con `check-browser-tests.py` (sus definiciones y su bloque final con `run_browser` simulado; sin Playwright ni 55432) | **bien los 5 casos**: sin la variable, nada; carpeta equivocada, se detiene; la nube local, arranca, los dos motores reciben la carpeta con la nube sana y queda vacía y detenida; 8721 ocupado, se detiene sin tocar nada; Playwright falla, igual queda vacía y detenida |
+| `npx tsc --noEmit` (incluye `e2e/`)                                                                                                                      | **ok**                                                                                                                                                                                                                                                                     |
+| `npm test` (Vitest completo; no se tocó `desktop/src`)                                                                                                   | **ok**: 118 archivos, 1144 pruebas                                                                                                                                                                                                                                         |
+| `./scripts/dev.sh format` y `format-check`                                                                                                               | **ok** (`format` no cambió nada)                                                                                                                                                                                                                                           |
+| Al terminar                                                                                                                                              | La nube local detenida y vacía (`reiniciar-base --si`); 8720, 8721, 55720 y 8611–8615 libres; ninguna base `adel_pos_test_n2b_*` en 55499; ningún `CLD-` en `$SP/logs-b` ni en `.local/browser-artifacts`                                                                  |
+
+En la bitácora de Go de cada corrida: `cloud_linked`, 3 `cloud_batch_accepted`, `cloud_unreachable` (el paso sin
+conexión) y `cloud_unlinked`; ningún `ERROR`. Registros en `$SP/logs-b/` (`run-*.log`, `pw-<etiqueta>.json`,
+`pw-<etiqueta>-go-861x.log`, `pw-<etiqueta>-nube-api.log`).
+
+### Capturas (tema claro, Chromium 1280 px, aplicación real: Go temporal + puente; `$SP/capturas/`, fuera del repositorio)
+
+| Archivo                                          | Qué muestra                                                                                                                                                                                                                                                                |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `chromium-reportes-sin-vincular.png`             | Sin vincular: «En tu licencia: Incluido en el plan», el aviso con su primera frase en negritas, «Entendido» sin marcar, la dirección prellenada (`https://cloud.sicrat.com`), la clave vacía (tapada), «Marca «Entendido» para poder conectar.» y «Conectar» deshabilitado |
+| `chromium-reportes-listo-para-conectar.png`      | «Entendido» marcado, la dirección de la nube local, la clave pegada (tapada) con «La clave tiene el formato correcto.» y «Conectar» habilitado                                                                                                                             |
+| `chromium-reportes-vinculada-subiendo.png`       | Recién vinculada: el aviso «Sucursal conectada a ADEL POS Cloud: …», «Conectado a …», «Enviando los datos a ADEL POS Cloud.», «Activa hasta el …», «Todavía ninguna», «Subiendo historial: 0 %» con la barra vacía                                                         |
+| `chromium-reportes-vinculada-al-dia.png`         | Vinculada al día: «Al día: todo lo registrado ya está en ADEL POS Cloud.», la función activa, la última sincronización e «Historial completo»                                                                                                                              |
+| `chromium-reportes-sin-conexion.png`             | Con la API de la nube detenida y «Actualizar»: «No hay conexión con ADEL POS Cloud. Los datos esperan y se enviarán solos.» (en ámbar), lo demás igual                                                                                                                     |
+| `chromium-reportes-desconectar-confirmacion.png` | El diálogo «Desconectar esta sucursal» con el texto de la §1.3, «Seguir conectado» y «Desconectar» en rojo (solo la ventana)                                                                                                                                               |
+| `chromium-reportes-desconectada.png`             | Después de desconectar: el aviso «Sucursal desconectada de ADEL POS Cloud. Los datos que ya subieron se quedan en la nube.» y otra vez «Conectar esta sucursal»                                                                                                            |
+
+No hay captura del historial a la mitad (N2-B-D8): con la base de la prueba la carga inicial dura menos de un segundo.
+
+### No comprobado
+
+- `scripts/browser-tests.py` completo (usa el clúster real 55432): solo `ast.parse` y el ensayo de su parte nueva.
+  `scripts/windows/dev.mjs` no cambió (en Windows la especificación se omite).
+- La especificación dentro de la corrida completa (con los datos de todas las demás en el Go compartido y una carga
+  inicial más grande): es de la Fase E. Los plazos son de 120 s para «Historial completo» y «Al día».
+- Capturas en WebKit y en tema oscuro (no se pidieron).
+- `nube-local-e2e.py` y `cargo test` (no los pide el encargo; A1 los corrió y no cambió Go ni Rust).
+- WebKit nunca falló con «intercepts pointer events»: no hizo falta revisar el bloqueo de la pantalla.
+
+### Para el coordinador y las otras fases
+
+- **A2 / la guía de selectores**: hay dos regiones llamadas «Avisos» en la página (la pila de Sonner y la sección de
+  avisos de la pantalla). Para Playwright se usa `.cloud-notices`; quizá convenga otro nombre accesible para la sección
+  (por ejemplo «Avisos de Reportes en línea»), decisión de quien toque `desktop/src`.
+- **C**: `CLAUDE.md` (pruebas de navegador) puede mencionar `ADEL_NUBE_LOCAL` y la especificación nueva; las capturas
+  de `$SP/capturas/` sirven para la guía.
+- **E**: `ADEL_PW_ROOT=<árbol> ADEL_PW_LOGS=<carpeta> caffeinate -di python3 $SP/pw-iso.py --nube <motor> <etiqueta>`
+  corre la completa con la nube local.
+- Al probar con `npx eslint` (no existe en el proyecto) `npx` bajó eslint a su caché fuera del repositorio y falló por
+  falta de configuración; no cambió `package.json` ni `package-lock.json` y no se usó.
+
+---
+
+## Revisión independiente de lo que toca el envío (10–11/12/2026)
+
+Revisor independiente, 11/12/2026. Revisé el diff `bac8aa75..22e9bc9b` (rama `etapa-n2-rev` en `$SP/wt-rev`, igual a
+`etapa-n2`) en lo que toca el envío a ADEL POS Cloud. Lo comparé con el contrato v1.0.0 (§8.7, §12, §13), la guía
+(§1.3, §11), `CLAUDE.md` §3/§4 y `docs/nube/ENVIO.md`. No cambié código de nadie. Mis pruebas propias están solo en mi
+rama, en el commit `705bf171` (`backend/internal/cloudsync/revisor_n2_test.go`). **Fallan a propósito** y no se
+fusionan.
+
+Severidades: **importante** = un defecto que esta etapa agrega o empeora; **previo** = ya estaba; **menor** = poco
+probable o sin efecto en la operación.
+
+### Hallazgos
+
+#### R-1 · importante · Un `match` de otro corte borra un `mismatch` que sigue sin resolver: el del historial anterior no se ve nunca
+
+**Dónde:** `backend/internal/cloudsync/worker.go:463-490` (`noteCheckpoints`: «el último gana»), junto con
+`worker.go:422-426`, `engine/history.go:361` y `engine/live.go:237-260`.
+
+Los cortes no cubren las mismas tablas:
+
+- el del historial anterior (`LegacyCheckpoint`) lleva `legacy_sales_recognitions` y `legacy_payments` con sus sumas
+  y su `batch_id`. Viaja al final del último lote `history`;
+- el posterior a la carga lleva las cuatro tablas de dinero más el conteo de las tablas que se leyeron en varias partes;
+- el diario y el de arranque llevan solo las cuatro tablas de dinero.
+
+`noteCheckpoints` no distingue entre ellos: cualquier `match` posterior reemplaza a cualquier `mismatch`.
+
+**Caso 1 (el historial anterior), seguro en un restaurante que importó su historial.** El último lote `history`
+(`complete: true`) trae el corte del historial anterior y la nube responde `mismatch`. Después de ese 200,
+`sendBatch` pone `*builtLive = false` (`worker.go:426`). En el mismo ciclo sale el lote `live` con el corte posterior
+a la carga, que no lleva las tablas `legacy_*`, y la nube responde `match`.
+
+El estado del ciclo solo se guarda al terminar el ciclo, así que la base solo recibe el `match`. La pantalla nunca
+muestra el aviso, ni siquiera por un momento. La nube sí creó su alerta `control_mismatch`. El dueño no ve «Avisa a
+soporte» justo para el historial importado del primer restaurante.
+
+**Caso 2.** El corte posterior a la carga no cuadra por un conteo, por ejemplo una tabla de varias partes que perdió
+renglones. El siguiente corte diario solo lleva las tablas de dinero, así que cuadra y quita el aviso al día
+siguiente, aunque la pérdida sigue en la nube.
+
+**Lo demuestra** `TestRevisorLegacyMismatchHiddenByPostLoadMatch`, con el motor simulado y una página de carga
+inicial. La nube simulada responde `mismatch` al lote `history` completo y `match` al `live`. Después de un solo ciclo
+(`history:1`, `live:1`), el estado dice `match bbbb…`. Falla con: «el mismatch del corte del historial anterior
+(aaaa…) se perdió en el mismo ciclo».
+
+**Corrección propuesta.** La 0034 no está en `main`, así que todavía se puede ajustar sin otra migración. Hay dos
+opciones:
+
+- **(a), la más simple.** Un `mismatch` se queda hasta que llegue un resultado de una época posterior, o hasta
+  vincular o desconectar. Para eso se guarda también la época del corte (`compared_checkpoint_epoch`, de
+  `batch.Epoch`). Dentro de una época, un `match` no reemplaza a un `mismatch`; un `mismatch` siempre reemplaza. Dentro
+  de una época un `mismatch` no se corrige solo: el punto de venta no reenvía lo perdido, y el corte se calcula en la
+  misma instantánea, así que no hay `mismatch` pasajeros. La salida es la época nueva que pide soporte, y el corte
+  posterior a su carga dice el resultado nuevo.
+- **(b)** Un resultado por tipo de corte. Como mínimo: `history`, que es el del historial anterior, y `live`. Un `match`
+  solo reemplaza al `mismatch` del mismo tipo, y la pantalla avisa si cualquiera de los dos es `mismatch`.
+
+Con cualquiera de las dos, conviene una prueba con los dos casos de arriba. También hay que corregir el texto de la
+0034, de `ENVIO.md` §7 y de `API_V1.md` («un `match` quita el aviso de un `mismatch`»).
+
+#### R-2 · menor · El resultado del corte solo se guarda al terminar el ciclo: si ese guardado falla, se pierde para siempre
+
+**Dónde:** `worker.go:89-96` (el `defer` de `runCycle`) y `worker.go:422`.
+
+`Engine.Accepted` saca el lote de la cola en su propia transacción. `noteCheckpoints` solo cambia `run.state`, que se
+escribe al final del ciclo. Un ciclo dura hasta unos 30 s de `cycleBudget`, más el último envío.
+
+El resultado se pierde en dos casos:
+
+- `store.Save` falla, por ejemplo con un `lock_timeout` de 5 s mientras la importación del historial tiene la fila;
+- el proceso se cae a la mitad del ciclo (`kill -9`, un corte de luz).
+
+En los dos casos el lote ya salió de la cola, así que la nube no vuelve a mandar ese resultado: un `mismatch` queda sin
+aviso. Un apagado ordenado sí guarda, porque el `Save` usa `WithoutCancel`. Después de una importación también se
+salva, porque la época nueva vuelve a comparar.
+
+El mismo patrón ya existía para el resto del estado (último contacto, pausa…). Lo nuevo es que este dato no se
+reconstruye.
+
+**Lo demuestra** `TestRevisorMismatchLostWhenTheCycleSaveFails`: un estado que rechaza un `Save` y dos ciclos. Falla
+con: «el mismatch de un lote ya aceptado se perdió con un Save fallido».
+
+**Corrección propuesta.** Cuando `noteCheckpoints` cambie el corte, hacer un `store.Save(ctx, run.state)` enseguida,
+dentro de `sendBatch`. Es la misma transacción corta con `lock_timeout` y sin candado consultivo; el ciclo ya tiene el
+turno. Son unas pocas escrituras al día. Otra forma es escribirlo en la misma transacción que `Engine.Accepted`, pero
+cruza la frontera motor/estado.
+
+#### R-3 · menor · Un arnés de Go no quita `ADEL_CLOUD_ALLOW_REMOTE` del entorno
+
+**Dónde:** `backend/cmd/ad-el-pos-server/host_unix_integration_test.go:98`:
+`cmd.Env = append(os.Environ(), "ADEL_HOST_TEST_MAIN=1", "ADEL_TEST_MODE=1")`.
+
+Esta prueba arranca el `host` de verdad, con `test_mode`. Si quien corre `dev.sh test-integration` tiene exportada la
+variable, por ejemplo después de la prueba a mano de la Fase D en la misma terminal, ese servidor arranca sin la guarda
+de loopback.
+
+Hoy no llama a nada, porque la carpeta temporal no tiene vinculación ni `cloud-link.json`. Aun así rompe «ningún arnés
+puede llamar a un servidor real», que los arneses de `scripts/` sí cumplen. Lo mismo pasa con
+`ADEL_LICENSE_ALLOW_REMOTE`, que ya ocurría antes de esta etapa.
+
+**Corrección propuesta.** En `serverCommand`, filtrar las dos variables de `os.Environ()`.
+
+#### R-4 · menor · Falta una prueba que impida activar la excepción en una prueba automática
+
+La licencia tiene `TestNoAutomatedTestCallsTheRealLicenseServer`, que busca el nombre del servidor real en los
+archivos de prueba. La nube no puede usar la misma búsqueda, porque las pruebas de direcciones nombran
+`cloud.sicrat.com` sin llamarlo. Nada impide que una prueba o un guion ponga `ADEL_CLOUD_ALLOW_REMOTE=1` o
+`AllowRemote: true` con una dirección real.
+
+**Corrección propuesta.** Una prueba que recorra los archivos de prueba y los guiones, como la de la licencia. Debe
+rechazar que se asigne `ADEL_CLOUD_ALLOW_REMOTE` con valor `1` (`Setenv`, `env=`, `environ[...]`, `export`) y que se
+use `AllowRemote: true` fuera de `cloudtest.AnyAddressURL()`.
+
+### Lo que revisé y quedó bien
+
+- **Migración 0034.** Solo agrega: tres columnas que aceptan vacío y sin valor por omisión (sin reescribir la tabla),
+  el `CHECK` de `match`/`mismatch` y el `CHECK` de las tres juntas. No toca ninguna migración de 0001 a 0033 (la única
+  agregada es `A 0034_nube_pantalla.sql`). El esquema 34 coincide en `config/product.json`, `metadata.json` y
+  `generated/product.json`. `TestStageN2Upgrade` prueba de 33 a 34 con una sucursal vinculada: ninguna fila cambia, las
+  restricciones funcionan y la migración es repetible.
+- **Estado y vista.** `Load` y `Save` cubren las tres columnas: `::text` en minúsculas contra `IsUUID`, por lo que la
+  comparación del lote repetido funciona, y `NULLIF(..)::uuid`. `fillLocal` solo expone el corte si está vinculada.
+  `checkpoint` vale `null` sin vincular, sin motor (`Cloud == nil`) y sin cortes.
+- **Cada resultado se guarda como dice el contrato:**
+  - se guarda con el 200 correcto, después de `Engine.Accepted`;
+  - `not_compared` no cambia nada;
+  - con varios cortes en un lote, gana el último;
+  - en un lote repetido (`duplicate`) se conserva la hora;
+  - un id o un resultado fuera del contrato se registra y no se guarda;
+  - sobrevive a un reinicio, lo comprobé en memoria y en PostgreSQL;
+  - vincular, la recuperación con `cloud-link.json` y desconectar lo vacían;
+  - la época nueva lo conserva.
+
+  Todo esto se cumple, salvo R-1 y R-2.
+
+- **Carreras con las rutas `cloud/*`.** Vincular, desconectar y empezar una época nueva toman el turno. El `Save` del
+  ciclo corre dentro de `runCycle`, antes de soltar el candado y el turno, así que ninguna ruta pisa el estado a la
+  mitad de un ciclo ni al revés. `GET cloud/status` no escribe el estado.
+- **El envío no cambia.** En `worker.go` solo hay bitácora (`cloud_batch_accepted` con `quarantined` y
+  `excluded_columns_dropped`) y `noteCheckpoints`, que solo toca `run.state`. `react.go`, el motor, la cola, la firma y
+  los reintentos no cambian. Ningún candado consultivo nuevo. El estado se sigue escribiendo en su transacción corta con
+  `lock_timeout` de 5 s. Ninguna venta toca `cloud_state`. `TestSlowCloudNeverDelaysASale` aprobó.
+- **`ADEL_CLOUD_ALLOW_REMOTE`:**
+  - `cloudRemoteAllowed` solo devuelve `true` con `test_mode` y el valor exacto `"1"`, y solo entonces lo registra;
+  - `serve` y el `host` de macOS y Windows pasan por `serveHTTP → newCloudSync(testMode)`, con `testMode` de
+    `cfg.TestMode` o de `hostTestMode`;
+  - sin `test_mode` no había guarda, así que la variable no cambia nada;
+  - con `test_mode` y sin la variable, `loopbackGuard` sigue negando la dirección y la conexión (`loopbackOnly`);
+  - con la excepción, `https` sigue verificado con las autoridades del sistema (`RootCAs` vacío en `newCloudSync`), sin
+    proxy ni redirecciones, y `http` fuera de loopback sigue rechazado;
+  - las pruebas usan `https://0.0.0.0:<puerto>` con un servidor que escucha solo en 127.0.0.1, así que nada sale de la
+    computadora. En macOS corren, no se omiten;
+  - `browser-tests.py` (servidores y Playwright), `nube-local-e2e.py` y `windows/dev.mjs` quitan las dos variables;
+  - la compilación de producción compila con el cambio: `TestProductionBuildFailsWithoutProductionKeys` aprobó, y arma
+    `cmd/ad-el-pos-server` con `adelpos_production` y llaves simuladas.
+- **`POST cloud/link` con `notice_version`.** El patrón `^[A-Za-z0-9._-]{1,32}$` se revisa antes de cualquier red. Se
+  audita en `cloud.linked` y en `cloud.link_failed` dentro de `after_state`, con el actor y la hora de la fila, y nunca
+  con la clave. Las pruebas cubren ausente, vacío, con espacios, salto de línea, 33 caracteres y número.
+  Observación sin defecto: el servidor acepta cualquier versión bien formada, no solo `"1"`. La especificación solo
+  pide auditarla.
+- **Rust y el puente.** `api.rs` agrega las cuatro operaciones a su lista cerrada, sin identificador ni parámetros de
+  consulta, con 155 s (más que los 150 s de Go) y sin chocar con `license_online`. `native-driver.ts` lee las rutas de
+  `api.rs` y usa los mismos 155 s para `cloud/`.
+- **`supportMessage`.** Solo cambia el texto de la vista: no repite «Contacta a soporte.».
+
+### Pruebas que corrí (resultado real)
+
+- **Unitarias con `-race`** de `./internal/cloudsync/...`, `./internal/administration`, `./cmd/ad-el-pos-server` y
+  `./internal/database`: todos `ok`. Las nuevas (`TestClientAllowRemote`, `TestAllowRemoteReachesTheClient`,
+  `TestCloudRemoteAllowed`, `TestCheckpointResultInTheState`, `TestLinkClearsTheCheckpoint`, `TestSupportMessage…`,
+  `TestStoppedMessage…`) aprobaron con `-v`; ninguna se omitió en macOS.
+- **Integración con `$SP/iso.sh $SP/wt-rev rev …`.** Clúster aislado 55499, un paquete por invocación, sobre
+  `22e9bc9b` sin mis pruebas:
+
+  | Paquete                              | `=== RUN` | Resultado                                                                                  |
+  | ------------------------------------ | --------- | ------------------------------------------------------------------------------------------ |
+  | `internal/cloudsync`                 | 66        | todas aprobadas                                                                            |
+  | `cloudsync/client`                   | 7         | todas aprobadas                                                                            |
+  | `cloudsync/contract`                 | 27        | todas aprobadas                                                                            |
+  | `cloudsync/engine`                   | 20        | 19 aprobadas; 1 omitida, `TestLongPauseBoundedMemory`, opcional                            |
+  | `cloudsync/records`                  | 15        | todas aprobadas                                                                            |
+  | `internal/administration -run Cloud` | 7         | todas aprobadas, entre ellas `TestCloudRoutes`, `…WithTheRealEngine` y `…WithoutTheEngine` |
+  | `internal/database`                  | 46        | todas aprobadas, entre ellas `TestStageN2Upgrade`                                          |
+
+  Ninguna base `adel_pos_test_rev*` quedó en 55499.
+
+- **Revisiones de código Go.** `gofmt -l` vacío. `go vet ./...` aprobó, también con `-tags=integration` en los paquetes
+  tocados. `GOOS=windows GOARCH=amd64 go build ./...` y `go vet` de Windows de los paquetes tocados, con y sin
+  `integration`, aprobaron. `TestProductionBuildFailsWithoutProductionKeys` aprobó.
+- **Rust**, en `desktop/src-tauri`: `cargo test --locked` dio 125 aprobadas y 4 ignoradas, entre ellas
+  `cloud_routes_are_closed`. `cargo fmt --check` aprobó.
+- **Mis pruebas** (`revisor_n2_test.go`, commit `705bf171`, sin fusionar): `TestRevisorLegacyMismatchHiddenByPostLoadMatch`
+  y `TestRevisorMismatchLostWhenTheCycleSaveFails` fallan como se esperaba, y demuestran R-1 y R-2.
+
+Los registros están en `$SP/logs-rev/`.
+
+### No comprobado
+
+- La prueba contra la nube local (`nube-local-e2e.py`): no la corrí. La nube local no se tocó.
+- R-1 con el motor real y un historial importado contra la nube local. Lo demostré con el motor simulado, y el orden
+  (lote `history` completo → `live` con el corte posterior en el mismo ciclo) sale del código y de
+  `TestRealEngineEndToEnd`.
+- Vitest, Playwright y la pantalla: fuera del alcance de esta revisión.
+
+---
+
+### Segunda revisión: las correcciones de A1 (11/12/2026)
+
+Revisé `etapa-n2-a1` `22e9bc9b..79e10e83`:
+
+- `66f9fc93`: R-1 y R-2;
+- `c1643c59`: R-3;
+- `0acabc92`: R-4;
+- `79e10e83`: documentos.
+
+La fusioné en mi rama (`a5c6c050`) y le agregué solo mi prueba de R-5 (`5a45b9a7`, falla a propósito). La rama
+`etapa-n2-rev` **no se fusiona**. Para R-1, el coordinador eligió la opción (a).
+
+#### Lo que cierra cada hallazgo
+
+- **R-1: cerrado.** La regla está en `noteCheckpoints`, `worker.go`:
+  - `not_compared` no cambia nada;
+  - un `mismatch` reemplaza siempre;
+  - un `match` reemplaza a un `match` o a nada, pero no a un `mismatch` de la misma época (`batch.Epoch`). Deja
+    `cloud_checkpoint_mismatch_kept` en la bitácora;
+  - lo quitan el primer resultado de otra época, vincular y desconectar.
+
+  La época se guarda en `compared_checkpoint_epoch`. El `CHECK` de la columna es `^[A-Za-z0-9._:-]{1,128}$`, el mismo
+  conjunto que `contract.ValidDataEpoch`, que se revisa antes: un corte nunca hace que `Save` falle por la época. La
+  restricción pasa a «las cuatro o ninguna».
+
+  Los dos casos de la primera revisión quedan cubiertos:
+  - el del historial anterior: mi `TestRevisorLegacyMismatchHiddenByPostLoadMatch` ahora **pasa**, y A1 agregó
+    `TestLegacyMismatchKeptOverPostLoadMatch`;
+  - el posterior a la carga seguido del diario: `TestCheckpointResultInTheState`.
+
+  La forma de `checkpoint` en `cloud/status` no cambia. La 0034 sigue fuera de `main`, así que se ajustó sin otra
+  migración. `TestStageN2Upgrade` revisa las cuatro columnas y los casos nuevos (época sola, sin época, época
+  inválida).
+
+- **R-2: cerrado.** Si el corte cambió, `noteCheckpoints` hace un `store.Save` **antes** de `Engine.Accepted`. Revisé
+  lo siguiente:
+  - **La transacción.** Es la misma de `store.Save`: corta, con `lock_timeout` de 5 s y plazo de 10 s, solo
+    `app.cloud_state` y sin candado consultivo. Usa la segunda conexión del pool propio, porque la primera la tiene el
+    candado del ciclo. Corre en orden con el motor, así que no hay espera circular. Ninguna venta toca esa fila.
+  - **El orden.** Guardar antes de sacar el lote de la cola es lo correcto. Si el proceso cae entre el guardado y
+    `Accepted`, el lote se reenvía, la nube responde lo que ya comparó (contrato 12.4) y, con el mismo id, resultado y
+    época, se conserva la hora. Si `Accepted` falla, pasa lo mismo.
+  - **Si el guardado inmediato falla.** Queda en la bitácora (`cloud_sync_state_not_saved` con `after=checkpoint`),
+    `run.dirty` sigue en verdadero y el guardado del final del ciclo lo reintenta. Solo se pierde si fallan los dos y
+    además el proceso cae.
+  - **Lo que escribe.** Guarda todo `run.state` antes de que el 200 limpie la pausa y el último error. Es lo mismo que
+    quedaba antes en la base, y el guardado del final del ciclo deja el estado final: no empeora nada.
+  - **El costo.** Una espera de hasta 10 s entre el 200 y `Accepted`, solo cuando el corte cambia (pocas veces al
+    día). No afecta a una venta.
+
+  El orden de los lotes, la cola, los reintentos, la reacción a los errores y la firma no cambian.
+  `TestCheckpointSavedRightAway` comprueba que el guardado inmediato ocurre antes de `Accepted` y que el `mismatch` queda
+  guardado si falla cualquiera de los dos guardados. Mi `TestRevisorMismatchLostWhenTheCycleSaveFails` ahora **pasa**.
+
+- **R-3: cerrado.** `serverCommand` quita `ADEL_CLOUD_ALLOW_REMOTE` y `ADEL_LICENSE_ALLOW_REMOTE` del entorno
+  heredado (`withoutRemoteExceptions`) y conserva lo demás. `TestServerCommandDropsTheRemoteExceptions` aprobó con
+  `-tags=integration`. La prueba de red del `host` usa el mismo `serverCommand`.
+- **R-4: cerrado en lo que pedía.** `TestNoAutomatedTestEnablesTheRealCloud` y `TestCloudRemoteDetector` aprobaron, y
+  la búsqueda revisa bastantes archivos (más de 200, más de 100 de Go). Los falsos positivos posibles son conservadores
+  y hoy no aparece ninguno:
+  - un texto de ayuda de un guion que diga `ADEL_CLOUD_ALLOW_REMOTE=1`;
+  - una función auxiliar de Go que ponga `AllowRemote` y reciba la dirección como parámetro.
+
+  Los huecos están en R-5.
+
+#### Hallazgos nuevos
+
+##### R-5 · menor · El detector de R-4 no ve la dirección por omisión, que es la nube real
+
+**Dónde:** `backend/internal/cloudsync/no_real_cloud_test.go`, `goNodeProblems`.
+
+Una función de prueba que pone `AllowRemote` y llama a `AnyAddressURL` pasa, aunque la dirección que usa sea `""` o
+`client.DefaultAddress`. `NormalizeBaseURL("")` da la de la compilación, que en desarrollo es
+`https://cloud.sicrat.com`. Lo mismo pasa con `service.Link(ctx, "", …)` en un `Service` con `AllowRemote`. El detector
+también deja pasar estos casos, menos probables:
+
+- `Setenv` con una constante en lugar del texto;
+- en los guiones, una asignación partida en dos renglones.
+
+**Lo demuestra** `TestRevisorDetectorMissesTheDefaultAddress` (`5a45b9a7`). Falla en los tres casos: dirección vacía,
+`DefaultAddress` y vincular sin dirección.
+
+**Corrección propuesta**, de más a menos sólida:
+
+1. Una guarda en tiempo de ejecución en `client.New`: con `AllowRemote` y `testing.Testing()`, aceptar solo loopback o
+   `0.0.0.0` (`remote_not_allowed` para lo demás). Así ninguna prueba de Go puede llegar a una nube real, la escriba
+   como la escriba. Cubre también el servidor que arranca la prueba del `host`, que es el mismo binario de pruebas.
+2. Además, o en su lugar: que el detector marque `DefaultAddress` y los textos vacíos como dirección o como argumento de
+   `Link` y `clientFor` dentro de una función que pone `AllowRemote`.
+
+##### R-6 · menor (consecuencia del diseño elegido) · Con la opción (a), un `mismatch` que ya se corrigió dentro de la época solo se quita empezando de nuevo
+
+En la primera revisión escribí que dentro de una época un `mismatch` «no se corrige solo». **Eso fue demasiado
+fuerte.** Puede corregirse de dos formas:
+
+- la cuarentena se resuelve cuando llega una versión válida del mismo registro (contrato 8.6);
+- un renglón que faltaba en la nube vuelve a viajar en cuanto cambia otra vez, por los disparadores de la tabla de
+  salida.
+
+En esos casos los cortes siguientes cuadran, pero con (a) el aviso sigue hasta una época nueva o hasta desconectar. Una
+época nueva vuelve a subir todo el historial, y desconectar pide otra clave. Soporte no tiene otra forma de quitar un
+aviso que ya no aplica. No es un defecto del código, que hace exactamente la regla decidida.
+
+**Propuesta:**
+
+- Por ahora, decirlo en la guía del dueño (Fase C) y en las notas de soporte: el aviso se queda hasta «Empezar de nuevo
+  el envío».
+- Si se quiere afinar después: que un `match` quite un `mismatch` de la misma época solo cuando sea del mismo tipo de
+  corte (el diario después del diario, por ejemplo). Para eso habría que guardar el tipo, que hoy solo conoce el motor.
+
+##### R-7 · menor (documento) · `docs/nube/ENVIO.md` todavía dice «tres columnas»
+
+En `docs/nube/ENVIO.md:459`, la tabla de §11 dice «`TestStageN2Upgrade` (de 33 a 34: solo las tres columnas del corte
+comparado…)». Ahora son cuatro.
+
+#### Avisos (no son defectos)
+
+- **Bases con la 0034 vieja.** El migrador compara la suma de comprobación de cada migración aplicada
+  (`database/migrate.go`), así que una base que ya aplicó la versión anterior de la 0034 (sin la época) **no arranca**:
+  da un error claro de migración. Hay que volver a crear las bases de desarrollo o de pruebas que la aplicaron, por
+  ejemplo si la fase B conserva bases entre corridas. La instalación del propietario sigue en el esquema 33 y no se ve
+  afectada.
+- **Fase D.** Si la prueba contra la nube real usa un guion en `scripts/` u `ops/` que ponga `ADEL_CLOUD_ALLOW_REMOTE=1`,
+  `TestNoAutomatedTestEnablesTheRealCloud` falla. Hay dos salidas:
+  - poner la variable a mano en la terminal, como en la Fase G de la L1;
+  - agregar una excepción explícita, con su motivo, a la lista de la prueba.
+
+#### Pruebas de la segunda revisión (resultado real, sobre `a5c6c050` = `79e10e83` + mis pruebas)
+
+- **Unitarias con `-race`** de `./internal/cloudsync/...`, `./internal/administration`, `./cmd/ad-el-pos-server`,
+  `./internal/database` y `./internal/licensing`, sin contar mi prueba de R-5 (`-skip`): todos `ok`. Aprobaron
+  `TestCheckpointResultInTheState`, `TestLegacyMismatchKeptOverPostLoadMatch`, `TestCheckpointSavedRightAway`,
+  `TestNoAutomatedTestEnablesTheRealCloud`, `TestCloudRemoteDetector` y mis `TestRevisorLegacy…` y
+  `TestRevisorMismatchLost…`.
+- **Integración con `$SP/iso.sh $SP/wt-rev rev …`**, un paquete por invocación, en el clúster 55499:
+
+  | Paquete                                                                                         | `=== RUN` | Resultado                                                                                                                                               |
+  | ----------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `internal/cloudsync` (con `-skip` de mi R-5)                                                    | 74        | todas aprobadas, entre ellas `TestCheckpointInTheDatabase`, `TestPostgresStoreAndLock`, `TestRealEngineEndToEnd` y las dos `…SlowCloudNeverDelaysASale` |
+  | `client`                                                                                        | 7         | todas aprobadas                                                                                                                                         |
+  | `contract`                                                                                      | 27        | todas aprobadas                                                                                                                                         |
+  | `engine`                                                                                        | 20        | 19 aprobadas; 1 omitida, `TestLongPauseBoundedMemory`, opcional                                                                                         |
+  | `records`                                                                                       | 15        | todas aprobadas                                                                                                                                         |
+  | `administration -run Cloud`                                                                     | 7         | todas aprobadas                                                                                                                                         |
+  | `database`                                                                                      | 46        | todas aprobadas, entre ellas `TestStageN2Upgrade`                                                                                                       |
+  | `cmd/ad-el-pos-server -run 'TestServerCommandDropsTheRemoteExceptions\|TestCloudRemoteAllowed'` | 2         | las dos aprobadas                                                                                                                                       |
+
+  Ninguna base `adel_pos_test_rev*` quedó en 55499.
+
+- **Revisiones de código Go.** `gofmt -l` vacío en todo `backend`. `go vet ./...` aprobó, también con
+  `-tags=integration` en los paquetes tocados. `GOOS=windows GOARCH=amd64 go build ./...` y `go vet` de Windows de
+  `cloudsync/...` y `cmd`, con y sin `integration`, aprobaron.
+- **Mi prueba de R-5** (`TestRevisorDetectorMissesTheDefaultAddress`, `5a45b9a7`) falla como se esperaba en sus tres
+  casos.
+- **No corrí** la nube local ni Playwright: la fase B los está usando.
+
+---
+
+## Correcciones de la revisión (A1, 11/12/2026)
+
+**Decisión del coordinador para R-1:** la opción (a) del revisor. Un corte que no cuadró se queda en la pantalla hasta un resultado de una época posterior, hasta vincular o hasta desconectar; un `match` de la misma época no lo borra. Motivo: los cortes cuentan todos los renglones en la misma instantánea, así que un `mismatch` es un error del programa que resuelve soporte (normalmente con «Empezar de nuevo el envío»); comparar el conjunto de tablas de cada corte obligaba a tocar más el motor. La consecuencia (R-6) se explica en la guía del dueño.
+
+Hallazgos R-1 a R-4 de `$SP/doc-rev.md`. Árbol `$SP/wt-a1` avanzado sin fusión a `etapa-n2` `22e9bc9b` (`git merge
+--ff-only`); commits `66f9fc93`, `c1643c59`, `0acabc92` y `79e10e83`. No se tocó nada de `desktop/e2e/` ni
+`scripts/browser-tests.py` (fase B).
+
+| Hallazgo                                                                  | Qué cambió                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **R-1** (importante), opción (a) del revisor por decisión del coordinador | `0034_nube_pantalla.sql` (todavía no está en `main`: se ajustó sin otra migración): columna nueva `compared_checkpoint_epoch text` con la forma de época del contrato (`^[A-Za-z0-9._:-]{1,128}$`) y el `CHECK` pasa a «las cuatro o ninguna». `store.go`: `CheckpointEpoch` en `Load`/`Save`. `worker.go` (`noteCheckpoints`): `not_compared` no cambia nada; un `mismatch` reemplaza siempre; un `match` reemplaza a un `match` o a nada, **pero no a un `mismatch` de la misma época** (queda `cloud_checkpoint_mismatch_kept` en la bitácora); lo quita el primer resultado de una época posterior, o vincular/desconectar. Un lote con una época inválida no guarda su corte (`cloud_checkpoint_epoch_invalid`). La forma de `checkpoint` en `cloud/status` no cambia (`{result, at, id}`)                                                                                                                                                                    |
+| **R-2** (menor)                                                           | `worker.go` (`sendBatch`): el resultado del corte se anota y, **si cambió, el estado se guarda enseguida** (`store.Save`: la misma transacción corta con `lock_timeout` 5 s, solo `app.cloud_state`, sin candado consultivo), **antes de `Engine.Accepted`**, que saca el lote de la cola. Así ni un fallo del guardado del final del ciclo ni una caída pierden un `mismatch`; si `Accepted` falla, el lote se reenvía y la nube responde lo que ya comparó, que no cambia nada. Si el guardado inmediato falla, queda en la bitácora y lo reintenta el del final del ciclo                                                                                                                                                                                                                                                                                                                                                                                       |
+| **R-3** (menor)                                                           | `cmd/ad-el-pos-server/host_unix_integration_test.go`: `serverCommand` quita `ADEL_CLOUD_ALLOW_REMOTE` y `ADEL_LICENSE_ALLOW_REMOTE` del entorno heredado (`withoutRemoteExceptions`), con la prueba `TestServerCommandDropsTheRemoteExceptions`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| **R-4** (menor)                                                           | `internal/cloudsync/no_real_cloud_test.go` (nuevo): `TestNoAutomatedTestEnablesTheRealCloud` recorre las pruebas (Go, escritorio, Android, Rust), los paquetes de ayudas de prueba (`*test`), `scripts/`, `ops/`, `desktop/e2e`, `tests/` y `config/*.json`. Falla si alguno pone `ADEL_CLOUD_ALLOW_REMOTE` en `1` (en Go con el árbol de sintaxis: `Setenv`, una entrada `NOMBRE=1`, un mapa; en lo demás por renglón sin contar comentarios: `export`, `env=`, `environ[...]`, objetos), salvo `TestServerCommandDropsTheRemoteExceptions` (lista con su motivo), o si una función de prueba de Go pone `AllowRemote` (con cualquier valor que no sea `false`) sin la dirección de la nube simulada (`AnyAddressURL`) o escribiendo una dirección que no es de loopback. `TestCloudRemoteDetector` comprueba que el detector encuentra los casos malos y deja pasar los buenos. Se comprobó a mano que falla con un guion y una prueba sembrados (y se quitaron) |
+| Documentos                                                                | Texto de la 0034, `docs/nube/ENVIO.md` (§1, §7 «El resultado», §8 la variable, §11 las pruebas) y `docs/API_V1.md` (`checkpoint`) con la regla nueva                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+
+Pruebas nuevas o cambiadas: `TestCheckpointResultInTheState` (rehecha con la regla nueva: el `match` de la misma época
+no quita el `mismatch`, el `mismatch` nuevo sí, la época nueva lo conserva hasta su primer resultado, un `match` de la
+época nueva lo quita y un `match` reemplaza a un `match`); `TestLegacyMismatchKeptOverPostLoadMatch` (el caso del
+revisor: el corte del historial anterior en `mismatch` y el posterior a la carga en `match` en el mismo ciclo → queda
+`mismatch`; después la época nueva por soporte lo conserva y sus cortes, que cuadran, lo quitan);
+`TestCheckpointSavedRightAway` (falla el guardado del final del ciclo / falla el inmediato: el `mismatch` queda
+guardado; el guardado inmediato ocurre antes de `Accepted`); `TestCheckpointInTheDatabase` y `TestPostgresStoreAndLock`
+(con la época, en PostgreSQL; un corte sin época o con una época inválida no se guarda); `TestStageN2Upgrade` (cuatro
+columnas y sus `CHECK`). Las dos pruebas del revisor (`705bf171`), copiadas sin cambios en un archivo temporal, **pasan**
+con la corrección (el archivo se quitó; no se fusionó).
+
+**Pruebas de las correcciones (resultado real, 11/12/2026):**
+
+| Prueba                                                                                                                                                                   | Resultado                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `gofmt -l backend`, `go vet ./...`, `go vet -tags=integration` (cloudsync/…, administration, database, cmd), lo mismo con `GOOS=windows` y `GOOS=windows go build ./...` | **ok**                                                                                              |
+| `go test -race -count=1` de `cloudsync/...`, `cmd/ad-el-pos-server`, `administration`, `database`, `licensing`                                                           | **ok**, los 9 paquetes con pruebas                                                                  |
+| `go test -race -tags=integration ./cmd/ad-el-pos-server -run TestServerCommandDropsTheRemoteExceptions`                                                                  | **ok**                                                                                              |
+| `iso.sh … ./internal/cloudsync`                                                                                                                                          | **ok**, 43 PASS (con las nuevas y `TestRealEngineEndToEnd`, `TestCheckpointInTheDatabase`)          |
+| `iso.sh` de `cloudsync/engine`, `records`, `contract` y `client`                                                                                                         | **ok**: 19 PASS + 1 SKIP (la medición opcional), 5, 27 y 7                                          |
+| `iso.sh … ./internal/database`                                                                                                                                           | **ok**, 32 PASS, entre ellas `TestStageN1Upgrade` y `TestStageN2Upgrade` (cuatro columnas)          |
+| `iso.sh … ./internal/administration -run Cloud`                                                                                                                          | **ok**, 7 de 7                                                                                      |
+| Las dos pruebas del revisor (`705bf171`) en un archivo temporal                                                                                                          | **pasan** con la corrección (el archivo se quitó)                                                   |
+| `TestNoAutomatedTestEnablesTheRealCloud` con un guion y una prueba sembrados a mano                                                                                      | **falla** como debe, con los dos renglones; sin ellos, pasa (se quitaron)                           |
+| `./scripts/dev.sh format` y `format-check`                                                                                                                               | **ok**                                                                                              |
+| `nube-local-e2e.py --escenarios vincular,desvincular`                                                                                                                    | **No se corrió**: 55720 estaba ocupado (el clúster de la nube local, que usa otra fase); no se tocó |
+
+Ninguna base `adel_pos_test_r1*` quedó en 55499. Registros en `$SP/logs-a1/rev-*`.
+
+### Uniones del coordinador (11/12/2026)
+
+- **Fase B** (`etapa-n2-b`, `06ee7341`) fusionada en `etapa-n2` (`d6b07640`). Después, a propuesta de B, la sección de
+  avisos de la pantalla se llama «Avisos de la conexión» (`6edb51d6`): la pila de avisos de la aplicación ya usa el
+  nombre accesible «Avisos». Vitest 118 archivos y 1 144 pruebas; `format-check` aprobado.
+- **Correcciones R-1 a R-4** (`etapa-n2-a1`, `79e10e83`) fusionadas en `etapa-n2` (`4c7c194c`) después de la segunda
+  revisión; sobre la fusión, `go test -race` de `cloudsync/...`, `cmd/ad-el-pos-server` y `database`, `sync --check` y
+  `format-check` aprobados.
+- **R-5 y R-7** (menores) van en un ajuste aparte de A1; **R-6** en la guía del dueño (Fase C).
