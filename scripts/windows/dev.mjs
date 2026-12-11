@@ -732,6 +732,16 @@ function prepareBrowserServer(port) {
   return { name, directory, filename, port, process: null, created: false };
 }
 
+// withoutRemoteExceptions es el entorno de las pruebas sin las excepciones de la guarda de loopback de test_mode
+// (ADEL_LICENSE_ALLOW_REMOTE, L1-D18; ADEL_CLOUD_ALLOW_REMOTE, etapa N2, N2-D4), que solo se usan a mano contra los
+// entornos de prueba reales: ningún servidor de las pruebas habla con un servidor real.
+function withoutRemoteExceptions(environment) {
+  const result = { ...environment };
+  delete result.ADEL_LICENSE_ALLOW_REMOTE;
+  delete result.ADEL_CLOUD_ALLOW_REMOTE;
+  return result;
+}
+
 async function startBrowserServer(server) {
   for (const command of ['migrate', 'prepare-setup']) {
     run(SERVER_BINARY, [command, '--config', server.filename]);
@@ -742,10 +752,10 @@ async function startBrowserServer(server) {
     // Etapa L1: el servidor temporal confía además en las llaves de prueba de vectors.json (solo con test_mode y en una
     // compilación de desarrollo), para que native-driver.ts lo active con una licencia de prueba. Sin el servidor de
     // licencias simulado ni el Go sin activar, las especificaciones de la activación y de la hora se omiten.
-    env: {
+    env: withoutRemoteExceptions({
       ...process.env,
       ADEL_TEST_LICENSE_TRUST: BROWSER_LICENSE_TRUST,
-    },
+    }),
     stdio: ['ignore', log, log],
     windowsHide: true,
   });
@@ -780,7 +790,7 @@ async function runBrowser(engine) {
     const extra = process.argv.slice(3);
     run(process.execPath, [NPM_CLI, 'run', 'test:browser', '--', ...extra, '--project', engine], {
       cwd: path.join(ROOT, 'desktop'),
-      env: {
+      env: withoutRemoteExceptions({
         ...process.env,
         ADEL_BROWSER_ENGINE: engine,
         ADEL_BROWSER_PROVISIONING: path.join(shared.directory, 'provisioning-token'),
@@ -788,7 +798,7 @@ async function runBrowser(engine) {
         ADEL_BROWSER_CLEAN_PROVISIONING: path.join(clean.directory, 'provisioning-token'),
         ADEL_BROWSER_SERVER_BINARY: SERVER_BINARY,
         PLAYWRIGHT_BROWSERS_PATH: path.join(ROOT, '.cache', 'playwright'),
-      },
+      }),
     });
   } finally {
     for (const server of servers) {

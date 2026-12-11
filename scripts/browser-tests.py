@@ -67,6 +67,10 @@ def start_server(server, license_ca):
         ADEL_TEST_LICENSE_CA=str(license_ca),
         ADEL_TEST_CLOCK_FILE=str(server["clock"]),
     )
+    # Ningún servidor de las pruebas habla con un servidor real: sin las excepciones de la guarda de loopback de
+    # test_mode, que solo se usan a mano contra los entornos de prueba reales (L1-D18; etapa N2, N2-D4).
+    environment.pop("ADEL_LICENSE_ALLOW_REMOTE", None)
+    environment.pop("ADEL_CLOUD_ALLOW_REMOTE", None)
     log = (server["directory"] / "server.log").open("w")
     server["log"] = log
     server["process"] = subprocess.Popen(
@@ -166,6 +170,9 @@ def run_browser(engine):
             ADEL_BROWSER_UNLICENSED_PROVISIONING=str(unlicensed["directory"] / "provisioning-token"),
             PLAYWRIGHT_BROWSERS_PATH=str(ROOT / ".cache/playwright"),
         )
+        # Los servidores que arrancan las especificaciones (ADEL_BROWSER_SERVER_BINARY) heredan este entorno.
+        environment.pop("ADEL_LICENSE_ALLOW_REMOTE", None)
+        environment.pop("ADEL_CLOUD_ALLOW_REMOTE", None)
         subprocess.run(
             ["npm", "run", "test:browser", "--", "--project", engine],
             cwd=ROOT / "desktop",

@@ -14,8 +14,10 @@
 // licensing, y una instalación copiada o sin la huella comprobada no puede firmar (*SignatureError). Cada petición tiene
 // su plazo de 75 s (el contrato recomienda esperar por lo menos 60, sección 16.1), sin proxy ni redirecciones y con TLS
 // verificado. En test_mode solo habla con direcciones de loopback, también al conectar: ninguna prueba llega a
-// cloud.sicrat.com (como el cliente de licencias, licensing/client.go). El cliente nunca registra una licencia, una clave
-// de conexión ni un cuerpo.
+// cloud.sicrat.com (como el cliente de licencias, licensing/client.go). La única excepción es AllowRemote
+// (ADEL_CLOUD_ALLOW_REMOTE=1, etapa N2, N2-D4), que solo pide a mano la prueba contra la nube de pruebas real desde una
+// instancia de desarrollo en test_mode, como ADEL_LICENSE_ALLOW_REMOTE. El cliente nunca registra una licencia, una
+// clave de conexión ni un cuerpo.
 package client
 
 import (
@@ -89,8 +91,12 @@ type Options struct {
 	AppVersion string
 	// Signer firma (el gestor de la licencia).
 	Signer Signer
-	// TestMode: el servidor de las pruebas solo habla con direcciones de loopback.
+	// TestMode: el servidor de las pruebas solo habla con direcciones de loopback, salvo AllowRemote.
 	TestMode bool
+	// AllowRemote quita la guarda de loopback de TestMode (ADEL_CLOUD_ALLOW_REMOTE=1, etapa N2, N2-D4: la prueba a mano
+	// contra la nube de pruebas real desde una instancia de desarrollo). Sin TestMode no cambia nada. Lo demás sigue
+	// igual: https verificado, sin proxy ni redirecciones.
+	AllowRemote bool
 	// RootCAs reemplaza a las autoridades del sistema (pruebas con una nube simulada con TLS).
 	RootCAs *x509.CertPool
 	// Now es la hora del punto de venta que se firma (pos_time). Sin valor, time.Now.
@@ -112,8 +118,9 @@ type Client struct {
 	logger  *slog.Logger
 }
 
-// New prepara el cliente para una dirección. Una dirección inválida, o una que no es de loopback en test_mode, no es un
-// error aquí: cada llamada responde con su *TransportError (not_configured o remote_not_allowed).
+// New prepara el cliente para una dirección. Una dirección inválida, o una que no es de loopback en test_mode (sin
+// AllowRemote), no es un error aquí: cada llamada responde con su *TransportError (not_configured o
+// remote_not_allowed).
 func New(options Options) *Client {
 	client := &Client{options: options, logger: options.Logger}
 	if client.logger == nil {
@@ -132,7 +139,7 @@ func New(options Options) *Client {
 		client.base, _ = url.Parse(normalized)
 		client.host, _ = contract.HostFromBaseURL(normalized)
 		client.health, _ = contract.HealthURL(normalized)
-		if options.TestMode && !loopbackHost(client.base.Hostname()) {
+		if loopbackGuard(options) && !loopbackHost(client.base.Hostname()) {
 			client.problem = &TransportError{Reason: ReasonRemoteNotAllowed}
 		}
 	}
@@ -148,11 +155,16 @@ func (client *Client) BaseURL() string {
 	return client.base.String()
 }
 
-// newHTTPClient: TLS 1.2 o más, sin proxy ni redirecciones y, en test_mode, una conexión que se niega a cualquier
-// dirección que no sea de loopback (también si un nombre la resuelve así).
+// loopbackGuard dice si el cliente solo puede hablar con loopback: en test_mode, salvo AllowRemote.
+func loopbackGuard(options Options) bool {
+	return options.TestMode && !options.AllowRemote
+}
+
+// newHTTPClient: TLS 1.2 o más, sin proxy ni redirecciones y, en test_mode (sin AllowRemote), una conexión que se
+// niega a cualquier dirección que no sea de loopback (también si un nombre la resuelve así).
 func newHTTPClient(options Options) *http.Client {
 	dialer := &net.Dialer{Timeout: 15 * time.Second}
-	if options.TestMode {
+	if loopbackGuard(options) {
 		dialer.Control = loopbackOnly
 	}
 	transport := &http.Transport{

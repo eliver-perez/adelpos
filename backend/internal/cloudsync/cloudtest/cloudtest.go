@@ -13,12 +13,19 @@ package cloudtest
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -88,6 +95,11 @@ type Options struct {
 	Environment string
 	// TLS sirve con https (httptest.NewTLSServer); sin él, http en loopback (la nube local de pruebas).
 	TLS bool
+	// AnyAddress (etapa N2, N2-D4; implica TLS) sirve con un certificado propio que también vale para 0.0.0.0: la
+	// dirección https://0.0.0.0:<puerto> (AnyAddressURL) no es de loopback para la guarda de test_mode, pero en macOS y
+	// Linux llega a este servidor sin salir de la computadora. Sirve para probar ADEL_CLOUD_ALLOW_REMOTE sin llamar a
+	// ningún servidor real. Solo GET /api/health responde por esa dirección: las firmas llevan el host de BaseURL.
+	AnyAddress bool
 }
 
 // link es la vinculación de un par.
@@ -153,7 +165,11 @@ func New(t *testing.T, options Options) *Server {
 		server.environment = contract.EnvironmentTest
 	}
 	handler := http.HandlerFunc(server.serve)
-	if options.TLS {
+	if options.AnyAddress {
+		server.server = httptest.NewUnstartedServer(handler)
+		server.server.TLS = &tls.Config{Certificates: []tls.Certificate{anyAddressCertificate(t)}}
+		server.server.StartTLS()
+	} else if options.TLS {
 		server.server = httptest.NewTLSServer(handler)
 	} else {
 		server.server = httptest.NewServer(handler)
@@ -170,6 +186,37 @@ func (server *Server) BaseURL() string {
 // Address es la dirección sin /api/v1 (como la escribiría el usuario).
 func (server *Server) Address() string {
 	return server.server.URL
+}
+
+// AnyAddressURL es https://0.0.0.0:<puerto> de un servidor con AnyAddress (sin /api/v1).
+func (server *Server) AnyAddressURL() string {
+	address := server.server.Listener.Addr().(*net.TCPAddr)
+	return "https://0.0.0.0:" + strconv.Itoa(address.Port)
+}
+
+// anyAddressCertificate es un certificado de prueba, de una hora, para 127.0.0.1, ::1 y 0.0.0.0.
+func anyAddressCertificate(t *testing.T) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "nube simulada"},
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback, net.IPv4zero},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
 // HTTPServer es el httptest.Server (para su certificado en las pruebas con TLS).

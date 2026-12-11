@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -292,6 +293,55 @@ func TestClientLoopbackGuard(t *testing.T) {
 		if _, err := api.Status(context.Background()); !errors.As(err, &transport) || transport.Reason != reason {
 			t.Errorf("%q (estado): %v", address, err)
 		}
+	}
+}
+
+// anyAddressCloud es una nube simulada que también responde por https://0.0.0.0:<puerto> (una dirección que no es de
+// loopback para la guarda, pero que no sale de la computadora) y las autoridades que confían en ella. Si este sistema no
+// lleva 0.0.0.0 a loopback (Windows), la prueba se omite: nunca se intenta otra dirección.
+func anyAddressCloud(t *testing.T) (*cloudtest.Server, *x509.CertPool) {
+	t.Helper()
+	cloud := cloudtest.New(t, cloudtest.Options{AnyAddress: true})
+	address := strings.TrimPrefix(cloud.AnyAddressURL(), "https://")
+	connection, err := net.DialTimeout("tcp", address, 2*time.Second)
+	if err != nil {
+		t.Skipf("este sistema no conecta 0.0.0.0 con loopback: %v", err)
+	}
+	_ = connection.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(cloud.HTTPServer().Certificate())
+	return cloud, roots
+}
+
+// Etapa N2 (N2-D4): AllowRemote (ADEL_CLOUD_ALLOW_REMOTE=1 en un servidor con test_mode) quita la guarda de loopback,
+// tanto la de la dirección como la de la conexión; sin él, la misma dirección se niega sin conectarse. Lo demás no
+// cambia: http fuera de loopback sigue sin aceptarse. La dirección «remota» es 0.0.0.0, que llega a la nube simulada
+// sin salir de la computadora.
+func TestClientAllowRemote(t *testing.T) {
+	cloud, roots := anyAddressCloud(t)
+	pos := newInstallation(t)
+	options := client.Options{BaseURL: cloud.AnyAddressURL(), Environment: contract.EnvironmentTest, Signer: pos.manager,
+		TestMode: true, RootCAs: roots, Timeout: 5 * time.Second}
+	var transport *client.TransportError
+	guarded := client.New(options)
+	if _, err := guarded.Health(context.Background()); !errors.As(err, &transport) || transport.Reason != client.ReasonRemoteNotAllowed {
+		t.Fatalf("sin AllowRemote: %v", err)
+	}
+	if cloud.Count(cloudtest.RouteHealth) != 0 {
+		t.Fatal("sin AllowRemote se llegó a la nube")
+	}
+	options.AllowRemote = true
+	allowed := client.New(options)
+	health, err := allowed.Health(context.Background())
+	if err != nil || health.Environment != contract.EnvironmentTest || cloud.Count(cloudtest.RouteHealth) != 1 {
+		t.Fatalf("con AllowRemote: %+v %v", health, err)
+	}
+	options.BaseURL = strings.Replace(cloud.AnyAddressURL(), "https://", "http://", 1)
+	if _, err := client.New(options).Health(context.Background()); !errors.As(err, &transport) || transport.Reason != client.ReasonNotConfigured {
+		t.Fatalf("http fuera de loopback con AllowRemote: %v", err)
+	}
+	if cloud.Count(cloudtest.RouteHealth) != 1 {
+		t.Fatal("http fuera de loopback llegó a la nube")
 	}
 }
 
