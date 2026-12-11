@@ -1,7 +1,7 @@
 # Reportes en línea (ADEL POS Cloud)
 
 Guía corta para conectar la sucursal con **ADEL POS Cloud** y entender lo que dice la pantalla **«Reportes en línea»**.
-Desde la etapa N2 (servidor 0.21.0 al terminar la etapa).
+Desde la versión 0.21.0 (etapa N2).
 
 Con Reportes en línea, la computadora principal del restaurante envía sus datos a ADEL POS Cloud para que puedas
 consultar tus reportes desde cualquier lugar. **El restaurante sigue trabajando igual**: cobrar, enviar a cocina o cerrar
@@ -229,9 +229,16 @@ envío»**). Después dice «Se empezó de nuevo el envío: los datos de esta su
 el historial vuelve a subir con su avance. Soporte lo usa, por ejemplo, para quitar un envío detenido después de
 restaurar una copia completa de la computadora o para resolver un corte de control que no cuadró.
 
-## Pendiente de comprobar
+## Lo que ya se comprobó y lo que falta
 
-La pantalla se probó con una base de pruebas, un ADEL POS Cloud local en la misma Mac y la aplicación en el navegador de
-pruebas. Al escribir esta guía todavía faltaban la prueba contra el ADEL POS Cloud de pruebas en internet y la aplicación
-instalada. Tampoco se probaron el cambio de computadora completo, una revisión que no cuadre en un ADEL POS Cloud real ni
-**nada en Windows**.
+**Ya se comprobó contra el ADEL POS Cloud de pruebas en internet**, con datos inventados y una computadora de pruebas
+separada del restaurante: conectar desde esta pantalla con una clave nueva y la dirección que ya viene escrita; subir el
+historial con su avance (unos 16 500 registros, incluido un historial del sistema anterior) hasta «Historial completo» y
+«Al día»; apagar y volver a encender el servidor a media subida sin perder ni duplicar nada (mientras tanto la pantalla
+dijo «No hay conexión con ADEL POS Cloud…» y después siguió sola); un día de operación con ventas de mesa y para llevar,
+varias formas de pago, productos cancelados, una cantidad reducida, una cuenta cancelada y el corte de caja; que ADEL POS Cloud tenía lo mismo que la
+computadora (lo revisó soporte en el servidor de ADEL POS Cloud), sin registros que no pudiera leer y con el corte de
+control cuadrado; y desconectar desde la pantalla.
+
+**Falta comprobar** la aplicación instalada en el restaurante, el cambio de computadora completo, un corte de control
+que no cuadre en un ADEL POS Cloud real y **todo en Windows**.

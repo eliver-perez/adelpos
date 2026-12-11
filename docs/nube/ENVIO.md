@@ -4,7 +4,7 @@ Qué hace AD-EL POS desde la 0.20.0 (esquema 33) para enviar sus datos a ADEL PO
 consulta sus reportes en línea: cómo está construido el envío, qué decidió AD-EL POS en lo que el contrato le deja
 decidir, cómo se prueba y dónde quedó en el código cada cambio que AD-EL POS propuso al contrato. Es para quien mantenga
 AD-EL POS. Lo construyó la etapa N1; la pantalla «Reportes en línea», la prueba contra `cloud.sicrat.com` y el `.pkg`
-son de la N2 (servidor 0.21.0 al terminar la etapa), que agregó al envío el último corte de control comparado en el
+son de la N2 (servidor 0.21.0), que agregó al envío el último corte de control comparado en el
 estado (migración 0034, esquema 34; §7 y §8) y la excepción de la guarda de red para esa prueba
 (`ADEL_CLOUD_ALLOW_REMOTE`, §8), y a las rutas la versión del aviso aceptado (`notice_version`, §10). Las decisiones
 `N2-…` están en el [avance de la N2](../ETAPA_N2_AVANCE.md); lo que ve el dueño, en su guía
@@ -585,10 +585,14 @@ disparador. Por eso la carga lee todo por su llave (sugerencia 1).
 
 ## 14. Lo que falta
 
-- **Etapa N2** (en curso): ya están la pantalla Configuración › Reportes en línea, sus pruebas y la guía del dueño
-  ([REPORTES_EN_LINEA.md](../REPORTES_EN_LINEA.md)); faltan la prueba contra `cloud.sicrat.com` con una licencia de
-  prueba con `cloud` y el `.pkg` (servidor 0.21.0 al terminar la etapa). Las migraciones 0033 y 0034 se aplican a la
-  instalación real con ese `.pkg`.
+- **La etapa N2 terminó** (servidor 0.21.0): la pantalla Configuración › Reportes en línea, sus pruebas, la guía del
+  dueño ([REPORTES_EN_LINEA.md](../REPORTES_EN_LINEA.md)) y la prueba contra `cloud.sicrat.com` con la licencia de
+  prueba N2 (vincular desde la pantalla, un reinicio a media carga inicial sin perder ni duplicar, un día en vivo con las
+  tres cancelaciones, 16 522 registros confirmados por el propietario en la nube, cuarentena 0, el corte en `match` y
+  desconectar; ningún defecto de la nube ni del envío; detalle en el [avance de la N2](../ETAPA_N2_AVANCE.md), «Fase
+  D»). Las migraciones 0033 y 0034 llegan a la instalación real con el `.pkg` 0.21.0, que instala el propietario.
+- **Lo que no vio la N2** contra la nube real: un reinicio con un lote del historial ya aceptado y otros por armar (el
+  reinicio cortó el primero en camino, que se reenvió sin duplicar) y un corte en `mismatch`.
 - **Lo «No comprobado»** de cada fase está en el [avance](../ETAPA_N1_AVANCE.md): entre otros, el costo y la memoria en
   una computadora de restaurante y en Windows, y leer por llave una tabla muy grande que solo se agrega.
 
