@@ -10,12 +10,15 @@ estado (migración 0034, esquema 34; §7 y §8) y la excepción de la guarda de 
 `N2-…` están en el [avance de la N2](../ETAPA_N2_AVANCE.md); lo que ve el dueño, en su guía
 [REPORTES_EN_LINEA.md](../REPORTES_EN_LINEA.md). La etapa N3 (servidor 0.22.0, esquema 35) adoptó el contrato 1.1.0 y
 agregó la **conexión automática**: la consulta, la vinculación sin clave, la consulta de fondo y la migración 0035
-(§15); sus decisiones `N3-…`, en el [avance de la N3](../ETAPA_N3_AVANCE.md).
+(§15); sus decisiones `N3-…`, en el [avance de la N3](../ETAPA_N3_AVANCE.md). La etapa N3.1 (servidor 0.22.1, el
+mismo esquema 35) adoptó el contrato 1.1.1: el destino de la conexión automática se confirma por el `branch_id` de la
+sucursal y no por su nombre (§15); sus decisiones `N31-…`, en el [avance de la N3.1](../ETAPA_N3_1_AVANCE.md).
 
 **Manda el contrato.** Las reglas están en el
-[contrato de la nube v1.1.0](../../contracts/nube/v1/CONTRATO_NUBE_ADEL_POS.md), copiado sin cambios de la etiqueta
-`v1.1.0` del repositorio de la nube (`contracts/nube/v1/`, con su origen y SHA-256 en `contracts/nube/ORIGEN.md`; la
-N1 y la N2 usaron la `v1.0.0`, que la 1.1.0 solo amplía con la conexión automática), y en
+[contrato de la nube v1.1.1](../../contracts/nube/v1/CONTRATO_NUBE_ADEL_POS.md), copiado sin cambios de la etiqueta
+`v1.1.1` del repositorio de la nube (`contracts/nube/v1/`, con su origen y SHA-256 en `contracts/nube/ORIGEN.md`; la
+N1 y la N2 usaron la `v1.0.0`, que la 1.1.0 solo amplía con la conexión automática, y la N3 la `v1.1.0`, que la 1.1.1
+solo amplía con el identificador de la sucursal), y en
 su [guía de integración](INTEGRACION.md) (también sin cambios). Ninguno de los dos se edita. Este documento solo explica
 cómo los aplica AD-EL POS. Las decisiones `N1-…` están en el [avance de la etapa](../ETAPA_N1_AVANCE.md) y la
 especificación en [etapas/ETAPA_N1_NUBE_ENVIO.md](../etapas/ETAPA_N1_NUBE_ENVIO.md). Las rutas de la API están en
@@ -661,7 +664,9 @@ disparador. Por eso la carga lee todo por su llave (sugerencia 1).
 ## 15. La conexión automática (etapa N3)
 
 Contrato 1.1.0, §5 bis (y §7.2, §16.2 y §17.4); guía 1 bis; especificación de la N3 §2; las decisiones `N3-…` en el
-[avance de la N3](../ETAPA_N3_AVANCE.md). El código está en `cloudsync/autolink.go` (el servicio), `worker.go` (la
+[avance de la N3](../ETAPA_N3_AVANCE.md). Desde la etapa N3.1, contrato 1.1.1 (§5 bis.3, 5 bis.5 a 5 bis.7, 7.2 y 17.5;
+guía 1 bis.2 a 1 bis.5 y 16.5; especificación de la N3.1 §2; las decisiones `N31-…` en el
+[avance de la N3.1](../ETAPA_N3_1_AVANCE.md)): el destino se confirma por el `branch_id`. El código está en `cloudsync/autolink.go` (el servicio), `worker.go` (la
 consulta de fondo), `store.go` (lo guardado de la 0035), `administration/cloud.go` (las rutas) y
 `cloudsync/client/` (`AutoLinkCheck` y `AutoLink`); la pantalla, en `desktop/src/pages/cloud/CloudAutoLink.tsx` y
 `CloudAutoNotice.tsx`. Las rutas, sus cuerpos y sus códigos están en [API_V1.md](../API_V1.md), «"Reportes en línea":
@@ -677,9 +682,10 @@ la conexión automática (etapa N3)».
 - **Nunca se vincula sin la aceptación del aviso.** `POST /links/auto` solo lo llama `Service.AutoLink`, y a este solo
   la ruta `cloud/auto-link` después de comprobar `notice_accepted: true` y una `notice_version` del aviso con destino
   (`cloudTargetNoticeVersions`, hoy solo `"2"`; revisión R-5) en los tres `intent` (conectar, recuperar la conexión y
-  pedir el cambio: los tres pueden vincular). **Y solo al destino aceptado** (revisión R-1): si el `200` de la nube trae
-  otra cuenta o sucursal, no se adopta nada y se cierra en la nube. La consulta de fondo nunca vincula, y `recoverLink`
-  (§9) solo vuelve a una vinculación ya aceptada.
+  pedir el cambio: los tres pueden vincular). **Y solo al destino aceptado**, que desde la N3.1 es el `branch_id` de la
+  consulta que mostró la pantalla: los tres botones lo mandan y Go lo manda a la nube como `expected_branch_id`; con
+  `branch_mismatch` no se vincula, y si el `200` de la nube trae otra sucursal (revisión R-1), no se adopta nada y se
+  cierra en la nube. La consulta de fondo nunca vincula, y `recoverLink` (§9) solo vuelve a una vinculación ya aceptada.
 - **La consulta** (`Service.AutoCheck`, ruta `POST cloud/auto-check`): `GET /api/health` (el entorno de la nube debe
   ser el de la licencia), un desafío y `POST /api/v1/links/auto/check`; con `installation_linked_elsewhere`, también
   `GET /api/v1/status` para decir a qué otra sucursal está vinculada. Go calcula el estado que muestra la pantalla
@@ -743,25 +749,36 @@ la conexión automática (etapa N3)».
   del host vigente, `CLOUD_BUSY` sin llamar a la nube (R-3). Luego compara lo que pide la pantalla con la última
   consulta guardada para la dirección, la licencia y el par de ahora (N3-D5: el `intent` que corresponde a su estado y
   el mismo destino; si no, `CLOUD_AUTO_TARGET_CHANGED` y la pantalla vuelve a consultar; `target` puede traer
-  `replaces_installation`, que no se usa). Luego la salud y el entorno, un desafío nuevo y `POST /links/auto`. Con el
-  `200`, **el destino que respondió la nube debe ser el aceptado** (revisión R-1): si no, nada se adopta (ni el archivo,
-  ni el turno, ni `adoptLink`), la vinculación se cierra en la nube (`closeUnacceptedLink`: `POST /unlink` firmado,
-  motivo `by_installation`, con su propio plazo de 20 s), se olvida la consulta y responde `CLOUD_AUTO_TARGET_CHANGED`
+  `replaces_installation`, que no se usa). **El mismo destino es el mismo `branch_id`** (etapa N3.1, `sameAutoTarget`):
+  si la consulta guardada lo trae, la pantalla debe mandar ese mismo, y los nombres no cuentan (una sucursal renombrada
+  es la misma; la pantalla muestra el nombre nuevo cuando vuelve a consultar o al conectar); un `branch_id` de un lado y
+  no del otro es otro destino. Solo si ninguno lo trae (una nube 1.1.0, contrato 17.5) se comparan los dos nombres, como
+  en la N3. Luego la salud y el entorno, un desafío nuevo y `POST /links/auto` con **ese `branch_id` en
+  `expected_branch_id`**, en los tres botones (sin él solo con una nube 1.1.0; el cliente nunca manda uno que no sea un
+  UUID en minúsculas, y una consulta o un `200` con un `branch_id` mal formado son `invalid_response`). Con
+  **`409 branch_mismatch`** (la sucursal de la licencia cambió entre la consulta y el botón; la nube no escribió nada:
+  ni vinculación, ni solicitud de reemplazo, ni alerta) **no se vincula ni se reintenta**: se olvida la consulta y
+  responde `CLOUD_AUTO_TARGET_CHANGED` (`branch_mismatch`, con el texto de la nube); el mismo botón sin consultar otra
+  vez responde `no_check`, y lo aceptado antes ya no coincide con la consulta nueva. La pantalla vuelve a consultar,
+  muestra el destino nuevo con su aviso y una línea que dice que cambió, y la persona vuelve a presionar el botón. Con
+  el `200`, **el destino que respondió la nube debe ser el aceptado** (revisión R-1; `linkedAcceptedTarget`): si se
+  mandó `expected_branch_id`, el mismo `branch_id` (con cualquier nombre; sin `branch_id`, la nube no lo comprobó y no
+  se adopta); con una nube 1.1.0, la cuenta y la sucursal por su nombre. Si no lo es, nada se adopta (ni el archivo, ni
+  el turno, ni `adoptLink`), la vinculación se cierra en la nube (`closeUnacceptedLink`: `POST /unlink` firmado, motivo
+  `by_installation`, con su propio plazo de 20 s), se olvida la consulta y responde `CLOUD_AUTO_TARGET_CHANGED`
   (`target`); si el cierre falla, la consulta siguiente dice `already_linked` con el destino real y recuperarla pide
-  aceptar el aviso con ese destino. **Limitación conocida** (revisión R-11): la comparación es por los nombres de la
-  cuenta y la sucursal, porque el contrato 1.1.0 no da un identificador de la sucursal. Un **cambio de nombre** entre la
-  consulta y el botón también cierra la vinculación: con «Recuperar la conexión», la nube conservaba la vinculación con
-  su época y al volver a conectar hay época y carga inicial nuevas; con un reemplazo aprobado (`ready_replacing`), la
-  nube ya cerró la de la otra computadora y la sucursal queda sin computadora hasta volver a presionar «Aceptar y
-  conectar». Y dos cuentas o sucursales con el mismo nombre no se distinguen. Se pedirá a la nube un identificador de la
-  sucursal en `link` en una 1.x. Si el destino es el aceptado, **lo mismo que con la clave** (`completeLink`):
-  `cloud-link.json`, el turno del ciclo, la adopción de la vinculación con su época y su carga inicial, y la licencia se
-  entrega en el siguiente ciclo. Con `ready_replacing` la nube cierra la vinculación de la otra computadora, que recibe
-  `installation_unlinked` (motivo `replaced`) y deja de enviar (§8, la tabla de respuestas). La auditoría distingue
-  `cloud.linked` (`method: "auto"`), `cloud.replacement_requested` (el `409 replacement_pending_approval`, con el
-  `server_id` que ve el propietario en su panel) y `cloud.link_failed` (con `cloud_target`, `link_id` y `cloud_closed`
-  en el caso de R-1, y con `local_saved: false`, `link_id` y los nombres con `CLOUD_LOCAL_SAVE_FAILED`, R-8); con la
-  clave, `method: "link_code"`.
+  aceptar el aviso con ese destino. Con la 1.1.1 solo pasaría con una nube que no hiciera la comprobación 6 bis. **La
+  limitación de la N3** (revisión R-11: la comparación por nombre cancelaba un cambio de nombre y no distinguía dos
+  sucursales con el mismo nombre) **queda resuelta con la 1.1.1** y solo sigue contra una nube 1.1.0. Si el destino es
+  el aceptado, **lo mismo que con la clave** (`completeLink`, con los nombres del `200`): `cloud-link.json`, el turno
+  del ciclo, la adopción de la vinculación con su época y su carga inicial, y la licencia se entrega en el siguiente
+  ciclo. Con `ready_replacing` la nube cierra la vinculación de la otra computadora, que recibe `installation_unlinked`
+  (motivo `replaced`) y deja de enviar (§8, la tabla de respuestas). La auditoría distingue `cloud.linked`
+  (`method: "auto"`, con el `branch_id` aceptado en `target.branch_id` y el que respondió la nube en `branch_id`),
+  `cloud.replacement_requested` (el `409 replacement_pending_approval`, con el `server_id` que ve el propietario en su
+  panel) y `cloud.link_failed` (con `cloud_code: branch_mismatch`; con `cloud_target`, `link_id` y `cloud_closed` en el
+  caso de R-1, y con `local_saved: false`, `link_id` y los nombres con `CLOUD_LOCAL_SAVE_FAILED`, R-8); con la clave,
+  `method: "link_code"`.
 - **`installation_linked_elsewhere`** (N3-D13): esta computadora está vinculada a otra sucursal. `POST cloud/unlink` con
   `elsewhere` cierra esa vinculación en la nube (`POST /api/v1/unlink` firmado, motivo `by_installation`) **sin tocar lo
   local y sin adoptarla**: adoptarla enviaría datos a otra sucursal sin que nadie aceptara el aviso.
@@ -784,3 +801,9 @@ la conexión automática (etapa N3)».
   las de sus correcciones (`TestAutoLinkRefusesAnotherDestinationFromTheCloud`, `TestAutoCheckOneAtATimePerHost`,
   `TestTwoKeyLinksAtOnce`, `TestAutoLinkLocalSaveErrorCarriesTheCloudLink`, `TestLicenseAcceptedFlagBeforeWake`); y
   Playwright `desktop/e2e/workflow-stagez-n3-autolink.spec.ts` en Chromium y WebKit contra la nube local 1.1.0 (§11).
+  Etapa N3.1: Go `cloudsync/branch_n31_test.go` (el `branch_id` en los tres botones, `branch_mismatch` sin vincular y
+  con otra aceptación, el mismo `branch_id` con otro nombre, una nube 1.1.0 y un `200` con otro `branch_id`), el cliente
+  (`TestClientAutoLinkBranchID`) y las rutas (`TestCloudAutoLinkRoutes`), con la nube simulada de `cloudtest` (que ahora
+  tiene `branch_id`, `RenameAutoBranch`, `SetWithoutBranchID` y `SetIgnoreExpectedBranch`); Vitest, el bloque «etapa
+  N3.1» de `stageN3Cloud.test.tsx`; y Playwright `workflow-stagez-n31-branch-id.spec.ts` contra la nube local 1.1.1 (la
+  sucursal renombrada y la licencia movida a otra sucursal entre la consulta y el botón).
