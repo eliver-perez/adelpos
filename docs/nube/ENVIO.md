@@ -445,8 +445,10 @@ revisarlos lote por lote en la prueba contra la nube real); con algo en cuarente
   igual a la base en cada ciclo y se borra al desconectar o cuando la nube dice que el par ya no está vinculado. Sirve
   para un caso: **restaurar un respaldo anterior a la vinculación**. Sin vinculación en la base y con el archivo de este
   mismo `server_id`, el ciclo llama a `GET /status`: con `200` adopta la vinculación sin otra clave (época nueva y carga
-  completa, la licencia se entrega otra vez); con `installation_not_linked`/`unlinked` lo borra; uno de otra identidad
-  se borra sin llamar a la nube. **Recupera sin pedir el aviso a propósito** (revisión R-6 de la N3): solo vuelve a una
+  completa, la licencia se entrega otra vez), **solo si es la misma del archivo** (el mismo `link_id`; etapa N3.1,
+  revisión R-1): si la nube tiene a este par en otra vinculación, no la adopta y borra el archivo, y la consulta de la
+  conexión automática dice `already_linked` con su destino; con `installation_not_linked`/`unlinked` lo borra; uno de
+  otra identidad se borra sin llamar a la nube. **Recupera sin pedir el aviso a propósito** (revisión R-6 de la N3): solo vuelve a una
   vinculación que este mismo par tiene en la nube y que ya se aceptó (el archivo lo escribe `completeLink` después de un
   `200` con la clave o con la conexión automática), y nunca llama a `POST /links/auto`. **No audita**: es el trabajo del
   envío, que solo escribe `app.cloud_*` (regla de la N1); queda en la bitácora del servidor (`cloud_link_recovered`, con
@@ -685,7 +687,8 @@ la conexión automática (etapa N3)».
   pedir el cambio: los tres pueden vincular). **Y solo al destino aceptado**, que desde la N3.1 es el `branch_id` de la
   consulta que mostró la pantalla: los tres botones lo mandan y Go lo manda a la nube como `expected_branch_id`; con
   `branch_mismatch` no se vincula, y si el `200` de la nube trae otra sucursal (revisión R-1), no se adopta nada y se
-  cierra en la nube. La consulta de fondo nunca vincula, y `recoverLink` (§9) solo vuelve a una vinculación ya aceptada.
+  cierra en la nube. La consulta de fondo nunca vincula, y `recoverLink` (§9) solo vuelve a la vinculación del archivo
+  `cloud-link.json`, que se aceptó (desde la N3.1 compara su `link_id`: revisión R-1 de la N3.1).
 - **La consulta** (`Service.AutoCheck`, ruta `POST cloud/auto-check`): `GET /api/health` (el entorno de la nube debe
   ser el de la licencia), un desafío y `POST /api/v1/links/auto/check`; con `installation_linked_elsewhere`, también
   `GET /api/v1/status` para decir a qué otra sucursal está vinculada. Go calcula el estado que muestra la pantalla

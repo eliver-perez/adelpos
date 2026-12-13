@@ -180,3 +180,57 @@ panel 8722 y clúster 55720; nunca el 55710 del propietario). Ninguna prueba lla
   la licencia pasa a otra sucursal con la pantalla abierta, el renglón nuevo de la tabla 3.3 y lo comprobado. Además se
   corrigió un dato viejo: la guía decía que la prueba de la N3 contra el ADEL POS Cloud de pruebas en internet «va
   después», y se hizo el 13/12/2026 (N31-D8).
+
+## Revisión independiente (§0: solo la regla de §2)
+
+Un agente revisor, sin subagentes, en su propio árbol (`$SP/wt-rev`, rama `etapa-n3-1-rev`, sobre `3a4c7932`), con el
+código y la especificación y sin las conclusiones del coordinador. Buscó de forma adversarial cualquier camino que
+vinculara a una sucursal distinta de la aceptada, o que vinculara sin una aceptación nueva después de `branch_mismatch`.
+Ni servidores reales ni la nube local de la etapa.
+
+**Un hallazgo, R-1 (menor), en un camino que la etapa no había cambiado**: `recoverLink` (`cloudsync/operations.go`,
+la recuperación con `cloud-link.json` de la N1) adoptaba lo que respondiera `GET /status` para el par **sin comparar su
+`link_id` con el del archivo**. Escenario, probado con la nube simulada:
+
+1. La persona acepta «Centro» y la nube vincula, pero la parte local falla (`CLOUD_LOCAL_SAVE_FAILED`): queda el
+   archivo con esa vinculación y la base sin vincular (lo mismo deja restaurar un respaldo anterior).
+2. `GET /status` no responde un rato, así que el archivo se queda.
+3. La licencia pasa a «Norte»: la consulta dice `linked_elsewhere` y «Desconectar» la cierra en la nube sin tocar el
+   archivo.
+4. La persona acepta «Norte», pero antes del botón la licencia pasa a «Sur»; la nube vincula a «Sur». Go no lo adopta
+   (R-1 de la N3), pero el cierre en la nube falla.
+5. En el ciclo siguiente, `recoverLink` adoptaba «Sur» y la nube recibía el primer lote.
+
+Solo puede pasar con una nube 1.1.0 (la regla por nombre que §2.6 conserva) o con una que no haga la comprobación 6
+bis; con la 1.1.1 no. Contradecía `docs/nube/ENVIO.md` («`recoverLink` solo vuelve a una vinculación ya aceptada»).
+
+- **Corrección** (commit `dca8eb09`, la propuesta del revisor): `recoverLink` solo adopta si el `link_id` de
+  `GET /status` es el del archivo, que solo se escribe con una vinculación aceptada. Con otro, no adopta, borra el
+  archivo y lo dice en la bitácora (`cloud_link_not_recovered`, `reason: other_link`); la consulta de la conexión
+  automática dirá `already_linked` con su destino y recuperarla pide aceptar el aviso. El caso normal (un respaldo
+  anterior restaurado, la misma vinculación en la nube) no cambia: `TestLinkRecoveredAfterRestoringAnOlderBackup`
+  sigue pasando.
+- **La prueba del revisor**, `TestRevisionN31R1RecoverLinkAdoptsAnUnacceptedBranch` (`cloudsync/review_n31_test.go`, dos
+  casos: nube 1.1.0 y nube 1.1.1 sin la 6 bis), fallaba con `3a4c7932` («recoverLink adoptó la vinculación a
+  «Restaurante de Pruebas, S.A. de C.V. — Sur» …, que nadie aceptó …; lotes que la nube recibió después: [live:1]») y
+  **pasa con la corrección**.
+- `docs/nube/ENVIO.md` §9 y §15 dicen ahora que se compara el `link_id`.
+
+**Lo que el revisor comprobó y quedó bien**: la consulta guarda el `branch_id` y uno mal formado nunca sale; los tres
+botones lo mandan y Go primero lo compara con la consulta guardada (un lado con `branch_id` y el otro sin él nunca
+coincide: una pantalla anterior a la N3.1 nunca vincula); el `200` se confirma por `branch_id` (sin él o con otro, no se
+adopta y se cierra) y una sucursal renombrada se adopta con sus nombres nuevos; solo sin `branch_id` en ningún lado se
+compara por nombre; con `branch_mismatch`, Go olvida la consulta, no adopta, no escribe el archivo, no cierra nada, el
+mismo botón responde `no_check` sin llegar a la nube y lo aceptado antes no vincula contra una consulta nueva; la ruta
+da `CLOUD_AUTO_TARGET_CHANGED` con `reason: branch_mismatch`; la pantalla vuelve a consultar, muestra el destino nuevo
+con su aviso y la línea, y solo el clic llama a `autoLinkCloud`, con el `check.target` que se muestra; varias
+terminales, el turno de las vinculaciones, la auditoría, la consulta de fondo, el aviso de la pantalla principal,
+`UnlinkElsewhere` y la clave no rompen la regla.
+
+**Sus pruebas** (resultados reales): `go test ./internal/cloudsync/...` ok antes de su prueba; integración de
+`./internal/cloudsync/...` con `-race`, solo su prueba fallando a propósito y sin `DATA RACE`; `./internal/administration
+-run Cloud` ok; con la corrección aplicada a mano (y revertida), `./internal/cloudsync` y `administration -run Cloud`
+ok; Vitest 119 archivos y 1 200 pruebas; `gofmt` y `go vet` sin observaciones. **No comprobó**: Playwright (no debía
+arrancar la nube local); dos variantes que la misma corrección cubre (un `200` perdido con un archivo viejo, y la
+carrera entre `recoverLink` y una vinculación automática en curso); y si la nube puede pasar una sucursal a otra cuenta
+conservando su `branch_id` (el contrato solo habla de renombrarla).

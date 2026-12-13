@@ -831,6 +831,7 @@ Guía para el propietario: [docs/ANDROID_INSTALAR.md](docs/ANDROID_INSTALAR.md),
 - **El destino de la conexión automática se confirma por el `branch_id`, nunca por el nombre** (contrato 1.1.1; `sameAutoTarget` y `linkedAcceptedTarget` en `cloudsync/autolink.go`): si la consulta guardada trae `branch_id`, la pantalla debe mandar ese mismo (un `branch_id` de un lado y no del otro es otro destino), Go lo manda como `expected_branch_id` en los tres botones y solo adopta un `200` con ese mismo `branch_id`. Solo contra una nube 1.1.0 (la consulta sin `branch_id`, contrato 17.5) se comparan los nombres, como en la N3. Con `branch_mismatch` no se vincula ni se reintenta con otro `branch_id`: hay que volver a consultar y la persona acepta otra vez.
 - **El `branch_id` aceptado se audita** en `target.branch_id` de `cloud.linked`, `cloud.link_failed` y `cloud.replacement_requested`, y el que respondió la nube en `branch_id`. No se guarda en la base ni en `cloud-link.json`.
 - **Ningún `branch_id` mal formado sale de AD-EL POS**: la ruta lo rechaza (`VALIDATION_ERROR`), el cliente no lo manda y una consulta o un `200` con uno mal formado son `invalid_response`.
+- **`recoverLink` solo adopta la vinculación de `cloud-link.json`** (el mismo `link_id`; revisión R-1 de la N3.1): con otra, borra el archivo y no adopta; la persona acepta el destino con «Recuperar la conexión».
 
 ## 13–14. Plan de diez etapas y estado
 
