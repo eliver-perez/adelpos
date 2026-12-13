@@ -153,6 +153,9 @@ func (service *Service) cloudRoutes(_ context.Context, _ pgx.Tx, request Request
 			Target         *struct {
 				AccountName string `json:"account_name"`
 				BranchName  string `json:"branch_name"`
+				// ReplacesInstallation se acepta y no se usa: la pantalla puede devolver el destino tal como lo dio
+				// cloud/auto-check. Lo que se compara son los dos nombres (y la intención, con el estado guardado).
+				ReplacesInstallation *bool `json:"replaces_installation"`
 			} `json:"target"`
 		}
 		if err := decodeLicenseBody(request.Body, &input); err != nil {
