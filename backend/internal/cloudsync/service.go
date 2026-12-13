@@ -126,6 +126,11 @@ type Service struct {
 	turn chan struct{}
 	// wake despierta al trabajo antes de su espera: una licencia nueva, una vinculación nueva.
 	wake chan struct{}
+	// linking deja una sola operación de vinculación a la vez en este proceso (etapa N3, revisión R-7): vincular con la
+	// clave o sin ella y desconectar (también en otra sucursal). La segunda espera con su contexto y después ve lo que
+	// dejó la primera (CLOUD_ALREADY_LINKED). Es solo memoria: ni candados consultivos ni transacciones, y el ciclo y las
+	// ventas nunca lo esperan (se toma antes del turno, nunca con él).
+	linking chan struct{}
 
 	mutex sync.Mutex
 	// clients guarda el cliente de cada dirección (reutiliza sus conexiones).
@@ -176,6 +181,7 @@ func New(options Options) *Service {
 		now:               options.Now,
 		turn:              make(chan struct{}, 1),
 		wake:              make(chan struct{}, 1),
+		linking:           make(chan struct{}, 1),
 		clients:           map[string]*client.Client{},
 		programStops:      map[string]programStop{},
 		startupCheckpoint: true,
@@ -204,10 +210,11 @@ func New(options Options) *Service {
 		}
 	}
 	if service.license != nil {
+		// Etapa N3: primero se anota que el ciclo haga la consulta de fondo de la conexión automática (autolink.go), y
+		// después se despierta al trabajo, para que el ciclo despertado ya vea la bandera (observación O-1 de la Fase D).
+		service.license.OnLicenseAccepted(service.noteLicenseAccepted)
 		// Una licencia nueva solo despierta al trabajo: la entrega va en su ciclo (cloudlicense.go de licensing).
 		service.license.OnLicenseAccepted(service.Wake)
-		// Etapa N3: y anota que el ciclo haga la consulta de fondo de la conexión automática (autolink.go).
-		service.license.OnLicenseAccepted(service.noteLicenseAccepted)
 	}
 	return service
 }
@@ -231,6 +238,18 @@ func (service *Service) acquireTurn(ctx context.Context) (func(), error) {
 	case service.turn <- struct{}{}:
 		return func() {
 			<-service.turn
+		}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// acquireLinking espera el turno de las operaciones de vinculación (revisión R-7) hasta que se cancele el contexto.
+func (service *Service) acquireLinking(ctx context.Context) (func(), error) {
+	select {
+	case service.linking <- struct{}{}:
+		return func() {
+			<-service.linking
 		}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()

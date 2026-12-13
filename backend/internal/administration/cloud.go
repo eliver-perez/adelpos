@@ -82,6 +82,12 @@ func cloudNoticeAccepted(accepted bool, version string) bool {
 	return accepted && noticeVersionPattern.MatchString(version)
 }
 
+// cloudTargetNoticeVersions son las versiones del aviso que dicen el destino («Vas a conectar esta computadora a
+// Cuenta — Sucursal»; N3-D11). cloud/auto-link solo acepta una de ellas (etapa N3, revisión R-5): la versión 1 es el
+// aviso de la N2, sin destino. cloud/link (la clave) acepta cualquier versión bien formada, porque un escritorio 0.21.0
+// con un servidor 0.22.0 manda «1». Una versión nueva con destino se agrega aquí.
+var cloudTargetNoticeVersions = map[string]bool{"2": true}
+
 // cloudAutoIntents son los intent de cloud/auto-link (cloudsync.AutoIntent*).
 var cloudAutoIntents = map[string]bool{
 	cloudsync.AutoIntentConnect: true,
@@ -161,9 +167,9 @@ func (service *Service) cloudRoutes(_ context.Context, _ pgx.Tx, request Request
 		if err := decodeLicenseBody(request.Body, &input); err != nil {
 			return nil, err
 		}
-		// El aviso primero, en los tres intent (especificación §2.2: los tres botones pueden vincular): sin él, nada más
-		// se revisa y la nube no se toca.
-		if !cloudNoticeAccepted(input.NoticeAccepted, input.NoticeVersion) {
+		// El aviso primero, en los tres intent (especificación §2.2: los tres botones pueden vincular): sin él, o con una
+		// versión que no dice el destino (revisión R-5), nada más se revisa y la nube no se toca.
+		if !cloudNoticeAccepted(input.NoticeAccepted, input.NoticeVersion) || !cloudTargetNoticeVersions[input.NoticeVersion] {
 			return nil, cloudNoticeFault()
 		}
 		if !cloudAutoIntents[input.Intent] {
@@ -286,6 +292,7 @@ func (service *Service) completeCloudOperation(ctx context.Context, operation *c
 			if apiError := client.AsAPIError(err); apiError != nil {
 				details["cloud_code"] = apiError.Code
 			}
+			auditLocalSave(details, err)
 		} else {
 			details["cloud_url"] = result.BaseURL
 			details["link_id"] = result.Response.Link.LinkID
@@ -378,6 +385,14 @@ func (service *Service) completeCloudAutoLink(ctx context.Context, operation *cl
 		if apiError != nil {
 			details["cloud_code"] = apiError.Code
 		}
+		auditLocalSave(details, err)
+		if attempt.CloudPlace != nil && attempt.CloudClosed != nil {
+			// Revisión R-1: la nube vinculó a otro destino que el aceptado; no se adoptó y se intentó cerrar en la nube.
+			details["cloud_target"] = map[string]string{"account_name": attempt.CloudPlace.AccountName,
+				"branch_name": attempt.CloudPlace.BranchName}
+			details["link_id"] = attempt.CloudLinkID
+			details["cloud_closed"] = *attempt.CloudClosed
+		}
 		if apiError != nil && apiError.Code == client.CodeReplacementPendingApproval {
 			// La nube guardó la solicitud de reemplazo: el propietario la ve en su panel con el server_id.
 			details["server_id"] = attempt.ServerID
@@ -431,6 +446,19 @@ func (service *Service) completeCloudUnlinkElsewhere(ctx context.Context, operat
 		"already_unlinked": result.AlreadyUnlinked,
 		"status":           status,
 	}, nil
+}
+
+// auditLocalSave agrega a la auditoría de un intento fallido la vinculación que la nube sí hizo cuando lo que falló fue
+// guardarla aquí (CLOUD_LOCAL_SAVE_FAILED; etapa N3, revisión R-8): su link_id y los nombres que respondió la nube. El
+// trabajo de envío la completa después con el archivo de la vinculación.
+func auditLocalSave(details map[string]any, err error) {
+	var local *cloudsync.LocalSaveError
+	if errors.As(err, &local) {
+		details["local_saved"] = false
+		details["link_id"] = local.Link.LinkID
+		details["account_name"] = local.Link.AccountName
+		details["branch_name"] = local.Link.BranchName
+	}
 }
 
 // fillAutoProblem arma «error» y «message» de una consulta «failed» con los códigos de las rutas (cloudFault): sin

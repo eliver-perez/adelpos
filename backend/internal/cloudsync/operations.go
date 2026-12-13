@@ -41,9 +41,11 @@ func (problem *OtherEnvironmentError) Error() string {
 }
 
 // LocalSaveError: la nube ya vinculó, pero no se pudo guardar aquí. La dirección quedó en el archivo de fuera de la
-// base, así que el trabajo de envío la recupera solo con GET /status (sin otra clave).
+// base, así que el trabajo de envío la recupera solo con GET /status (sin otra clave). Link es la vinculación que
+// respondió la nube (etapa N3, revisión R-8: la auditoría la lleva).
 type LocalSaveError struct {
-	Err error
+	Err  error
+	Link client.Link
 }
 
 // Error implementa la interfaz error.
@@ -97,6 +99,12 @@ func (service *Service) Link(ctx context.Context, address, linkCode string) (*Li
 	if err != nil {
 		return nil, err
 	}
+	// Etapa N3 (revisión R-7): una sola vinculación a la vez; la segunda ve la vinculación de la primera.
+	release, err := service.acquireLinking(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	state, err := service.engine.State(ctx)
 	if err != nil {
 		return nil, err
@@ -151,13 +159,13 @@ func (service *Service) completeLink(ctx context.Context, baseURL string, licens
 	defer cancel()
 	release, err := service.acquireTurn(local)
 	if err != nil {
-		return nil, &LocalSaveError{Err: err}
+		return nil, &LocalSaveError{Err: err, Link: response.Link}
 	}
 	defer release()
 	result, err := service.adoptLink(local, baseURL, response.Link, response.Data, response.Cloud, response.Clock,
 		license.SHA256)
 	if err != nil {
-		return nil, &LocalSaveError{Err: err}
+		return nil, &LocalSaveError{Err: err, Link: response.Link}
 	}
 	result.Response = response
 	service.Wake()
@@ -269,6 +277,12 @@ func (service *Service) Unlink(ctx context.Context, force bool) (*UnlinkResult, 
 	if !service.Enabled() {
 		return nil, ErrDisabled
 	}
+	// Etapa N3 (revisión R-7): no a la mitad de una vinculación (siempre antes del turno).
+	releaseLinking, err := service.acquireLinking(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseLinking()
 	release, err := service.acquireTurn(ctx)
 	if err != nil {
 		return nil, err

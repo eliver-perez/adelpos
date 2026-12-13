@@ -62,7 +62,11 @@ func TestNormalizeBaseURL(t *testing.T) {
 		"  https://cloud.sicrat.com  ":        "https://cloud.sicrat.com/api/v1",
 		"https://cloud.sicrat.com/":           "https://cloud.sicrat.com/api/v1",
 		"https://cloud.sicrat.com/api/v1/":    "https://cloud.sicrat.com/api/v1",
-		"HTTPS://Cloud.Sicrat.com:443/api/v1": "https://cloud.sicrat.com:443/api/v1",
+		"HTTPS://Cloud.Sicrat.com:443/api/v1": "https://cloud.sicrat.com/api/v1",
+		"https://cloud.sicrat.com:8443":       "https://cloud.sicrat.com:8443/api/v1",
+		"http://localhost:80":                 "http://localhost/api/v1",
+		"http://[::1]:80/api/v1":              "http://[::1]/api/v1",
+		"http://127.0.0.1:443":                "http://127.0.0.1:443/api/v1",
 		"http://localhost:8710":               "http://localhost:8710/api/v1",
 		"http://127.0.0.1:8710/api/v1":        "http://127.0.0.1:8710/api/v1",
 	} {
@@ -79,10 +83,16 @@ func TestNormalizeBaseURL(t *testing.T) {
 			t.Errorf("%q se aceptó: %q %v", input, normalized, err)
 		}
 	}
-	// El host de la firma sale de la dirección guardada: sin el puerto normal de su esquema (contrato 3.3).
+	// El host de la firma sale de la dirección guardada: sin el puerto normal de su esquema (contrato 3.3). Etapa N3
+	// (revisión R-2): la dirección base tampoco lo lleva, así que las dos formas dan la misma.
 	normalized, _ := client.NormalizeBaseURL("https://cloud.sicrat.com:443")
-	if host, _ := contract.HostFromBaseURL(normalized); host != "cloud.sicrat.com" {
-		t.Fatalf("host: %q", host)
+	if host, _ := contract.HostFromBaseURL(normalized); host != "cloud.sicrat.com" || normalized != "https://cloud.sicrat.com/api/v1" {
+		t.Fatalf("host: %q %q", host, normalized)
+	}
+	// Una dirección guardada antes con el puerto normal (cloud_url de la base o el archivo de la vinculación) sigue
+	// firmando el mismo host y llega a la misma dirección.
+	if again, err := client.NormalizeBaseURL("https://cloud.sicrat.com:443/api/v1"); err != nil || again != normalized {
+		t.Fatalf("una dirección guardada con :443: %q %v", again, err)
 	}
 }
 

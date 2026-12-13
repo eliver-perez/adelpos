@@ -151,6 +151,14 @@ func (signature *SignatureError) Unwrap() error {
 	return signature.Err
 }
 
+// UnexpectedResponse es un 200 que no se pudo leer, presentado como lo que es: la nube contestó algo que esta versión
+// no entiende (unexpected_response, que no se reintenta; guía 9). Lo usa la consulta de la conexión automática (etapa
+// N3, revisión R-4) para reutilizarlo como una respuesta en lugar de tratarlo como «sin conexión».
+func UnexpectedResponse() *APIError {
+	return &APIError{HTTPStatus: 200, Code: CodeUnexpectedResponse, Message: messageUnexpected,
+		Details: map[string]json.RawMessage{}}
+}
+
 // AsAPIError es el *APIError de err, o nil.
 func AsAPIError(err error) *APIError {
 	var apiError *APIError

@@ -11,11 +11,14 @@ package cloudsync
 //     solo llama la ruta cloud/auto-link después de comprobar notice_accepted y notice_version. La consulta de fondo
 //     nunca vincula: solo consulta (POST /links/auto/check) y guarda lo que dijo.
 //   - **La consulta no satura la nube** (N3-D6): una consulta es GET /api/health + un desafío «link» + POST
-//     /links/auto/check (y GET /status con installation_linked_elsewhere). Una a la vez por dirección, licencia y par:
-//     las llamadas que llegan mientras otra está en curso esperan esa misma respuesta. Se reutiliza: una respuesta 200 de
-//     la nube o un error que la nube respondió, AutoCheckReuse (2 min; o el Retry-After si es mayor, hasta una hora);
-//     sin respuesta (red, plazo, TLS), autoCheckNoAnswerReuse (10 s). Se olvida al vincular o al rechazar la nube una
-//     vinculación, y al desconectar.
+//     /links/auto/check (y GET /status con installation_linked_elsewhere). Una a la vez por host (revisión R-2): las
+//     llamadas que llegan mientras otra está en curso esperan esa misma respuesta (o, si es de otra llave del mismo host,
+//     a que termine). Se reutiliza por llave (dirección, licencia y par): una respuesta 200 de la nube o un error que la
+//     nube respondió (también un 200 ilegible, R-4), AutoCheckReuse (2 min; o el Retry-After si es mayor, hasta una
+//     hora); sin respuesta (red, plazo, TLS), autoCheckNoAnswerReuse (10 s). El Retry-After de la consulta o de la
+//     vinculación (R-3) es una espera **del host**, compartida por todas las llaves y todas las terminales: mientras
+//     dura, ni la consulta ni la vinculación automáticas llaman a la nube (CLOUD_BUSY). Lo consultado se olvida al
+//     vincular o al rechazar la nube una vinculación, y al desconectar; la espera del host no.
 //   - **Solo en tres momentos** (N3-D7; especificación §2.1): la consulta de fondo (una vez por revisión de la licencia,
 //     solo después de que el gestor aceptó una licencia nueva en este proceso: nunca al arrancar), al abrir la pantalla
 //     y con «Volver a revisar» (las dos por POST cloud/auto-check). Nunca en Status ni en GET cloud/auto-check.
@@ -172,6 +175,8 @@ type autoAnswer struct {
 	view      AutoCheckView
 	checkedAt time.Time
 	until     time.Time
+	// busy es la espera que pidió la nube con Retry-After (revisión R-2): se guarda para el host, no para la llave.
+	busy *autoBusy
 	// answered: la nube respondió algo que no cambia si se repite (un 200 de la consulta, una nube anterior a la 1.1.0,
 	// otro entorno o un error que no se reintenta). Solo así la consulta de fondo da por consultada la revisión.
 	answered bool
@@ -181,23 +186,38 @@ type autoAnswer struct {
 	fault error
 }
 
-// autoFlight es la consulta en curso, que comparten las llamadas que llegan mientras dura.
+// autoFlight es la consulta en curso de un host, que comparten las llamadas de esa llave que llegan mientras dura.
 type autoFlight struct {
 	key        string
+	host       string
 	generation uint64
 	done       chan struct{}
 	// answer se escribe antes de cerrar done y solo se lee después.
 	answer autoAnswer
 }
 
+// autoBusy es una espera que pidió la nube (Retry-After) para un host: su fin, el error con que la pidió y cuándo.
+type autoBusy struct {
+	until time.Time
+	at    time.Time
+	err   *client.APIError
+}
+
+// autoCacheKeys es cuántas llaves guarda la consulta (la más vieja se descarta). En la práctica hay una: la dirección
+// por omisión con la licencia y el par de ahora.
+const autoCacheKeys = 8
+
 // autoCache es lo guardado de la consulta (la memoria del proceso; lo de la consulta de fondo también va a la base).
 type autoCache struct {
 	mutex sync.Mutex
 	// generation sube al olvidar: una consulta que estaba en curso entonces ya no se guarda.
 	generation uint64
-	key        string
-	answer     *autoAnswer
-	flight     *autoFlight
+	// answers es la última consulta de cada llave (dirección, licencia y par), aunque ya no se reutilice.
+	answers map[string]*autoAnswer
+	// flights es la consulta en curso de cada host: una a la vez por host.
+	flights map[string]*autoFlight
+	// busy es la espera que pidió la nube a cada host (la consulta o la vinculación). Olvidar no la quita.
+	busy map[string]autoBusy
 }
 
 // autoKey es la llave de una consulta: la dirección base, el SHA-256 de la licencia y el server_id.
@@ -205,13 +225,98 @@ func autoKey(baseURL, licenseSHA, serverID string) string {
 	return baseURL + "\n" + licenseSHA + "\n" + serverID
 }
 
-// forgetAutoCheck olvida la consulta guardada (vincular, una vinculación rechazada por la nube, desconectar): la
-// siguiente llamada consulta a la nube, y una consulta en curso ya no se guarda.
+// autoHost es el host de una dirección base (el de los mensajes firmados): las esperas y «una a la vez» son por host.
+func autoHost(baseURL string) string {
+	if host, err := contract.HostFromBaseURL(baseURL); err == nil {
+		return host
+	}
+	return baseURL
+}
+
+// initLocked prepara los mapas (con el mutex tomado).
+func (cache *autoCache) initLocked() {
+	if cache.answers == nil {
+		cache.answers = map[string]*autoAnswer{}
+		cache.flights = map[string]*autoFlight{}
+		cache.busy = map[string]autoBusy{}
+	}
+}
+
+// storeLocked guarda la consulta de una llave y descarta la más vieja si hay más de autoCacheKeys.
+func (cache *autoCache) storeLocked(key string, answer autoAnswer) {
+	cache.answers[key] = &answer
+	for len(cache.answers) > autoCacheKeys {
+		oldest := ""
+		for current, stored := range cache.answers {
+			if current != key && (oldest == "" || stored.checkedAt.Before(cache.answers[oldest].checkedAt)) {
+				oldest = current
+			}
+		}
+		delete(cache.answers, oldest)
+	}
+}
+
+// busyLocked es la espera vigente de un host, si hay (con el mutex tomado).
+func (cache *autoCache) busyLocked(host string, now time.Time) (autoBusy, bool) {
+	busy, found := cache.busy[host]
+	if !found || !now.Before(busy.until) {
+		return autoBusy{}, false
+	}
+	return busy, true
+}
+
+// noteBusyLocked guarda la espera de un host, salvo que ya haya una más larga.
+func (cache *autoCache) noteBusyLocked(host string, busy autoBusy) {
+	if current, found := cache.busy[host]; found && current.until.After(busy.until) {
+		return
+	}
+	cache.busy[host] = busy
+}
+
+// busyError es el error de una espera del host con lo que falta de ella (CLOUD_BUSY en las rutas).
+func busyError(busy autoBusy, now time.Time) *client.APIError {
+	copied := *busy.err
+	remaining := busy.until.Sub(now)
+	copied.RetryAfter = max(time.Second, ((remaining+time.Second-1)/time.Second)*time.Second)
+	return &copied
+}
+
+// autoBusyOf es la espera vigente del host de una dirección base, o nil.
+func (service *Service) autoBusyOf(baseURL string) *client.APIError {
+	service.auto.mutex.Lock()
+	defer service.auto.mutex.Unlock()
+	service.auto.initLocked()
+	now := service.now()
+	if busy, found := service.auto.busyLocked(autoHost(baseURL), now); found {
+		return busyError(busy, now)
+	}
+	return nil
+}
+
+// noteLinkBusy guarda la espera que pidió la nube a la vinculación automática (revisión R-3): rate_limited en POST
+// /links/auto o en su desafío. Sin Retry-After, un minuto (como cloudRejection).
+func (service *Service) noteLinkBusy(baseURL string, apiError *client.APIError) {
+	wait := apiError.RetryAfter
+	if wait <= 0 {
+		wait = defaultRetryAfter
+	}
+	now := service.now()
+	service.auto.mutex.Lock()
+	defer service.auto.mutex.Unlock()
+	service.auto.initLocked()
+	service.auto.noteBusyLocked(autoHost(baseURL), autoBusy{until: now.Add(min(wait, autoCheckRetryAfterMax)), at: now,
+		err: apiError})
+}
+
+// forgetAutoCheck olvida lo consultado (vincular, una vinculación rechazada por la nube, desconectar): la siguiente
+// llamada consulta a la nube, y una consulta en curso ya no se guarda. Las esperas que pidió la nube se quedan.
 func (service *Service) forgetAutoCheck() {
 	service.auto.mutex.Lock()
 	defer service.auto.mutex.Unlock()
+	service.auto.initLocked()
 	service.auto.generation++
-	service.auto.key, service.auto.answer, service.auto.flight = "", nil, nil
+	service.auto.answers = map[string]*autoAnswer{}
+	service.auto.flights = map[string]*autoFlight{}
 }
 
 // noteLicenseAccepted es el segundo oyente de OnLicenseAccepted: solo anota que en este proceso se aceptó una licencia
@@ -368,14 +473,20 @@ func (service *Service) AutoStatus(ctx context.Context) (AutoStatusView, error) 
 	return view, nil
 }
 
-// lastAutoAnswer es la consulta guardada si es de esa licencia y ese par (con cualquier dirección), o nil.
+// lastAutoAnswer es la consulta guardada más reciente de esa licencia y ese par (con cualquier dirección), o nil.
 func (service *Service) lastAutoAnswer(licenseSHA, serverID string) *autoAnswer {
 	service.auto.mutex.Lock()
 	defer service.auto.mutex.Unlock()
-	if service.auto.answer == nil || !strings.HasSuffix(service.auto.key, "\n"+licenseSHA+"\n"+serverID) {
+	var latest *autoAnswer
+	for key, stored := range service.auto.answers {
+		if strings.HasSuffix(key, "\n"+licenseSHA+"\n"+serverID) && (latest == nil || stored.checkedAt.After(latest.checkedAt)) {
+			latest = stored
+		}
+	}
+	if latest == nil {
 		return nil
 	}
-	answer := *service.auto.answer
+	answer := *latest
 	return &answer
 }
 
@@ -383,10 +494,11 @@ func (service *Service) lastAutoAnswer(licenseSHA, serverID string) *autoAnswer 
 func (service *Service) autoAnswerFor(key string) *autoAnswer {
 	service.auto.mutex.Lock()
 	defer service.auto.mutex.Unlock()
-	if service.auto.answer == nil || service.auto.key != key {
+	stored := service.auto.answers[key]
+	if stored == nil {
 		return nil
 	}
-	answer := *service.auto.answer
+	answer := *stored
 	return &answer
 }
 
@@ -402,36 +514,60 @@ func (service *Service) autoView(answer autoAnswer, fresh bool) AutoCheckView {
 	return view
 }
 
-// sharedAutoCheck es la consulta compartida (N3-D6): la guardada para esa llave si no venció, la que esté en curso para
-// esa llave, o una nueva con su propio plazo, que no depende de la petición que la empezó (si esa se cancela, la
-// respuesta sirve a las demás y queda guardada). fresh dice si se consultó durante esta llamada. Solo devuelve un error
-// si el contexto de la llamada termina mientras espera.
+// sharedAutoCheck es la consulta compartida (N3-D6 y revisión R-2): si el host tiene una espera vigente (Retry-After de
+// la consulta o de la vinculación), esa espera como un «failed» sin llamar a la nube; si no, la guardada para esa llave
+// si no venció; la que esté en curso para esa llave; o, cuando el host no tiene otra en curso, una nueva con su propio
+// plazo, que no depende de la petición que la empezó (si esa se cancela, la respuesta sirve a las demás y queda
+// guardada). Si el host tiene en curso la de otra llave, espera a que termine y vuelve a ver. fresh dice si se consultó
+// durante esta llamada. Solo devuelve un error si el contexto de la llamada termina mientras espera.
 func (service *Service) sharedAutoCheck(ctx context.Context, baseURL string, license licensing.CloudLicense,
 	serverID string) (autoAnswer, bool, error) {
 	cache := &service.auto
 	key := autoKey(baseURL, license.SHA256, serverID)
-	cache.mutex.Lock()
-	if cache.answer != nil && cache.key == key && service.now().Before(cache.answer.until) {
-		answer := *cache.answer
+	host := autoHost(baseURL)
+	for {
+		cache.mutex.Lock()
+		cache.initLocked()
+		now := service.now()
+		if busy, found := cache.busyLocked(host, now); found {
+			cache.mutex.Unlock()
+			view := AutoCheckView{State: AutoStateFailed, LinkCode: true, ServerID: serverID, Address: baseURL,
+				Problem: busyError(busy, now)}
+			return autoAnswer{view: view, checkedAt: busy.at, until: busy.until}, false, nil
+		}
+		if stored := cache.answers[key]; stored != nil && now.Before(stored.until) {
+			answer := *stored
+			cache.mutex.Unlock()
+			return answer, false, nil
+		}
+		flight := cache.flights[host]
+		if flight != nil && flight.key != key {
+			// Otra llave del mismo host está consultando: se espera y se vuelve a ver (quizá ya hay una espera del host).
+			cache.mutex.Unlock()
+			select {
+			case <-flight.done:
+				continue
+			case <-ctx.Done():
+				return autoAnswer{}, false, ctx.Err()
+			}
+		}
+		if flight == nil {
+			flight = &autoFlight{key: key, host: host, generation: cache.generation, done: make(chan struct{})}
+			cache.flights[host] = flight
+			go service.flyAuto(context.WithoutCancel(ctx), flight, baseURL, license, serverID)
+		}
 		cache.mutex.Unlock()
-		return answer, false, nil
-	}
-	flight := cache.flight
-	if flight == nil || flight.key != key {
-		flight = &autoFlight{key: key, generation: cache.generation, done: make(chan struct{})}
-		cache.flight = flight
-		go service.flyAuto(context.WithoutCancel(ctx), flight, baseURL, license, serverID)
-	}
-	cache.mutex.Unlock()
-	select {
-	case <-flight.done:
-		return flight.answer, true, nil
-	case <-ctx.Done():
-		return autoAnswer{}, false, ctx.Err()
+		select {
+		case <-flight.done:
+			return flight.answer, true, nil
+		case <-ctx.Done():
+			return autoAnswer{}, false, ctx.Err()
+		}
 	}
 }
 
-// flyAuto hace la consulta compartida con su propio plazo y la guarda si nada la invalidó mientras tanto.
+// flyAuto hace la consulta compartida con su propio plazo y la guarda si nada la invalidó mientras tanto. La espera
+// que pidió la nube se guarda para el host siempre (olvidar lo consultado no la quita).
 func (service *Service) flyAuto(ctx context.Context, flight *autoFlight, baseURL string, license licensing.CloudLicense,
 	serverID string) {
 	queryCtx, cancel := context.WithTimeout(ctx, autoCheckTimeout)
@@ -439,12 +575,15 @@ func (service *Service) flyAuto(ctx context.Context, flight *autoFlight, baseURL
 	answer := service.queryAuto(queryCtx, baseURL, license, serverID)
 	cache := &service.auto
 	cache.mutex.Lock()
-	if cache.flight == flight {
-		cache.flight = nil
+	cache.initLocked()
+	if cache.flights[flight.host] == flight {
+		delete(cache.flights, flight.host)
+	}
+	if answer.busy != nil {
+		cache.noteBusyLocked(flight.host, *answer.busy)
 	}
 	if cache.generation == flight.generation && answer.fault == nil {
-		stored := answer
-		cache.key, cache.answer = flight.key, &stored
+		cache.storeLocked(flight.key, answer)
 	}
 	flight.answer = answer
 	cache.mutex.Unlock()
@@ -496,6 +635,12 @@ func (service *Service) failedAuto(view AutoCheckView, err error) autoAnswer {
 	if errors.As(err, &signature) {
 		return autoAnswer{fault: err, checkedAt: checkedAt, until: checkedAt}
 	}
+	var transport *client.TransportError
+	if errors.As(err, &transport) && transport.Reason == client.ReasonInvalidResponse {
+		// Revisión R-4: un 200 que no se pudo leer es una respuesta de la nube (que esta versión no entiende), no la
+		// falta de internet: se reutiliza como una respuesta y la ruta lo presenta como error del programa.
+		err = client.UnexpectedResponse()
+	}
 	view.State = AutoStateFailed
 	view.Problem = err
 	answer := autoAnswer{view: view, checkedAt: checkedAt, until: checkedAt.Add(autoCheckNoAnswerReuse)}
@@ -504,10 +649,13 @@ func (service *Service) failedAuto(view AutoCheckView, err error) autoAnswer {
 		answer.until, answer.answered = checkedAt.Add(service.autoReuse()), true
 	}
 	if apiError := client.AsAPIError(err); apiError != nil {
-		// La nube respondió: se reutiliza como una respuesta, o lo que pida su Retry-After si es mayor.
+		// La nube respondió: se reutiliza como una respuesta, o lo que pida su Retry-After si es mayor. El Retry-After
+		// es además una espera del host (revisión R-2).
 		wait := service.autoReuse()
-		if apiError.RetryAfter > wait {
-			wait = min(apiError.RetryAfter, autoCheckRetryAfterMax)
+		if apiError.RetryAfter > 0 {
+			retry := min(apiError.RetryAfter, autoCheckRetryAfterMax)
+			wait = max(wait, retry)
+			answer.busy = &autoBusy{until: checkedAt.Add(retry), at: checkedAt, err: apiError}
 		}
 		answer.until, answer.answered = checkedAt.Add(wait), !apiError.Retryable
 	}
@@ -593,27 +741,46 @@ type AutoLinkResult struct {
 	ServerID string
 }
 
-// AutoLinkAttempt es lo que se sabe de un intento de AutoLink que no vinculó, para auditarlo (el destino de la última
-// consulta y el server_id); vacío si no se llegó a comparar.
+// AutoLinkAttempt es lo que se sabe de un intento de AutoLink que no vinculó, para auditarlo: el destino de la última
+// consulta (el que aceptó la persona) y el server_id, vacíos si no se llegó a comparar; y, si la nube vinculó (el 200
+// de otro destino, revisión R-1), la vinculación que respondió y si se cerró en la nube.
 type AutoLinkAttempt struct {
 	BaseURL  string
 	Target   *AutoTargetView
 	ServerID string
+	// CloudLinkID y CloudPlace son la vinculación que respondió el 200 de la nube.
+	CloudLinkID string
+	CloudPlace  *AutoPlaceView
+	// CloudClosed dice si esa vinculación (de otro destino) se cerró en la nube con POST /unlink; nil si no aplica.
+	CloudClosed *bool
 }
 
 // AutoLink es POST cloud/auto-link: vincula sin clave (contrato 5 bis.7). **Solo lo llama la ruta, después de comprobar
-// la aceptación del aviso y su versión.** Antes de llamar a la nube, lo que se pide coincide con la última consulta
-// guardada para la dirección, la licencia y el par de ahora: la intención que corresponde a su estado y el mismo
-// destino (N3-D5; si no, *AutoTargetChangedError). Luego la salud y el entorno, un desafío nuevo y POST /links/auto;
-// con el 200, lo mismo que con la clave (completeLink: el archivo de la vinculación, el turno y adoptLink, con su época
-// y su carga inicial). Después de una respuesta de la nube (200 o rechazo), la consulta guardada se olvida.
+// la aceptación del aviso y su versión.** Una sola vinculación a la vez en este proceso (revisión R-7: con la clave,
+// sin ella, desconectar). Antes de llamar a la nube: si el host tiene una espera de la nube (Retry-After), el error
+// rate_limited con lo que falta, sin llamar (revisión R-3); y lo que se pide coincide con la última consulta guardada
+// para la dirección, la licencia y el par de ahora: la intención que corresponde a su estado y el mismo destino (N3-D5;
+// si no, *AutoTargetChangedError). Luego la salud y el entorno, un desafío nuevo y POST /links/auto. Con el 200, **el
+// destino que respondió la nube debe ser el que aceptó la persona** (revisión R-1): si no, nada se adopta, la
+// vinculación se cierra en la nube (POST /unlink, motivo by_installation) y responde *AutoTargetChangedError (target).
+// Si coincide, lo mismo que con la clave (completeLink: el archivo de la vinculación, el turno y adoptLink, con su
+// época y su carga inicial). Después de una respuesta de la nube (200 o rechazo), la consulta guardada se olvida, salvo
+// con rate_limited, que deja la espera del host.
 func (service *Service) AutoLink(ctx context.Context, input AutoLinkInput) (*AutoLinkResult, AutoLinkAttempt, error) {
 	attempt := AutoLinkAttempt{}
+	release, err := service.acquireLinking(ctx)
+	if err != nil {
+		return nil, attempt, err
+	}
+	defer release()
 	baseURL, license, serverID, err := service.autoReadiness(ctx, input.Address)
 	if err != nil {
 		return nil, attempt, err
 	}
 	attempt.BaseURL, attempt.ServerID = baseURL, serverID
+	if busy := service.autoBusyOf(baseURL); busy != nil {
+		return nil, attempt, busy
+	}
 	answer := service.autoAnswerFor(autoKey(baseURL, license.SHA256, serverID))
 	switch {
 	case answer == nil:
@@ -636,20 +803,55 @@ func (service *Service) AutoLink(ctx context.Context, input AutoLinkInput) (*Aut
 	}
 	response, err := api.AutoLink(ctx, license.JWS)
 	if err != nil {
-		if client.AsAPIError(err) != nil {
-			// La nube respondió (también replacement_pending_approval, con el que guardó la solicitud): «Volver a
-			// revisar» consulta enseguida.
-			service.forgetAutoCheck()
+		if apiError := client.AsAPIError(err); apiError != nil {
+			if apiError.Code == client.CodeRateLimited {
+				// La nube pidió esperar (vinculaciones por dirección): la espera es del host, para todas las terminales,
+				// y lo consultado se queda (no cambió nada en la nube).
+				service.noteLinkBusy(baseURL, apiError)
+			} else {
+				// La nube respondió (también replacement_pending_approval, con el que guardó la solicitud): «Volver a
+				// revisar» consulta enseguida.
+				service.forgetAutoCheck()
+			}
 		}
 		return nil, attempt, err
 	}
 	service.forgetAutoCheck()
+	attempt.CloudLinkID = response.Link.LinkID
+	attempt.CloudPlace = &AutoPlaceView{AccountName: response.Link.AccountName, BranchName: response.Link.BranchName}
+	if response.Link.AccountName != target.AccountName || response.Link.BranchName != target.BranchName {
+		// Entre la consulta y el botón la nube cambió el destino (otra cuenta o sucursal con esa licencia, o un nombre
+		// distinto): nadie aceptó el aviso con ese destino. No se adopta nada y se cierra en la nube. Si el cierre falla,
+		// la siguiente consulta dirá already_linked (o linked_elsewhere) con el destino real, y recuperarla pide aceptar
+		// el aviso con ese destino.
+		closed := service.closeUnacceptedLink(ctx, api)
+		attempt.CloudClosed = &closed
+		service.logger.Warn("cloud_auto_link_other_target", "closed_in_cloud", closed)
+		return nil, attempt, &AutoTargetChangedError{Reason: "target"}
+	}
 	service.logger.Info("cloud_auto_linked", "intent", input.Intent, "replaced_installation", target.ReplacesInstallation)
 	result, err := service.completeLink(ctx, baseURL, license, response)
 	if err != nil {
 		return nil, attempt, err
 	}
 	return &AutoLinkResult{LinkResult: result, Target: target, ServerID: serverID}, attempt, nil
+}
+
+// closeUnacceptedLink cierra en la nube, con POST /unlink firmado (motivo by_installation, que no apaga la bandera),
+// una vinculación que la nube hizo a un destino que nadie aceptó (revisión R-1). Con su propio plazo, aunque la
+// petición se haya cancelado. Dice si quedó cerrada (también si la nube ya la había cerrado).
+func (service *Service) closeUnacceptedLink(ctx context.Context, api *client.Client) bool {
+	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), remoteTimeout)
+	defer cancel()
+	_, err := api.Unlink(closeCtx)
+	if err == nil {
+		return true
+	}
+	if apiError := client.AsAPIError(err); apiError != nil && closedByCloud(apiError.Code) {
+		return true
+	}
+	service.logger.Warn("cloud_auto_link_close_failed", "reason", err.Error())
+	return false
 }
 
 // UnlinkElsewhereResult es lo que devuelve UnlinkElsewhere.
@@ -669,6 +871,11 @@ func (service *Service) UnlinkElsewhere(ctx context.Context, address string) (*U
 	if !service.Enabled() {
 		return nil, ErrDisabled
 	}
+	release, err := service.acquireLinking(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	baseURL, err := service.normalizeAddress(address)
 	if err != nil {
 		return nil, err

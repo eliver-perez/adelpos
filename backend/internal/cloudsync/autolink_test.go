@@ -698,3 +698,177 @@ func TestUnlinkElsewhere(t *testing.T) {
 	}
 	h.noFailures()
 }
+
+// Revisión R-1 (corrección): el 200 de POST /links/auto con otro destino que el aceptado no se adopta (ni el archivo de
+// la vinculación ni el motor), se cierra en la nube (by_installation, la bandera sigue encendida) y la consulta se
+// olvida; AutoLink responde CLOUD_AUTO_TARGET_CHANGED (target) con los dos destinos para la auditoría. Si el cierre
+// falla, tampoco se adopta, y la consulta siguiente dice already_linked con el destino real.
+func TestAutoLinkRefusesAnotherDestinationFromTheCloud(t *testing.T) {
+	h := newAutoHarness(t)
+	ctx := context.Background()
+	serverID := h.manager.ServerID()
+	input := AutoLinkInput{Intent: AutoIntentConnect, AccountName: autoAccount, BranchName: autoBranch}
+	h.cloud.SetAutoBranch(autoAccount, autoBranch)
+	h.autoCheck()
+	h.cloud.SetAutoBranch("Otra Cuenta, S.A. de C.V.", "Norte")
+	_, attempt, err := h.service.AutoLink(ctx, input)
+	var changed *AutoTargetChangedError
+	if !errors.As(err, &changed) || changed.Reason != "target" || attempt.CloudPlace == nil ||
+		attempt.CloudPlace.BranchName != "Norte" || attempt.CloudLinkID == "" || attempt.CloudClosed == nil || !*attempt.CloudClosed ||
+		attempt.Target == nil || attempt.Target.BranchName != autoBranch {
+		t.Fatalf("otro destino en el 200: %+v %v", attempt, err)
+	}
+	if state, _ := h.engine.State(ctx); state.Linked || h.engine.Count("Link") != 0 {
+		t.Fatal("se adoptó una vinculación a un destino que nadie aceptó")
+	}
+	if _, found := readLinkFile(h.linkFile); found {
+		t.Fatal("se escribió el archivo de una vinculación que nadie aceptó")
+	}
+	if h.cloud.Linked(serverID) || h.cloud.UnlinkReason(serverID) != "by_installation" {
+		t.Fatalf("la vinculación de otro destino no se cerró en la nube: %q", h.cloud.UnlinkReason(serverID))
+	}
+	if h.service.lastAutoAnswer(h.licenseSHA(), serverID) != nil {
+		t.Fatal("la consulta no se olvidó")
+	}
+	// La consulta siguiente dice el destino real (la bandera sigue encendida: ready con «Norte»).
+	if view := h.autoCheck(); !view.Fresh || view.State != AutoStateReady || view.Target.BranchName != "Norte" {
+		t.Fatalf("después del cierre: %+v", view)
+	}
+
+	// El cierre en la nube falla: tampoco se adopta; la consulta siguiente dice already_linked con el destino real.
+	h.cloud.SetAutoBranch(autoAccount, autoBranch)
+	h.clock.Advance(AutoCheckReuse)
+	h.autoCheck()
+	h.cloud.SetAutoBranch("Otra Cuenta, S.A. de C.V.", "Norte")
+	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+		if request.Route == cloudtest.RouteUnlink {
+			return cloudtest.ErrorReply(503, client.CodeUnavailable, true, nil)
+		}
+		return nil
+	})
+	_, attempt, err = h.service.AutoLink(ctx, input)
+	if !errors.As(err, &changed) || attempt.CloudClosed == nil || *attempt.CloudClosed || h.engine.Count("Link") != 0 {
+		t.Fatalf("con el cierre fallido: %+v %v", attempt, err)
+	}
+	h.cloud.SetHook(nil)
+	if view := h.autoCheck(); view.State != AutoStateAlreadyLinked || view.Target.BranchName != "Norte" || view.Intent == nil ||
+		*view.Intent != AutoIntentRecover {
+		t.Fatalf("después del cierre fallido: %+v", view)
+	}
+	h.noFailures()
+}
+
+// Revisión R-2 (corrección): una a la vez **por host**: con una consulta de una llave en curso, la de otra llave del
+// mismo host (aquí, otra revisión de la licencia) espera a que termine; nunca hay dos a la vez contra la misma nube.
+func TestAutoCheckOneAtATimePerHost(t *testing.T) {
+	h := newAutoHarness(t)
+	h.cloud.SetAutoBranch(autoAccount, autoBranch)
+	var mutex sync.Mutex
+	inFlight, most := 0, 0
+	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+		if request.Route == cloudtest.RouteAutoCheck {
+			mutex.Lock()
+			inFlight++
+			most = max(most, inFlight)
+			mutex.Unlock()
+			time.Sleep(200 * time.Millisecond)
+			mutex.Lock()
+			inFlight--
+			mutex.Unlock()
+		}
+		return nil
+	})
+	first := make(chan AutoCheckView, 1)
+	go func() {
+		view, _ := h.service.AutoCheck(context.Background(), "")
+		first <- view
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for h.cloud.Count(cloudtest.RouteAutoCheck) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	h.acceptCloudLicense()
+	second := h.autoCheck()
+	firstView := <-first
+	if most != 1 || h.cloud.Count(cloudtest.RouteAutoCheck) != 2 || firstView.State != AutoStateReady ||
+		second.State != AutoStateReady || !second.Fresh {
+		t.Fatalf("dos llaves del mismo host: %d a la vez, %d consultas; %+v %+v", most, h.cloud.Count(cloudtest.RouteAutoCheck),
+			firstView, second)
+	}
+	h.noFailures()
+}
+
+// Revisión R-7 (corrección): dos vinculaciones con la clave a la vez: una llega a la nube y la otra ve la primera
+// (CLOUD_ALREADY_LINKED), sin una segunda vinculación local.
+func TestTwoKeyLinksAtOnce(t *testing.T) {
+	h := newAutoHarness(t)
+	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+		if request.Route == cloudtest.RouteLinks {
+			time.Sleep(300 * time.Millisecond)
+		}
+		return nil
+	})
+	problems := make([]error, 2)
+	var group sync.WaitGroup
+	for index := range problems {
+		group.Go(func() {
+			_, problems[index] = h.service.Link(context.Background(), h.cloud.Address(), "CLD-7K9M-2XQ4-HT6B")
+		})
+	}
+	group.Wait()
+	already := 0
+	for _, problem := range problems {
+		if errors.Is(problem, ErrAlreadyLinked) {
+			already++
+		} else if problem != nil {
+			t.Fatalf("vincular a la vez: %v", problem)
+		}
+	}
+	if h.cloud.Count(cloudtest.RouteLinks) != 1 || h.engine.Count("Link") != 1 || already != 1 {
+		t.Fatalf("dos vinculaciones con clave a la vez: %d en la nube, %d locales, %d ya vinculadas", h.cloud.Count(cloudtest.RouteLinks),
+			h.engine.Count("Link"), already)
+	}
+}
+
+// Revisión R-8 (corrección): si la nube vinculó y lo local falla, el error lleva la vinculación que respondió la nube.
+func TestAutoLinkLocalSaveErrorCarriesTheCloudLink(t *testing.T) {
+	h := newAutoHarness(t)
+	h.cloud.SetAutoBranch(autoAccount, autoBranch)
+	h.autoCheck()
+	h.engine.SetLinkError(errors.New("disco lleno"))
+	_, _, err := h.service.AutoLink(context.Background(), AutoLinkInput{Intent: AutoIntentConnect, AccountName: autoAccount,
+		BranchName: autoBranch})
+	var local *LocalSaveError
+	if !errors.As(err, &local) || local.Link.LinkID == "" || local.Link.BranchName != autoBranch || local.Link.AccountName != autoAccount {
+		t.Fatalf("el error de guardado local: %v", err)
+	}
+}
+
+// recordingLicense registra el orden de los oyentes de OnLicenseAccepted.
+type recordingLicense struct {
+	LicenseSource
+	listeners []func()
+}
+
+func (license *recordingLicense) OnLicenseAccepted(notify func()) {
+	license.listeners = append(license.listeners, notify)
+}
+
+// Observación O-1 de la Fase D (corrección): el primer oyente enciende la bandera de la consulta de fondo y el segundo
+// despierta al trabajo, así que el ciclo despertado ya la ve.
+func TestLicenseAcceptedFlagBeforeWake(t *testing.T) {
+	h := newAutoHarness(t)
+	recording := &recordingLicense{LicenseSource: h.manager}
+	service := New(Options{Engine: h.engine, License: recording, store: h.store, locker: h.locker})
+	if len(recording.listeners) != 2 {
+		t.Fatalf("oyentes: %d", len(recording.listeners))
+	}
+	recording.listeners[0]()
+	if !service.autoPending.Load() || len(service.wake) != 0 {
+		t.Fatal("el primer oyente debía encender la bandera, sin despertar todavía")
+	}
+	recording.listeners[1]()
+	if len(service.wake) != 1 {
+		t.Fatal("el segundo oyente debía despertar al trabajo")
+	}
+}

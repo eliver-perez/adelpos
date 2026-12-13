@@ -4,6 +4,7 @@ package administration_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/url"
@@ -70,7 +71,8 @@ func TestCloudAutoLinkRoutes(t *testing.T) {
 	defer jobPool.Close()
 	nube := cloudtest.New(t, cloudtest.Options{})
 	linkFile := filepath.Join(t.TempDir(), cloudsync.LinkFileName)
-	cloud := cloudsync.New(cloudsync.Options{Pool: jobPool, Engine: cloudsynctest.NewEngine(1), License: manager,
+	sender := cloudsynctest.NewEngine(1)
+	cloud := cloudsync.New(cloudsync.Options{Pool: jobPool, Engine: sender, License: manager,
 		LinkFile: linkFile, AppVersion: "0.22.0", TestMode: true, Now: clock.Now, RequestTimeout: 10 * time.Second,
 		AutoCheckAddress: nube.Address()})
 	provisioning := administration.NewToken()
@@ -159,6 +161,9 @@ func TestCloudAutoLinkRoutes(t *testing.T) {
 			{"notice_accepted": true, "notice_version": "versión 2"},
 			{"notice_accepted": true, "notice_version": "2\n"},
 			{"notice_accepted": true, "notice_version": strings.Repeat("9", 33)},
+			// Revisión R-5: la versión 1 es el aviso de la N2, sin destino; los botones automáticos piden la 2.
+			{"notice_accepted": true, "notice_version": "1"},
+			{"notice_accepted": true, "notice_version": "3"},
 		} {
 			failure := env.call(admin, "POST", "cloud/auto-link", autoLink(intent, notice, target), 400, "CLOUD_NOTICE_REQUIRED")
 			if failure["message"] != "Antes de conectar, lee y acepta el aviso de qué datos se guardan en Reportes en línea." {
@@ -341,6 +346,86 @@ func TestCloudAutoLinkRoutes(t *testing.T) {
 	env.call(supervisor, "GET", "cloud/auto-check", nil, 403, "PERMISSION_DENIED")
 	if nube.Count(cloudtest.RouteAutoLink) != links {
 		t.Fatal("el ciclo llamó a POST /links/auto")
+	}
+
+	// Revisión R-1: entre la consulta y el botón, la licencia pasó a otra sucursal. El 200 de la nube con otro destino
+	// no se adopta, se cierra en la nube y se responde CLOUD_AUTO_TARGET_CHANGED (target), auditado con los dos destinos.
+	lastFailure := func(field string) string {
+		var value string
+		if err := pool.QueryRow(ctx, `SELECT coalesce(after_state #>> $1::text[], '') FROM app.audit_events
+            WHERE action='cloud.link_failed' ORDER BY occurred_at DESC, id DESC LIMIT 1`, "{"+field+"}").Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	clock.Advance(cloudsync.AutoCheckReuse)
+	north := env.call(admin, "POST", "cloud/auto-check", map[string]any{}, 200, "")
+	northTarget := map[string]any{"account_name": "Otra cuenta", "branch_name": "Norte"}
+	if north["state"] != cloudsync.AutoStateReady || north["target"].(map[string]any)["branch_name"] != "Norte" {
+		t.Fatalf("lista con Norte: %v", north)
+	}
+	nube.SetAutoBranch("Cuenta Tres", "Sur")
+	moved := env.call(admin, "POST", "cloud/auto-link", autoLink(cloudsync.AutoIntentConnect, accepted, northTarget), 409,
+		"CLOUD_AUTO_TARGET_CHANGED")
+	if moved["details"].(map[string]any)["reason"] != "target" || nube.Linked(manager.ServerID()) ||
+		nube.UnlinkReason(manager.ServerID()) != "by_installation" {
+		t.Fatalf("otro destino en el 200: %v", moved)
+	}
+	if lastFailure("code") != "CLOUD_AUTO_TARGET_CHANGED" || lastFailure("target,branch_name") != "Norte" ||
+		lastFailure("cloud_target,branch_name") != "Sur" || lastFailure("cloud_closed") != "true" || lastFailure("link_id") == "" {
+		t.Fatalf("auditoría del otro destino: %q %q %q %q", lastFailure("code"), lastFailure("target,branch_name"),
+			lastFailure("cloud_target,branch_name"), lastFailure("cloud_closed"))
+	}
+	if status := env.call(admin, "GET", "cloud/status", nil, 200, ""); status["linked"] != false {
+		t.Fatalf("se adoptó otro destino: %v", status)
+	}
+
+	// Revisión R-3: un 429 de POST /links/auto deja la espera del host: la consulta y la vinculación responden
+	// CLOUD_BUSY sin llamar a la nube hasta que termine.
+	south := map[string]any{"account_name": "Cuenta Tres", "branch_name": "Sur"}
+	if view := env.call(admin, "POST", "cloud/auto-check", map[string]any{}, 200, ""); view["state"] != cloudsync.AutoStateReady {
+		t.Fatalf("lista con Sur: %v", view)
+	}
+	nube.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+		if request.Route == cloudtest.RouteAutoLink {
+			limited := cloudtest.ErrorReply(429, client.CodeRateLimited, true, map[string]any{"retry_after": 600})
+			limited.Header = cloudtest.RetryAfter(600)
+			return limited
+		}
+		return nil
+	})
+	busy := env.call(admin, "POST", "cloud/auto-link", autoLink(cloudsync.AutoIntentConnect, accepted, south), 429, "CLOUD_BUSY")
+	if busy["details"].(map[string]any)["retry_after_seconds"] != float64(600) {
+		t.Fatalf("CLOUD_BUSY de la vinculación: %v", busy)
+	}
+	before = nube.Count(cloudtest.RouteAutoLink)
+	checks := nube.Count(cloudtest.RouteAutoCheck)
+	clock.Advance(100 * time.Second)
+	waiting := env.call(admin, "POST", "cloud/auto-check", map[string]any{}, 200, "")
+	waitingError, _ := waiting["error"].(map[string]any)
+	if waiting["state"] != cloudsync.AutoStateFailed || waitingError["code"] != "CLOUD_BUSY" ||
+		waitingError["retry_after_seconds"] != float64(500) || waiting["recheck_wait_seconds"] != float64(500) {
+		t.Fatalf("la consulta durante la espera: %v", waiting)
+	}
+	again := env.call(admin, "POST", "cloud/auto-link", autoLink(cloudsync.AutoIntentConnect, accepted, south), 429, "CLOUD_BUSY")
+	if again["details"].(map[string]any)["retry_after_seconds"] != float64(500) || nube.Count(cloudtest.RouteAutoLink) != before ||
+		nube.Count(cloudtest.RouteAutoCheck) != checks {
+		t.Fatalf("durante la espera se llamó a la nube: %v", again)
+	}
+	nube.SetHook(nil)
+	clock.Advance(500 * time.Second)
+
+	// Revisión R-8: la nube vinculó y lo local falló: CLOUD_LOCAL_SAVE_FAILED, auditado con el link_id y los nombres que
+	// respondió la nube.
+	if view := env.call(admin, "POST", "cloud/auto-check", map[string]any{}, 200, ""); view["state"] != cloudsync.AutoStateReady {
+		t.Fatalf("lista otra vez: %v", view)
+	}
+	sender.SetLinkError(errors.New("disco lleno"))
+	env.call(admin, "POST", "cloud/auto-link", autoLink(cloudsync.AutoIntentConnect, accepted, south), 503, "CLOUD_LOCAL_SAVE_FAILED")
+	sender.SetLinkError(nil)
+	if lastFailure("code") != "CLOUD_LOCAL_SAVE_FAILED" || lastFailure("local_saved") != "false" || lastFailure("link_id") == "" ||
+		lastFailure("branch_name") != "Sur" || lastFailure("account_name") != "Cuenta Tres" {
+		t.Fatalf("auditoría de CLOUD_LOCAL_SAVE_FAILED: %q %q %q", lastFailure("code"), lastFailure("link_id"), lastFailure("branch_name"))
 	}
 	if failures := nube.Failures(); len(failures) > 0 {
 		t.Fatalf("la nube simulada rechazó firmas o formas: %v", failures)
