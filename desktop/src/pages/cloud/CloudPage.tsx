@@ -3,11 +3,17 @@ import { Notice, PageTitle } from '../../components/Forms';
 import { IconLabel } from '../../components/Icon';
 import { useLiveResource } from '../../hooks/useLiveResource';
 import { useResource } from '../../hooks/useResource';
-import { cloudClosedRemotely, cloudRefreshInterval, cloudTexts } from '../../services/cloud';
+import {
+  cloudAutoLinkCapability,
+  cloudClosedRemotely,
+  cloudRefreshInterval,
+  cloudTexts,
+} from '../../services/cloud';
 import type { CloudStatus } from '../../services/cloud';
 import { cloudText, licenseCloudCapability } from '../../services/license';
 import type { LicenseCloud, LicenseStatus } from '../../services/license';
 import { serverHas } from '../../services/serverCapabilities';
+import { CloudAutoLink } from './CloudAutoLink';
 import { CloudLinkForm } from './CloudLinkForm';
 import { CloudStatusPanel } from './CloudStatusPanel';
 
@@ -21,9 +27,20 @@ import { CloudStatusPanel } from './CloudStatusPanel';
 // - El estado se vuelve a leer cada 30 s mientras la pantalla está abierta y con «Actualizar» (N2-D6). Después de
 //   vincular, desconectar o empezar de nuevo el envío se muestra enseguida el estado que respondió Go, hasta que llega la
 //   consulta siguiente.
+// - Etapa N3: con un servidor que anuncia cloud-auto-link-v1, sin vincular va primero la conexión automática
+//   (CloudAutoLink), con la clave como alternativa donde Go la ofrece. La relectura de 30 s nunca consulta a la nube
+//   por la conexión automática: CloudAutoLink consulta solo al montarse y con «Volver a revisar».
 
-export function CloudPage({ timezone }: { timezone: string }) {
+export function CloudPage({
+  timezone,
+  canManageLicense = false,
+}: {
+  timezone: string;
+  // «Administrar la licencia»: «Buscar actualización» en la conexión automática (N3-D19).
+  canManageLicense?: boolean;
+}) {
   const live = useLiveResource<CloudStatus>('cloud_status', { interval: cloudRefreshInterval });
+  const automatic = serverHas(cloudAutoLinkCapability);
   const showLicense = serverHas(licenseCloudCapability);
   const license = useResource<LicenseStatus>('license_status', { enabled: showLicense });
   const [refreshing, setRefreshing] = useState(false);
@@ -78,11 +95,27 @@ export function CloudPage({ timezone }: { timezone: string }) {
         </section>
       )}
       {status?.available && status.linked && (
-        <CloudStatusPanel status={status} timezone={timezone} onChanged={changed} />
+        <CloudStatusPanel
+          status={status}
+          timezone={timezone}
+          automatic={automatic}
+          onChanged={changed}
+        />
       )}
-      {status?.available && (!status.linked || cloudClosedRemotely(status)) && (
-        <CloudLinkForm status={status} relink={status.linked} onLinked={changed} />
-      )}
+      {status?.available &&
+        (!status.linked || cloudClosedRemotely(status)) &&
+        (automatic ? (
+          <CloudAutoLink
+            status={status}
+            relink={status.linked}
+            timezone={timezone}
+            canManageLicense={canManageLicense}
+            onChanged={changed}
+            onLicenseChanged={() => void license.reload()}
+          />
+        ) : (
+          <CloudLinkForm status={status} relink={status.linked} onLinked={changed} />
+        ))}
     </>
   );
 }

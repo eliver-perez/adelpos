@@ -31,10 +31,13 @@ import { notifyError, notifySuccess } from '../../services/notify';
 export function CloudStatusPanel({
   status,
   timezone,
+  automatic = false,
   onChanged,
 }: {
   status: CloudStatus;
   timezone: string;
+  // Etapa N3: con la conexión automática, para volver a conectar no siempre hace falta una clave (guía 1 bis.6).
+  automatic?: boolean;
   // Vuelve a leer el estado; con el estado que respondió la operación, lo muestra mientras tanto.
   onChanged: (status?: CloudStatus) => Promise<void>;
 }) {
@@ -50,7 +53,9 @@ export function CloudStatusPanel({
     if (busy) return;
     const confirmed = await confirm({
       title: cloudTexts.unlinkTitle,
-      message: <p>{cloudTexts.unlinkConfirm}</p>,
+      message: (
+        <p>{automatic ? cloudTexts.unlinkConfirmAutomatic : cloudTexts.unlinkConfirm}</p>
+      ),
       confirmLabel: cloudTexts.unlink,
       cancelLabel: cloudTexts.keepLinked,
       tone: 'danger',
@@ -84,7 +89,9 @@ export function CloudStatusPanel({
       message: (
         <>
           <p>{problem.message}</p>
-          <p>{cloudTexts.forceExplanation}</p>
+          <p>
+            {automatic ? cloudTexts.forceExplanationAutomatic : cloudTexts.forceExplanation}
+          </p>
         </>
       ),
       confirmLabel: cloudTexts.forceConfirm,

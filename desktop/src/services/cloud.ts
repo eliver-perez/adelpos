@@ -14,6 +14,10 @@ import { countLabel } from './plural';
 // Capacidad del servidor 0.20.0 (rutas cloud/*). Sin ella la pantalla no existe.
 export const cloudLinkCapability = 'cloud-link-v1';
 
+// Capacidad del servidor 0.22.0 (etapa N3, N3-D10): la conexión automática (cloud/auto-check y cloud/auto-link, y
+// cloud/unlink con «elsewhere»). Sin ella la pantalla sin vincular es la de la N2: solo la clave.
+export const cloudAutoLinkCapability = 'cloud-auto-link-v1';
+
 // «Administrar Reportes en línea» (N1, rol Administrador de fábrica). Go lo vuelve a exigir en las cuatro rutas.
 export const cloudManagePermission = 'cloud.manage';
 
@@ -21,23 +25,44 @@ export const cloudManagePermission = 'cloud.manage';
 // (N1-Y-D1) y lo local siempre es del momento.
 export const cloudRefreshInterval = 30_000;
 
-// --- El aviso antes de conectar (§1.2; guía 1.4) -----------------------------------------------------------------
+// --- El aviso antes de conectar (§3.1 de la especificación de la N3; guía 1.4 y 1 bis.4) ---------------------------
 //
-// El texto es el de la especificación, tal cual (decisión P1 del coordinador). Go audita la versión con la aceptación
-// (N2-D2): **cambiar una sola letra del texto obliga a subir la versión** (cloud.test.ts fija cada par).
+// El texto es el de la especificación, tal cual. Go audita la versión con la aceptación (N2-D2): **cambiar una sola
+// letra del texto obliga a subir la versión** (cloud.test.ts fija cada versión con su texto exacto, con y sin destino).
+//
+// Versión 2 (N3-D11): con destino, en los tres botones de la conexión automática, la primera frase nombra la cuenta y
+// la sucursal y va en negritas; con la clave el destino no se conoce antes de vincular, así que esa frase se omite y el
+// resto queda igual (decisión P1 del coordinador: literal), con su principio en negritas como en la versión 1.
 
-export const cloudNoticeVersion = '1';
+export const cloudNoticeVersion = '2';
 
-// La primera frase va en negritas, como en la especificación.
-export const cloudNoticeLead = 'Al conectar esta sucursal, sus datos se guardan en ADEL POS Cloud';
+// La primera frase con destino, en partes: el nombre va además en cursivas.
+export function cloudNoticeTargetParts(name: string) {
+  return { before: 'Vas a conectar esta computadora a ', name, after: '.' };
+}
+
+export function cloudNoticeTargetLead(name: string) {
+  const parts = cloudNoticeTargetParts(name);
+  return parts.before + parts.name + parts.after;
+}
+
+// Sin destino, lo que va en negritas.
+export const cloudNoticeLead = 'Al conectarla, sus datos se guardan en ADEL POS Cloud';
 
 export const cloudNoticeRest =
   ' para que puedas consultar tus reportes desde cualquier lugar: ventas, cobros, cortes de caja, cancelaciones,' +
-  ' inventario, y las cuentas con el nombre, el teléfono y las notas del cliente cuando se capturan, además de las' +
-  ' indicaciones de preparación de los productos. Solo tú y los usuarios que des de alta en ADEL POS Cloud pueden' +
-  ' verlos. Puedes desconectar la sucursal cuando quieras; los datos que ya subieron se conservan en la nube.';
+  ' inventario, el catálogo de productos, los nombres de tus usuarios, el historial importado del sistema anterior, y' +
+  ' las cuentas con el nombre, el teléfono y las notas del cliente cuando se capturan, además de las indicaciones de' +
+  ' preparación de los productos. Solo tú y los usuarios que des de alta en ADEL POS Cloud pueden verlos. Puedes' +
+  ' desconectar la sucursal cuando quieras; los datos que ya subieron se conservan en la nube.';
 
+// El aviso sin destino (la clave).
 export const cloudNoticeText = cloudNoticeLead + cloudNoticeRest;
+
+// El aviso con destino (los tres botones de la conexión automática).
+export function cloudNoticeTargetText(name: string) {
+  return `${cloudNoticeTargetLead(name)} ${cloudNoticeText}`;
+}
 
 // --- La clave de conexión (contrato 5.1; guía 1.1) -----------------------------------------------------------------
 
@@ -302,6 +327,9 @@ export const cloudTexts = {
   unlinkTitle: 'Desconectar esta sucursal',
   unlinkConfirm:
     'Dejarás de enviar datos. Los que ya subieron se quedan en la nube. Para volver a conectar necesitarás una clave nueva.',
+  // Con la conexión automática (etapa N3) ya no siempre hace falta una clave: el aviso, sí (guía 1 bis.6).
+  unlinkConfirmAutomatic:
+    'Dejarás de enviar datos. Los que ya subieron se quedan en la nube. Para volver a conectar tendrás que aceptar otra vez el aviso.',
   keepLinked: 'Seguir conectado',
   unlinked:
     'Sucursal desconectada de ADEL POS Cloud. Los datos que ya subieron se quedan en la nube.',
@@ -310,6 +338,8 @@ export const cloudTexts = {
   forceTitle: 'ADEL POS Cloud no respondió',
   forceExplanation:
     'Puedes desconectar solo en esta computadora: deja de enviar datos ahora, pero en ADEL POS Cloud la sucursal seguirá apareciendo conectada. Para volver a conectar necesitarás una clave nueva.',
+  forceExplanationAutomatic:
+    'Puedes desconectar solo en esta computadora: deja de enviar datos ahora, pero en ADEL POS Cloud la sucursal seguirá apareciendo conectada. Para volver a conectar tendrás que aceptar otra vez el aviso.',
   forceConfirm: 'Desconectar solo en esta computadora',
   forced:
     'Sucursal desconectada solo en esta computadora. En ADEL POS Cloud seguirá apareciendo conectada.',
@@ -525,4 +555,383 @@ export function startCloudOver() {
     'cloud_new_epoch',
     { body: { confirmed: true } },
   );
+}
+
+// --- La conexión automática (etapa N3; §3.2 de la especificación, guía 1 bis y la forma de la Fase 0, §4) ----------
+//
+// Go consulta a la nube y calcula el estado (`state`), si se ofrece la clave (`link_code`) y qué puede vincular el botón
+// (`intent`); la pantalla solo elige los textos y los botones de cada estado. La consulta se pide solo al abrir la
+// pantalla sin vincular y con «Volver a revisar» (y otra vez si Go responde CLOUD_AUTO_TARGET_CHANGED), nunca en la
+// relectura de 30 s (§2.1 y N3-D20).
+
+export type CloudAutoState =
+  | 'ready'
+  | 'ready_replacing'
+  | 'already_linked'
+  | 'replacement_available'
+  | 'replacement_rejected'
+  | 'replacement_expired'
+  | 'replacement_pending'
+  | 'branch_not_ready'
+  | 'account_suspended'
+  | 'auto_link_disabled'
+  | 'cloud_inactive'
+  | 'linked_elsewhere'
+  | 'license_invalid'
+  | 'rejected_other'
+  | 'unsupported'
+  | 'failed'
+  | 'not_applicable';
+
+export type CloudAutoIntent = 'connect' | 'recover' | 'replace';
+
+// El destino: la cuenta y la sucursal a las que quedaría conectada (`link` de la consulta de la nube).
+export interface CloudAutoTarget {
+  account_name: string;
+  branch_name: string;
+  replaces_installation?: boolean;
+}
+
+// La solicitud de cambio de computadora (`replacement` de la consulta, tal cual).
+export interface CloudAutoReplacement {
+  status: string;
+  requested_at: string | null;
+  decided_at: string | null;
+}
+
+export interface CloudAutoError {
+  code: string;
+  message: string;
+  cloud_code?: string;
+  retry_after_seconds?: number;
+}
+
+// La respuesta 200 de POST cloud/auto-check (forma de la Fase 0, §4).
+export interface CloudAutoCheck {
+  // Un estado que este escritorio no conoce (un servidor posterior) se trata como «otro rechazo».
+  state: CloudAutoState | (string & {});
+  message: string;
+  target: CloudAutoTarget | null;
+  replacement?: CloudAutoReplacement | null;
+  elsewhere: { account_name: string; branch_name: string } | null;
+  // Con license_invalid, el motivo de la nube: se registra en Go y no se muestra (está en inglés).
+  license_reason: string | null;
+  cloud: CloudFunction | null;
+  error: CloudAutoError | null;
+  link_code: boolean;
+  intent: CloudAutoIntent | null;
+  server_id: string;
+  address: string;
+  checked_at: string;
+  recheck_after: string;
+  recheck_wait_seconds: number;
+  fresh: boolean;
+}
+
+// GET cloud/auto-check: lo guardado, sin llamar a la nube.
+export interface CloudAutoStatus {
+  available: boolean;
+  server_id: string | null;
+  default_address: string | null;
+  linked: boolean;
+  // El aviso de la pantalla principal (§3.3, N3-D9): solo si la consulta de fondo dijo `ready` para la licencia vigente.
+  notice: { license_id: string; license_revision: number; checked_at: string } | null;
+  check: CloudAutoCheck | null;
+}
+
+export function cloudTargetName(target: { account_name: string; branch_name: string }) {
+  return `${target.account_name} — ${target.branch_name}`;
+}
+
+// Hora corta en la zona del establecimiento (cuándo se puede volver a revisar).
+export function cloudTime(value: string | number, timezone: string) {
+  const date = new Date(value);
+  try {
+    return new Intl.DateTimeFormat('es-MX', {
+      timeStyle: 'short',
+      timeZone: timezone || undefined,
+    }).format(date);
+  } catch {
+    return new Intl.DateTimeFormat('es-MX', { timeStyle: 'short' }).format(date);
+  }
+}
+
+export const cloudAutoTexts = {
+  title: 'Conexión automática',
+  checking: 'Revisando con ADEL POS Cloud si esta sucursal puede conectarse sola…',
+  failedFallback: 'No se pudo consultar ADEL POS Cloud.',
+  // Los tres botones que vinculan (guía 1 bis.4). Mientras vinculan, «Conectando…».
+  connect: 'Aceptar y conectar',
+  recover: 'Recuperar la conexión',
+  replace: 'Pedir el cambio',
+  connecting: 'Conectando…',
+  recheck: 'Volver a revisar',
+  rechecking: 'Revisando…',
+  useKey: 'Usar una clave de conexión',
+  refreshLicense: 'Buscar actualización',
+  refreshingLicense: 'Buscando…',
+  licenseRefreshed: 'Licencia consultada: tiene la información más reciente.',
+  licenseRefreshFailed: 'No se pudo buscar la actualización de la licencia.',
+  licenseRefreshNoPermission:
+    'Pide a quien administra la licencia que busque su actualización en Configuración › Licencia.',
+  replacementExpired: 'La aprobación del cambio venció sin usarse.',
+  serverIdLabel: 'Código de esta computadora',
+  serverIdHint:
+    'Así aparece esta computadora en el panel del administrador de ADEL POS Cloud, para que apruebe el cambio de esta y no de otra.',
+  // Después de una acción, lo que se mostraba ya no es lo último de la nube: «Volver a revisar» consulta enseguida.
+  afterRequested: 'Ya pediste el cambio. Presiona «Volver a revisar» para ver si el administrador lo aprobó.',
+  afterRejected: 'Presiona «Volver a revisar» para ver lo que dice ahora ADEL POS Cloud.',
+  afterRefreshed: 'Presiona «Volver a revisar» para consultar otra vez con la licencia actualizada.',
+  afterUnlinked:
+    'Esta computadora ya no está conectada a la otra sucursal. Presiona «Volver a revisar» para conectarla aquí.',
+  // «Desconectar» con installation_linked_elsewhere (N3-D13): solo en la nube; aquí no había nada conectado.
+  unlinkElsewhereTitle: 'Desconectar esta computadora',
+  unlinkedElsewhere: 'Esta computadora se desconectó de la otra sucursal en ADEL POS Cloud.',
+  unlinkedElsewhereAlready: 'ADEL POS Cloud ya tenía desconectada esta computadora.',
+  // El aviso de la pantalla principal (§3.3 y N3-D9).
+  homeNoticeLabel: 'Aviso de Reportes en línea',
+  homeNoticeTitle: 'Tu sucursal ya puede conectarse a Reportes en línea',
+  homeNoticeDescription:
+    'Abre Reportes en línea para ver a qué cuenta y sucursal se conectaría. No se conecta hasta que aceptes el aviso.',
+  homeNoticeOpen: 'Abrir Reportes en línea',
+  homeNoticeClose: 'Cerrar',
+} as const;
+
+export function cloudAutoActionLabel(intent: CloudAutoIntent) {
+  if (intent === 'recover') return cloudAutoTexts.recover;
+  if (intent === 'replace') return cloudAutoTexts.replace;
+  return cloudAutoTexts.connect;
+}
+
+// N3-D23: el botón es la aceptación; si su nombre no dice «Aceptar», una línea debajo del aviso lo dice.
+export function cloudAutoAcceptLine(intent: CloudAutoIntent) {
+  return intent === 'connect'
+    ? null
+    : `Al presionar «${cloudAutoActionLabel(intent)}» aceptas este aviso.`;
+}
+
+export function cloudRecheckAtText(value: string | number, timezone: string) {
+  return `Podrás volver a revisar a las ${cloudTime(value, timezone)}.`;
+}
+
+export function cloudBusyUntilText(value: number, timezone: string) {
+  return `ADEL POS Cloud pidió esperar: podrás intentarlo de nuevo a las ${cloudTime(value, timezone)}.`;
+}
+
+export function cloudUnlinkElsewhereConfirm(name: string) {
+  return name
+    ? `Esta computadora dejará de estar conectada a ${name} en ADEL POS Cloud. Los datos que ya subieron se quedan en la nube.`
+    : 'Esta computadora dejará de estar conectada a la otra sucursal en ADEL POS Cloud. Los datos que ya subieron se quedan en la nube.';
+}
+
+// Un renglón de texto, con el destino en negritas si lo nombra.
+export interface CloudPhrase {
+  text: string;
+  name?: string;
+  tail?: string;
+}
+
+// Cómo dejar que la clave se use (guía 1 bis.3): a la vista si el estado no tiene botones propios, detrás de «Usar
+// una clave de conexión» si los tiene, o nada si Go dice que la clave lleva al mismo rechazo (`link_code: false`).
+export type CloudKeyPath = 'direct' | 'alternative' | 'none';
+
+export interface CloudAutoView {
+  // Si el estado tiene algo propio que mostrar (con unsupported y not_applicable, solo la clave, como la N2).
+  own: boolean;
+  lines: CloudPhrase[];
+  // El aviso con destino, con el botón que vincula.
+  action: { intent: CloudAutoIntent; label: string; name: string } | null;
+  // El código de esta computadora (solo con la solicitud pendiente: §3.2 y §3.4).
+  serverID: string | null;
+  recheck: boolean;
+  refresh: boolean;
+  unlinkElsewhere: boolean;
+  key: CloudKeyPath;
+}
+
+// Con estos errores de la consulta se puede volver a revisar (red, 5xx o rate_limited); con los del programa, no.
+const recheckableErrors = new Set(['CLOUD_UNREACHABLE', 'CLOUD_UNAVAILABLE', 'CLOUD_BUSY']);
+
+function dateOrEmpty(value: string | null | undefined, timezone: string) {
+  return value ? licenseDate(value, timezone) : '';
+}
+
+// cloudAutoView es lo que muestra la pantalla con cada estado (la tabla de la Fase 0, §4).
+export function cloudAutoView(check: CloudAutoCheck, timezone: string): CloudAutoView {
+  const name = check.target ? cloudTargetName(check.target) : '';
+  const message: CloudPhrase[] = check.message ? [{ text: check.message }] : [];
+  const replacementTarget: CloudPhrase[] = name
+    ? [
+        {
+          text: 'Si el administrador lo aprueba, esta computadora reemplazará a la que está conectada a ',
+          name,
+          tail: '.',
+        },
+      ]
+    : [];
+  let lines: CloudPhrase[] = [];
+  let recheck = false;
+  let refresh = false;
+  let unlinkElsewhere = false;
+  let serverID: string | null = null;
+  let own = true;
+  switch (check.state) {
+    case 'ready':
+      lines = [{ text: 'Tu sucursal está lista para conectarse a Reportes en línea: ', name, tail: '.' }];
+      break;
+    case 'ready_replacing':
+      lines = [
+        {
+          text: 'El administrador aprobó conectar esta computadora a ',
+          name,
+          tail: ' en lugar de la que estaba conectada. Esa computadora dejará de enviar datos.',
+        },
+      ];
+      break;
+    case 'already_linked':
+      lines = [{ text: 'Esta computadora ya está conectada a ', name, tail: ' en la nube.' }];
+      break;
+    case 'replacement_available':
+      lines = [...message, ...replacementTarget];
+      break;
+    case 'replacement_rejected': {
+      const decided = dateOrEmpty(check.replacement?.decided_at, timezone);
+      lines = [
+        ...message,
+        {
+          text: decided
+            ? `El administrador rechazó el cambio el ${decided}.`
+            : 'El administrador rechazó el cambio.',
+        },
+        ...replacementTarget,
+      ];
+      break;
+    }
+    case 'replacement_expired':
+      lines = [...message, { text: cloudAutoTexts.replacementExpired }, ...replacementTarget];
+      break;
+    case 'replacement_pending': {
+      const requested = dateOrEmpty(check.replacement?.requested_at, timezone);
+      lines = [
+        ...message,
+        { text: requested ? `Pediste el cambio el ${requested}.` : 'Ya pediste el cambio.' },
+      ];
+      serverID = check.server_id || null;
+      recheck = true;
+      break;
+    }
+    case 'branch_not_ready':
+      lines = message;
+      recheck = true;
+      break;
+    case 'cloud_inactive':
+      lines = message;
+      refresh = true;
+      recheck = true;
+      break;
+    case 'license_invalid':
+      lines = message;
+      refresh = true;
+      break;
+    case 'linked_elsewhere':
+      lines = [
+        ...message,
+        ...(check.elsewhere
+          ? [
+              {
+                text: 'Esta computadora está conectada a ',
+                name: cloudTargetName(check.elsewhere),
+                tail: '.',
+              },
+            ]
+          : []),
+      ];
+      unlinkElsewhere = true;
+      break;
+    case 'failed':
+      lines = [{ text: check.error?.message || check.message || cloudAutoTexts.failedFallback }];
+      recheck = recheckableErrors.has(check.error?.code ?? '');
+      break;
+    case 'unsupported':
+    case 'not_applicable':
+      own = false;
+      break;
+    default:
+      // account_suspended, auto_link_disabled, rejected_other y un estado que este escritorio no conoce: el texto
+      // de la nube (sin él no hay nada propio que decir).
+      lines = message;
+      own = lines.length > 0;
+  }
+  const action =
+    check.intent && name
+      ? { intent: check.intent, label: cloudAutoActionLabel(check.intent), name }
+      : null;
+  const ownButtons = action !== null || recheck || refresh || unlinkElsewhere;
+  let key: CloudKeyPath = 'none';
+  if (check.link_code) {
+    key = ownButtons && own ? 'alternative' : 'direct';
+  }
+  return { own, lines, action, serverID, recheck, refresh, unlinkElsewhere, key };
+}
+
+// --- El aviso de la pantalla principal (§3.3, N3-D9) -----------------------------------------------------------------
+
+// Se vuelve a leer cada 60 s mientras se ve la pantalla de inicio: es local (GET cloud/auto-check no llama a la nube).
+export const cloudHomeNoticeInterval = 60_000;
+
+// El cierre se recuerda en esta computadora por usuario y por revisión de la licencia: vuelve con la siguiente.
+export function cloudHomeNoticeKey(
+  userID: string,
+  notice: { license_id: string; license_revision: number },
+) {
+  return `adel-cloud-auto-notice:${userID}:${notice.license_id}:${notice.license_revision}`;
+}
+
+export function cloudHomeNoticeClosed(key: string) {
+  try {
+    return window.localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function rememberCloudHomeNoticeClosed(key: string) {
+  try {
+    window.localStorage.setItem(key, '1');
+  } catch {
+    // Sin almacén, el aviso vuelve a aparecer: no se pierde nada.
+  }
+}
+
+// --- Operaciones de la conexión automática (N3-D4, N3-D10) ----------------------------------------------------------
+
+export function readCloudAutoStatus() {
+  return api<CloudAutoStatus>('cloud_auto_status');
+}
+
+// checkCloudAuto es la consulta: Go la hace una a la vez y reutiliza la respuesta (N3-D6).
+export function checkCloudAuto(address: string) {
+  return api<CloudAutoCheck>('cloud_auto_check', { body: { address } });
+}
+
+// autoLinkCloud es cualquiera de los tres botones: siempre con el aviso aceptado y su versión, la intención y el destino
+// que vio la persona (N3-D5, N3-D23). Responde el estado local, como linkCloud.
+export function autoLinkCloud(address: string, intent: CloudAutoIntent, target: CloudAutoTarget) {
+  return api<CloudStatus>('cloud_auto_link', {
+    body: {
+      address,
+      intent,
+      notice_accepted: true,
+      notice_version: cloudNoticeVersion,
+      target: { account_name: target.account_name, branch_name: target.branch_name },
+    },
+  });
+}
+
+// unlinkCloudElsewhere es «Desconectar» con installation_linked_elsewhere (N3-D13): la vinculación de esta computadora
+// con otra sucursal se cierra en la nube, sin tocar nada aquí.
+export function unlinkCloudElsewhere(address: string) {
+  return api<CloudUnlinkResult>('cloud_unlink', {
+    body: { confirmed: true, elsewhere: true, address },
+  });
 }
