@@ -59,6 +59,12 @@ export type Operation =
   | 'cloud_link'
   | 'cloud_unlink'
   | 'cloud_new_epoch'
+  // Etapa N3 (N3-D4, N3-D10; capacidad cloud-auto-link-v1): la conexión automática. cloud_auto_status es lo guardado
+  // (GET cloud/auto-check, nunca llama a la nube); cloud_auto_check, la consulta (POST cloud/auto-check), y
+  // cloud_auto_link, vincular sin clave (POST cloud/auto-link), las dos con el plazo de 155 s de Rust.
+  | 'cloud_auto_status'
+  | 'cloud_auto_check'
+  | 'cloud_auto_link'
   | 'restaurant_draft_preview'
   | 'setup_status'
   // Etapa 9G (§5.1): versión del servidor, para avisar si es más viejo de lo que necesita la aplicación.

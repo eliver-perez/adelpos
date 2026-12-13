@@ -29,7 +29,9 @@ var (
 // NormalizeBaseURL convierte lo que escribió el usuario (o, si viene vacío, la dirección de la compilación) en la
 // dirección base de la API, terminada en /api/v1: «https://cloud.sicrat.com» y «https://cloud.sicrat.com/api/v1/» dan
 // «https://cloud.sicrat.com/api/v1». Rechaza usuario y contraseña, consulta, fragmento y cualquier esquema que no sea
-// https (salvo http de loopback en la compilación de desarrollo).
+// https (salvo http de loopback en la compilación de desarrollo). Etapa N3 (revisión R-2): quita el puerto normal del
+// esquema (:443 con https, :80 con http), como el host de los mensajes firmados (contract.HostFromBaseURL): dos formas
+// de escribir la misma nube dan la misma dirección base.
 func NormalizeBaseURL(input string) (string, error) {
 	text := strings.TrimSpace(input)
 	if text == "" {
@@ -57,7 +59,11 @@ func NormalizeBaseURL(input string) (string, error) {
 	if !strings.HasSuffix(path, contract.APIBasePathSuffix) {
 		path += contract.APIBasePathSuffix
 	}
-	normalized := &url.URL{Scheme: scheme, Host: strings.ToLower(parsed.Host), Path: path}
+	host := strings.ToLower(parsed.Host)
+	if (scheme == "https" && strings.HasSuffix(host, ":443")) || (scheme == "http" && strings.HasSuffix(host, ":80")) {
+		host = host[:strings.LastIndex(host, ":")]
+	}
+	normalized := &url.URL{Scheme: scheme, Host: host, Path: path}
 	result := normalized.String()
 	if _, err := contract.HostFromBaseURL(result); err != nil {
 		return "", ErrAddressInvalid
@@ -66,6 +72,20 @@ func NormalizeBaseURL(input string) (string, error) {
 		return "", ErrAddressInvalid
 	}
 	return result, nil
+}
+
+// LoopbackAddress dice si una dirección escrita es válida (NormalizeBaseURL, sin la de la compilación) y su host es de
+// loopback: «localhost» o una IP de loopback. Etapa N3 (N3-D14): la única dirección que acepta ADEL_TEST_CLOUD_ADDRESS.
+func LoopbackAddress(input string) bool {
+	if strings.TrimSpace(input) == "" {
+		return false
+	}
+	normalized, err := NormalizeBaseURL(input)
+	if err != nil {
+		return false
+	}
+	parsed, err := url.Parse(normalized)
+	return err == nil && loopbackHost(parsed.Hostname())
 }
 
 // loopbackHost: «localhost» o una IP de loopback.

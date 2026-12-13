@@ -62,7 +62,11 @@ func TestNormalizeBaseURL(t *testing.T) {
 		"  https://cloud.sicrat.com  ":        "https://cloud.sicrat.com/api/v1",
 		"https://cloud.sicrat.com/":           "https://cloud.sicrat.com/api/v1",
 		"https://cloud.sicrat.com/api/v1/":    "https://cloud.sicrat.com/api/v1",
-		"HTTPS://Cloud.Sicrat.com:443/api/v1": "https://cloud.sicrat.com:443/api/v1",
+		"HTTPS://Cloud.Sicrat.com:443/api/v1": "https://cloud.sicrat.com/api/v1",
+		"https://cloud.sicrat.com:8443":       "https://cloud.sicrat.com:8443/api/v1",
+		"http://localhost:80":                 "http://localhost/api/v1",
+		"http://[::1]:80/api/v1":              "http://[::1]/api/v1",
+		"http://127.0.0.1:443":                "http://127.0.0.1:443/api/v1",
 		"http://localhost:8710":               "http://localhost:8710/api/v1",
 		"http://127.0.0.1:8710/api/v1":        "http://127.0.0.1:8710/api/v1",
 	} {
@@ -79,10 +83,16 @@ func TestNormalizeBaseURL(t *testing.T) {
 			t.Errorf("%q se aceptó: %q %v", input, normalized, err)
 		}
 	}
-	// El host de la firma sale de la dirección guardada: sin el puerto normal de su esquema (contrato 3.3).
+	// El host de la firma sale de la dirección guardada: sin el puerto normal de su esquema (contrato 3.3). Etapa N3
+	// (revisión R-2): la dirección base tampoco lo lleva, así que las dos formas dan la misma.
 	normalized, _ := client.NormalizeBaseURL("https://cloud.sicrat.com:443")
-	if host, _ := contract.HostFromBaseURL(normalized); host != "cloud.sicrat.com" {
-		t.Fatalf("host: %q", host)
+	if host, _ := contract.HostFromBaseURL(normalized); host != "cloud.sicrat.com" || normalized != "https://cloud.sicrat.com/api/v1" {
+		t.Fatalf("host: %q %q", host, normalized)
+	}
+	// Una dirección guardada antes con el puerto normal (cloud_url de la base o el archivo de la vinculación) sigue
+	// firmando el mismo host y llega a la misma dirección.
+	if again, err := client.NormalizeBaseURL("https://cloud.sicrat.com:443/api/v1"); err != nil || again != normalized {
+		t.Fatalf("una dirección guardada con :443: %q %v", again, err)
 	}
 }
 
@@ -293,6 +303,13 @@ func TestClientLoopbackGuard(t *testing.T) {
 		if _, err := api.Status(context.Background()); !errors.As(err, &transport) || transport.Reason != reason {
 			t.Errorf("%q (estado): %v", address, err)
 		}
+		// Etapa N3: las dos rutas de la conexión automática tienen la misma guarda (está en New y en la conexión).
+		if _, err := api.AutoLinkCheck(context.Background(), pos.license.JWS); !errors.As(err, &transport) || transport.Reason != reason {
+			t.Errorf("%q (consulta automática): %v", address, err)
+		}
+		if _, err := api.AutoLink(context.Background(), pos.license.JWS); !errors.As(err, &transport) || transport.Reason != reason {
+			t.Errorf("%q (vinculación automática): %v", address, err)
+		}
 	}
 }
 
@@ -343,6 +360,211 @@ func TestClientAllowRemote(t *testing.T) {
 	if cloud.Count(cloudtest.RouteHealth) != 1 {
 		t.Fatal("http fuera de loopback llegó a la nube")
 	}
+}
+
+// Etapa N3 (contrato 1.1.0, sección 5 bis): la consulta y la vinculación automáticas, cada una con su desafío «link» y
+// su mensaje firmado (la nube simulada comprueba el prefijo de cada ruta), con el cuerpo de vincular sin la clave. La
+// consulta no vincula; la vinculación sí, y después la consulta dice already_linked.
+func TestClientAutoLink(t *testing.T) {
+	cloud := cloudtest.New(t, cloudtest.Options{})
+	pos := newInstallation(t)
+	api := newClient(cloud, pos.manager, nil)
+	ctx := context.Background()
+	serverID := pos.fixture.Installation.ServerID
+
+	// Sin la sucursal: rechazo con branch_not_ready (un 200 de la consulta), sin destino.
+	check, err := api.AutoLinkCheck(ctx, pos.license.JWS)
+	if err != nil || check.Result != client.AutoLinkRejected || check.Link != nil || check.Error == nil ||
+		check.Error.Code != client.CodeBranchNotReady || check.Error.Message == "" || check.Cloud == nil || !check.Cloud.Active ||
+		check.Replacement != nil || check.ServerTime == "" {
+		t.Fatalf("sin sucursal: %+v %v", check, err)
+	}
+	if cloud.Linked(serverID) {
+		t.Fatal("la consulta vinculó")
+	}
+	cloud.SetAutoBranch("Restaurante de Pruebas, S.A. de C.V.", "Centro")
+	check, err = api.AutoLinkCheck(ctx, pos.license.JWS)
+	if err != nil || check.Result != client.AutoLinkReady || check.Link == nil || check.Link.BranchName != "Centro" ||
+		check.Link.AccountName != "Restaurante de Pruebas, S.A. de C.V." || check.Link.ReplacesInstallation || check.Error != nil {
+		t.Fatalf("lista: %+v %v", check, err)
+	}
+	if cloud.Linked(serverID) || cloud.Count(cloudtest.RouteAutoLink) != 0 {
+		t.Fatal("la consulta vinculó")
+	}
+	// El cuerpo es el de vincular sin «link_code».
+	var sent map[string]any
+	if err := json.Unmarshal(cloud.Requests()[len(cloud.Requests())-1].Body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := sent["link_code"]; found || sent["license_jws"] != pos.license.JWS || sent["server_id"] != serverID ||
+		sent["app_version"] != "0.20.0" || len(sent) != 7 {
+		t.Fatalf("cuerpo de la consulta: %v", sent)
+	}
+	linked, err := api.AutoLink(ctx, pos.license.JWS)
+	if err != nil || !contract.IsUUID(linked.Link.LinkID) || linked.Link.BranchName != "Centro" || !cloud.Linked(serverID) {
+		t.Fatalf("vincular sin clave: %+v %v", linked, err)
+	}
+	if err := json.Unmarshal(cloud.Requests()[len(cloud.Requests())-1].Body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := sent["link_code"]; found || len(sent) != 7 {
+		t.Fatalf("cuerpo de la vinculación automática: %v", sent)
+	}
+	check, err = api.AutoLinkCheck(ctx, pos.license.JWS)
+	if err != nil || check.Result != client.AutoLinkAlreadyLinked || check.Link == nil || check.Link.BranchName != "Centro" {
+		t.Fatalf("ya vinculada: %+v %v", check, err)
+	}
+	// Recuperar: vincular otra vez conserva la vinculación.
+	again, err := api.AutoLink(ctx, pos.license.JWS)
+	if err != nil || again.Link.LinkID != linked.Link.LinkID {
+		t.Fatalf("recuperar: %+v %v", again, err)
+	}
+	// La bandera apagada no le importa al par que ya estaba vinculado; a otro sí.
+	cloud.SetAutoLinkEnabled(false)
+	if check, err := api.AutoLinkCheck(ctx, pos.license.JWS); err != nil || check.Result != client.AutoLinkAlreadyLinked {
+		t.Fatalf("ya vinculada con la bandera apagada: %+v %v", check, err)
+	}
+	// Las firmas: la nube simulada exige el prefijo de cada ruta y un desafío propio por llamada.
+	if cloud.Count(cloudtest.RouteAutoCheck) != 4 || cloud.Count(cloudtest.RouteAutoLink) != 2 {
+		t.Fatalf("consultas %d y vinculaciones %d", cloud.Count(cloudtest.RouteAutoCheck), cloud.Count(cloudtest.RouteAutoLink))
+	}
+	noFailures(t, cloud)
+}
+
+// El reemplazo con aprobación (contrato 5 bis.8): con otra computadora vinculada, la consulta da
+// replacement_pending_approval con el destino y «replacement» (null, pending, rejected); la vinculación responde 409 y
+// guarda la solicitud; aprobada, la consulta dice ready con replaces_installation y la vinculación cierra la otra.
+func TestClientAutoLinkReplacement(t *testing.T) {
+	cloud := cloudtest.New(t, cloudtest.Options{})
+	pos := newInstallation(t)
+	api := newClient(cloud, pos.manager, nil)
+	ctx := context.Background()
+	serverID := pos.fixture.Installation.ServerID
+	other := "4f0c0a6e-1a2b-4c3d-8e4f-5a6b7c8d9e0f"
+	cloud.SetAutoBranch("Cuenta", "Sucursal")
+	cloud.LinkOther(other)
+
+	check, err := api.AutoLinkCheck(ctx, pos.license.JWS)
+	if err != nil || check.Result != client.AutoLinkRejected || check.Error.Code != client.CodeReplacementPendingApproval ||
+		check.Link == nil || !check.Link.ReplacesInstallation || check.Link.BranchName != "Sucursal" || check.Replacement != nil ||
+		!strings.HasPrefix(check.Error.Message, "Esta sucursal ya está conectada desde otra computadora. Puedes") {
+		t.Fatalf("sin solicitud: %+v %v", check, err)
+	}
+	_, err = api.AutoLink(ctx, pos.license.JWS)
+	if apiError := client.AsAPIError(err); apiError == nil || apiError.HTTPStatus != 409 ||
+		apiError.Code != client.CodeReplacementPendingApproval || !strings.Contains(apiError.Message, "Pedimos la aprobación") {
+		t.Fatalf("pedir el cambio: %v", err)
+	}
+	check, err = api.AutoLinkCheck(ctx, pos.license.JWS)
+	if err != nil || check.Replacement == nil || check.Replacement.Status != client.ReplacementPending ||
+		check.Replacement.RequestedAt == "" || check.Replacement.DecidedAt != nil || !strings.HasPrefix(check.Error.Message, "Ya pediste") {
+		t.Fatalf("pendiente: %+v %v", check, err)
+	}
+	cloud.DecideReplacement(serverID, false)
+	check, err = api.AutoLinkCheck(ctx, pos.license.JWS)
+	if err != nil || check.Replacement == nil || check.Replacement.Status != client.ReplacementRejected || check.Replacement.DecidedAt == nil {
+		t.Fatalf("rechazada: %+v %v", check, err)
+	}
+	if _, err := api.AutoLink(ctx, pos.license.JWS); client.AsAPIError(err) == nil {
+		t.Fatalf("pedirlo otra vez: %v", err)
+	}
+	cloud.DecideReplacement(serverID, true)
+	check, err = api.AutoLinkCheck(ctx, pos.license.JWS)
+	if err != nil || check.Result != client.AutoLinkReady || !check.Link.ReplacesInstallation || check.Replacement != nil {
+		t.Fatalf("aprobada: %+v %v", check, err)
+	}
+	if _, err := api.AutoLink(ctx, pos.license.JWS); err != nil || !cloud.Linked(serverID) || cloud.Linked(other) ||
+		cloud.UnlinkReason(other) != "replaced" {
+		t.Fatalf("reemplazar: %v", err)
+	}
+	noFailures(t, cloud)
+}
+
+// Lo que el cliente no acepta de la consulta (un 200 sin lo que el contrato garantiza es invalid_response), la nube
+// anterior a la 1.1.0 (404 not_found), un rechazo de la vinculación y el reintento con challenge_invalid.
+func TestClientAutoLinkErrors(t *testing.T) {
+	cloud := cloudtest.New(t, cloudtest.Options{})
+	pos := newInstallation(t)
+	api := newClient(cloud, pos.manager, nil)
+	ctx := context.Background()
+	var transport *client.TransportError
+	for name, body := range map[string]string{
+		"result desconocido":         `{"result":"maybe","link":null,"error":null,"cloud":null,"server_time":"2026-12-01T18:00:00.000000Z"}`,
+		"ready sin link":             `{"result":"ready","link":null,"error":null,"cloud":null,"server_time":"2026-12-01T18:00:00.000000Z"}`,
+		"already_linked sin nombres": `{"result":"already_linked","link":{"account_name":"","branch_name":"","replaces_installation":false},"error":null,"cloud":null,"server_time":"x"}`,
+		"rejected sin error":         `{"result":"rejected","link":null,"error":null,"cloud":null,"server_time":"x"}`,
+		"rejected sin código":        `{"result":"rejected","link":null,"error":{"code":"","message":"x","retryable":false,"details":{}},"cloud":null,"server_time":"x"}`,
+		"reemplazo sin destino":      `{"result":"rejected","link":null,"error":{"code":"replacement_pending_approval","message":"x","retryable":false,"details":{}},"cloud":null,"replacement":null,"server_time":"x"}`,
+		"no es JSON":                 `<html>`,
+	} {
+		reply := &cloudtest.Reply{Status: 200, Body: body}
+		cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+			if request.Route == cloudtest.RouteAutoCheck {
+				return reply
+			}
+			return nil
+		})
+		if _, err := api.AutoLinkCheck(ctx, pos.license.JWS); !errors.As(err, &transport) || transport.Reason != client.ReasonInvalidResponse {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// Un código desconocido de una 1.x posterior en «error» se acepta (lo decide quien llama), con sus details.
+	cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+		if request.Route == cloudtest.RouteAutoCheck {
+			return &cloudtest.Reply{Status: 200, Body: `{"result":"rejected","link":null,"error":{"code":"license_invalid","message":"m","retryable":false,"details":{"reason":"stale_revision"}},"cloud":null,"server_time":"x","otro":1}`}
+		}
+		return nil
+	})
+	check, err := api.AutoLinkCheck(ctx, pos.license.JWS)
+	if reason, ok := check.Error.DetailString("reason"); err != nil || check.Cloud != nil || !ok || reason != "stale_revision" {
+		t.Fatalf("license_invalid: %+v %v", check, err)
+	}
+	// Una nube anterior a la 1.1.0 no tiene la ruta: 404 not_found.
+	cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+		if request.Route == cloudtest.RouteAutoCheck {
+			return cloudtest.ErrorReply(404, client.CodeNotFound, false, nil)
+		}
+		return nil
+	})
+	if apiError := client.AsAPIError(firstError(api.AutoLinkCheck(ctx, pos.license.JWS))); apiError == nil || apiError.Code != client.CodeNotFound {
+		t.Fatalf("nube anterior: %+v", apiError)
+	}
+	// La vinculación rechazada es un *APIError con su código.
+	cloud.SetHook(nil)
+	if apiError := client.AsAPIError(firstError(api.AutoLink(ctx, pos.license.JWS))); apiError == nil || apiError.HTTPStatus != 404 ||
+		apiError.Code != client.CodeBranchNotReady || !apiError.Shaped {
+		t.Fatalf("vincular sin sucursal: %+v", apiError)
+	}
+	// challenge_invalid: otro desafío y un solo reintento, en las dos rutas.
+	for _, route := range []string{cloudtest.RouteAutoCheck, cloudtest.RouteAutoLink} {
+		attempts := 0
+		cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+			if request.Route == route {
+				attempts++
+				return cloudtest.ErrorReply(401, client.CodeChallengeInvalid, true, nil)
+			}
+			return nil
+		})
+		var err error
+		if route == cloudtest.RouteAutoCheck {
+			_, err = api.AutoLinkCheck(ctx, pos.license.JWS)
+		} else {
+			_, err = api.AutoLink(ctx, pos.license.JWS)
+		}
+		if apiError := client.AsAPIError(err); apiError == nil || apiError.Code != client.CodeChallengeInvalid || attempts != 2 {
+			t.Fatalf("%s challenge_invalid dos veces: %v %d", route, err, attempts)
+		}
+	}
+	cloud.SetHook(nil)
+	// Sin licencia no se llama a nadie.
+	before := len(cloud.Requests())
+	if _, err := api.AutoLinkCheck(ctx, ""); err == nil {
+		t.Fatal("sin licencia")
+	}
+	if _, err := api.AutoLink(ctx, ""); err == nil || len(cloud.Requests()) != before {
+		t.Fatal("sin licencia se llegó a la nube")
+	}
+	noFailures(t, cloud)
 }
 
 // Una instalación copiada (o sin la huella comprobada) no firma: el cliente no envía nada y lo dice.

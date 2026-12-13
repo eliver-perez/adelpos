@@ -192,6 +192,12 @@ fn route(operation: &str, id: Option<&str>) -> Result<(Method, String), String> 
         "cloud_link" => Some((Method::POST, "cloud/link")),
         "cloud_unlink" => Some((Method::POST, "cloud/unlink")),
         "cloud_new_epoch" => Some((Method::POST, "cloud/new-epoch")),
+        // Etapa N3 (N3-D10): la conexión automática (capacidad cloud-auto-link-v1), con el mismo permiso.
+        // cloud_auto_status solo lee lo guardado (nunca llama a la nube) y usa el plazo normal; la consulta y la
+        // vinculación sin clave esperan a la nube como las demás cloud/*.
+        "cloud_auto_status" => Some((Method::GET, "cloud/auto-check")),
+        "cloud_auto_check" => Some((Method::POST, "cloud/auto-check")),
+        "cloud_auto_link" => Some((Method::POST, "cloud/auto-link")),
         "sessions" => Some((Method::GET, "sessions")),
         "audit" => Some((Method::GET, "audit")),
         "preferences" => Some((Method::GET, "preferences")),
@@ -1049,11 +1055,17 @@ pub(crate) fn license_online(operation: &str) -> bool {
 }
 
 // cloud_online dice si la operación es de «Reportes en línea» (etapa N2, N2-D5): las cuatro rutas cloud/* pueden
-// esperar a ADEL POS Cloud, también el estado.
+// esperar a ADEL POS Cloud, también el estado. Etapa N3 (N3-D10): también la consulta y la vinculación sin clave;
+// cloud_auto_status no (solo lee lo guardado: el plazo normal de 12 s).
 pub(crate) fn cloud_online(operation: &str) -> bool {
     matches!(
         operation,
-        "cloud_status" | "cloud_link" | "cloud_unlink" | "cloud_new_epoch"
+        "cloud_status"
+            | "cloud_link"
+            | "cloud_unlink"
+            | "cloud_new_epoch"
+            | "cloud_auto_check"
+            | "cloud_auto_link"
     )
 }
 
@@ -2867,6 +2879,9 @@ mod tests {
             ("cloud_link", Method::POST, "cloud/link"),
             ("cloud_unlink", Method::POST, "cloud/unlink"),
             ("cloud_new_epoch", Method::POST, "cloud/new-epoch"),
+            // Etapa N3 (N3-D10): la consulta y la vinculación sin clave.
+            ("cloud_auto_check", Method::POST, "cloud/auto-check"),
+            ("cloud_auto_link", Method::POST, "cloud/auto-link"),
         ] {
             assert_eq!(
                 route(operation, None).unwrap(),
@@ -2883,12 +2898,23 @@ mod tests {
             assert!(!license_online(operation), "{operation}");
             assert!(allowed_query_keys(operation).is_empty(), "{operation}");
         }
+        // Etapa N3: lo guardado de la conexión automática, cerrado y con el plazo normal (nunca llama a la nube).
+        assert_eq!(
+            route("cloud_auto_status", Some("../../license/deactivate")).unwrap(),
+            (Method::GET, "cloud/auto-check".to_string())
+        );
+        assert!(!cloud_online("cloud_auto_status"));
+        assert!(!license_online("cloud_auto_status"));
+        assert!(allowed_query_keys("cloud_auto_status").is_empty());
         for operation in [
             "cloud",
             "cloud_other",
             "cloud_link_status",
             "cloud_new-epoch",
             "cloud_relink",
+            "cloud_auto",
+            "cloud_auto_unlink",
+            "cloud_auto-check",
         ] {
             assert!(route(operation, None).is_err(), "{operation}");
             assert!(!cloud_online(operation), "{operation}");

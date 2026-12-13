@@ -1,7 +1,21 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readSync, statSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { expect } from '@playwright/test';
 import type { Locator, Page, TestInfo } from '@playwright/test';
+import { admin } from './license-flow';
+import type { ControlTerminal } from './license-flow';
+import { acceptanceTimezone } from './native-driver';
 
 // Etapa N2 (Fase B, N2-D10): la nube local de la N1 (ADEL POS Cloud 1.0.0 con su propio clúster, API en
 // 127.0.0.1:8720) para la especificación de Configuración › Reportes en línea. La carpeta llega por
@@ -13,6 +27,12 @@ import type { Locator, Page, TestInfo } from '@playwright/test';
 // La clave de conexión nunca se imprime: no va en los mensajes de error (solo se repite stderr, nunca la salida de
 // nube.sh), ni en la bitácora de la prueba, ni en los adjuntos de Playwright (las capturas la tapan con `mask`).
 // Nunca se habla con cloud.sicrat.com: la dirección es siempre la de loopback de la nube local.
+//
+// Etapa N3 (Fase D, N3-D15 y N3-D16): la nube local es ADEL POS Cloud 1.1.0 (los mismos puertos, más su panel en 8722)
+// y su guion agrega lo que pide la conexión automática: la bandera «Conexión automática» de la sucursal, aprobar o
+// rechazar una solicitud de reemplazo por la API del panel (como el propietario), suspender o reactivar la sucursal
+// (por SQL) y la cuenta, vaciar los límites por dirección (api-reiniciar) y el simulador de punto de venta de la nube
+// como «la otra computadora» (CloudSimulator). La conexión automática no usa clave: ninguna de estas órdenes la imprime.
 
 export const localCloudAddress = 'http://127.0.0.1:8720';
 
@@ -154,6 +174,94 @@ export class LocalCloud {
     this.run(['api-iniciar']);
   }
 
+  // Etapa N3 (N3-D15): reinicia la API para vaciar sus límites por dirección (viven en su memoria; todas las pruebas
+  // salen de 127.0.0.1 y una corrida con dos motores pasaría de 10 vinculaciones por hora). Los datos se quedan.
+  restartAPI() {
+    this.run(['api-reiniciar']);
+  }
+
+  // La bandera «Conexión automática» de la sucursal (nace encendida).
+  setAutoLink(branch: string, enabled: boolean) {
+    this.run([
+      'admin',
+      'sucursal-auto',
+      '--sucursal',
+      branch,
+      '--estado',
+      enabled ? 'encendida' : 'apagada',
+    ]);
+  }
+
+  // Las solicitudes de reemplazo abiertas de la sucursal (pendientes o aprobadas sin vencer; una rechazada ya no sale),
+  // como las ve el propietario en su panel: estado, server_id y cuántas veces se pidió.
+  replacements(branch: string) {
+    const output = this.run(['reemplazos', '--sucursal', branch]);
+    const items: { status: string; serverID: string; requests: number }[] = [];
+    for (const block of output.split(/\n(?=Solicitud: )/)) {
+      const status = /^Solicitud: (\w+)/m.exec(block)?.[1];
+      const serverID = /server_id: ([0-9a-f-]{36})/.exec(block)?.[1];
+      const requests = Number(/veces: (\d+)/.exec(block)?.[1] ?? '0');
+      if (status && serverID) items.push({ status, serverID, requests });
+    }
+    return items;
+  }
+
+  // Aprueba o rechaza la solicitud pendiente por la API del panel, como el propietario (aprobar confirma con el nombre).
+  approveReplacement(branch: string) {
+    this.run(['reemplazo-aprobar', '--sucursal', branch]);
+  }
+
+  rejectReplacement(branch: string) {
+    this.run(['reemplazo-rechazar', '--sucursal', branch]);
+  }
+
+  // La sucursal suspendida o activa (por SQL: la nube 1.1.0 no tiene orden para eso) y la cuenta (su orden de admin).
+  suspendBranch(branch: string) {
+    this.run(['sucursal-suspender', '--sucursal', branch]);
+  }
+
+  reactivateBranch(branch: string) {
+    this.run(['sucursal-reactivar', '--sucursal', branch]);
+  }
+
+  suspendAccount(account: string) {
+    this.run(['admin', 'cuenta-suspender', '--cuenta', account]);
+  }
+
+  reactivateAccount(account: string) {
+    this.run(['admin', 'cuenta-reactivar', '--cuenta', account]);
+  }
+
+  // «La otra computadora» (N3-D15): una instalación del simulador de punto de venta de la nube, en una carpeta
+  // temporal propia, con la licencia de desarrollo de ese license_id y esa revisión. La revisión debe ser menor que la de
+  // la licencia del Go que pedirá el cambio (si no, la nube le respondería license_invalid, stale_revision).
+  simulator(licenseID: string, revision: number) {
+    const folder = mkdtempSync(join(tmpdir(), 'adel-nube-sim-'));
+    const installation = join(folder, 'instalacion');
+    const simulate = (args: string[]) =>
+      this.run(['sim', args[0]!, ...args.slice(1), '--carpeta', installation]);
+    try {
+      const created = this.run(['sim', 'identidad', 'crear', '--carpeta', installation]);
+      const serverID = /server_id:\s+([0-9a-f-]{36})/.exec(created)?.[1];
+      if (!serverID) throw new Error('El simulador no dio su server_id.');
+      simulate([
+        'licencia-dev',
+        '--cloud-dias',
+        '30',
+        '--licencia',
+        licenseID,
+        '--revision',
+        String(revision),
+      ]);
+      return new CloudSimulator(serverID, simulate, () =>
+        rmSync(folder, { recursive: true, force: true }),
+      );
+    } catch (error) {
+      rmSync(folder, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
   // El tamaño del registro de peticiones de la API: el punto desde el que se leen las peticiones nuevas.
   logPosition() {
     return existsSync(this.apiLog) ? statSync(this.apiLog).size : 0;
@@ -185,6 +293,33 @@ export class LocalCloud {
       });
     }
     return requests;
+  }
+}
+
+// Una instalación del simulador de la nube (LocalCloud.simulator): se conecta sola a la sucursal de su license_id y
+// después dice lo que le reporta la nube (por ejemplo, que otra computadora la reemplazó).
+export class CloudSimulator {
+  constructor(
+    readonly serverID: string,
+    private readonly simulate: (args: string[]) => string,
+    private readonly cleanup: () => void,
+  ) {}
+
+  // vincular-auto: consulta, da el aviso por aceptado y vincula sin clave.
+  linkAutomatically() {
+    const output = this.simulate(['vincular-auto', '--url', localCloudAddress]);
+    if (!output.includes('Instalación vinculada con la sucursal')) {
+      throw new Error('El simulador no se conectó a la sucursal.');
+    }
+  }
+
+  // «estado»: lo local y lo que reporta la nube (sin claves: la conexión automática no las usa).
+  status() {
+    return this.simulate(['estado']);
+  }
+
+  remove() {
+    this.cleanup();
   }
 }
 
@@ -221,4 +356,29 @@ export async function failureShot(page: Page, testInfo: TestInfo) {
 
 export function linkCodeField(page: Page): Locator {
   return page.getByTestId('cloud-link-code');
+}
+
+// La fecha que muestra la pantalla para ese instante (licenseDate de services/license.ts), en el navegador de la prueba.
+export function screenDate(page: Page, instant: string) {
+  return page.evaluate(
+    ([value, timezone]) =>
+      new Intl.DateTimeFormat('es-MX', {
+        dateStyle: 'long',
+        timeStyle: 'short',
+        timeZone: timezone,
+      }).format(new Date(value)),
+    [instant, acceptanceTimezone] as const,
+  );
+}
+
+// Si la prueba se quedó a medias con la sucursal vinculada, la desconecta por la API (solo aquí si la nube no responde).
+export async function unlinkIfLinked(control: ControlTerminal) {
+  await control.expectOK('POST', 'auth/login', admin);
+  const status = await control.request('GET', 'cloud/status');
+  if (status.status !== 200 || !(status.body as { linked?: boolean }).linked) return;
+  let result = await control.request('POST', 'cloud/unlink', { confirmed: true });
+  if (result.status !== 200) {
+    result = await control.request('POST', 'cloud/unlink', { confirmed: true, force: true });
+  }
+  expect(result.status, `POST cloud/unlink: ${JSON.stringify(result.body)}`).toBe(200);
 }

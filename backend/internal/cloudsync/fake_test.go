@@ -19,6 +19,9 @@ type memoryStore struct {
 	mutex sync.Mutex
 	state syncState
 	saves int
+	// auto es lo de la consulta de fondo (la sección «Fase B» de la 0035), que Save no toca.
+	auto      autoCheckState
+	autoSaves int
 }
 
 func (store *memoryStore) Load(context.Context) (syncState, error) {
@@ -33,6 +36,26 @@ func (store *memoryStore) Save(_ context.Context, state syncState) error {
 	store.state = state
 	store.saves++
 	return nil
+}
+
+func (store *memoryStore) LoadAutoCheck(context.Context) (autoCheckState, error) {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	return store.auto, nil
+}
+
+func (store *memoryStore) SaveAutoCheck(_ context.Context, state autoCheckState) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	store.auto = state
+	store.autoSaves++
+	return nil
+}
+
+func (store *memoryStore) getAuto() (autoCheckState, int) {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	return store.auto, store.autoSaves
 }
 
 func (store *memoryStore) get() syncState {

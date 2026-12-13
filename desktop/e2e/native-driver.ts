@@ -649,13 +649,18 @@ export async function installDriver(page: Page, options: DriverOptions = {}) {
   async function request(method: string, route: string, body?: unknown) {
     // Como Rust (main.rs y api.rs): 12 s de plazo, más en los reportes, el mantenimiento, la licencia y Reportes en
     // línea (etapa N2, CLOUD_TIMEOUT_SECONDS: Go da 150 s a cloud/*); sin respuesta, la operación falla como sin conexión.
+    // Etapa N3 (N3-D10, cloud_online de api.rs): cloud_auto_check (POST cloud/auto-check) y cloud_auto_link (POST
+    // cloud/auto-link) esperan a la nube como las demás cloud/*; cloud_auto_status (GET cloud/auto-check) solo lee lo
+    // guardado y se queda con los 12 s.
+    const cloudOnline =
+      route.startsWith('cloud/') && !(method === 'GET' && route === 'cloud/auto-check');
     const seconds = route.startsWith('reports/')
       ? 45
       : route.startsWith('maintenance/')
         ? 130
         : route.startsWith('license/')
           ? 80
-          : route.startsWith('cloud/')
+          : cloudOnline
             ? 155
             : 12;
     const response = await fetch(`${serverURL}/api/v1/${route}`, {

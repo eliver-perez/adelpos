@@ -76,6 +76,9 @@ func (service *Service) runCycle(ctx context.Context) time.Duration {
 			if err := service.engine.PurgeUnlinked(ctx); err != nil {
 				service.logger.Warn("cloud_sync_purge_failed", "reason", err.Error())
 			}
+			// Etapa N3: sin vinculación, la consulta de fondo de la conexión automática (solo tras aceptar una licencia
+			// nueva en este proceso; nunca vincula).
+			service.backgroundAutoCheck(ctx)
 			return interval
 		}
 		if engineState, err = service.engine.State(ctx); err != nil || !engineState.Linked {
@@ -97,7 +100,11 @@ func (service *Service) runCycle(ctx context.Context) time.Duration {
 	}()
 	service.clearStreamStopsOfOtherEpoch(run)
 	if run.state.StoppedCode != "" {
-		// Dejó de enviar: hace falta vincular otra vez, desconectar o la indicación de soporte.
+		// Dejó de enviar: hace falta vincular otra vez, desconectar o la indicación de soporte. Si la nube cerró la
+		// vinculación, cuenta como sin vincular para la consulta de fondo de la conexión automática (etapa N3).
+		if closedByCloud(run.state.StoppedCode) {
+			service.backgroundAutoCheck(ctx)
+		}
 		return interval
 	}
 	service.keepLinkFile(engineState)

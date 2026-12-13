@@ -1,9 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  cloudAutoTexts,
   cloudFunctionText,
   cloudNoticeLead,
   cloudNoticeRest,
+  cloudNoticeTargetLead,
+  cloudNoticeTargetParts,
+  cloudNoticeTargetText,
   cloudNoticeText,
   cloudNoticeVersion,
   cloudTexts,
@@ -98,40 +102,89 @@ describe('la clave de conexión (contrato 5.1)', () => {
 // --- El aviso -------------------------------------------------------------------------------------------------------
 
 // Cada versión publicada del aviso con su texto exacto. Go audita la versión con la aceptación (N2-D2), así que un
-// texto nuevo lleva una versión nueva: se agrega aquí su par y la versión anterior se queda como estaba.
-const publishedNotices: Record<string, string> = {
-  '1':
-    'Al conectar esta sucursal, sus datos se guardan en ADEL POS Cloud para que puedas consultar tus reportes desde ' +
-    'cualquier lugar: ventas, cobros, cortes de caja, cancelaciones, inventario, y las cuentas con el nombre, el ' +
-    'teléfono y las notas del cliente cuando se capturan, además de las indicaciones de preparación de los productos. ' +
-    'Solo tú y los usuarios que des de alta en ADEL POS Cloud pueden verlos. Puedes desconectar la sucursal cuando ' +
-    'quieras; los datos que ya subieron se conservan en la nube.',
+// texto nuevo lleva una versión nueva: se agrega aquí su par y las versiones anteriores se quedan como estaban. Desde
+// la versión 2 (etapa N3) hay dos formas: con destino (los tres botones de la conexión automática, con la cuenta y la
+// sucursal; aquí con «Cuenta — Sucursal», como en la especificación) y sin destino (la clave).
+const publishedNotices: Record<string, { withoutTarget: string; withTarget?: string }> = {
+  '1': {
+    withoutTarget:
+      'Al conectar esta sucursal, sus datos se guardan en ADEL POS Cloud para que puedas consultar tus reportes desde ' +
+      'cualquier lugar: ventas, cobros, cortes de caja, cancelaciones, inventario, y las cuentas con el nombre, el ' +
+      'teléfono y las notas del cliente cuando se capturan, además de las indicaciones de preparación de los productos. ' +
+      'Solo tú y los usuarios que des de alta en ADEL POS Cloud pueden verlos. Puedes desconectar la sucursal cuando ' +
+      'quieras; los datos que ya subieron se conservan en la nube.',
+  },
+  '2': {
+    withTarget:
+      'Vas a conectar esta computadora a Cuenta — Sucursal. Al conectarla, sus datos se guardan en ADEL POS Cloud para ' +
+      'que puedas consultar tus reportes desde cualquier lugar: ventas, cobros, cortes de caja, cancelaciones, ' +
+      'inventario, el catálogo de productos, los nombres de tus usuarios, el historial importado del sistema anterior, ' +
+      'y las cuentas con el nombre, el teléfono y las notas del cliente cuando se capturan, además de las indicaciones ' +
+      'de preparación de los productos. Solo tú y los usuarios que des de alta en ADEL POS Cloud pueden verlos. Puedes ' +
+      'desconectar la sucursal cuando quieras; los datos que ya subieron se conservan en la nube.',
+    withoutTarget:
+      'Al conectarla, sus datos se guardan en ADEL POS Cloud para que puedas consultar tus reportes desde cualquier ' +
+      'lugar: ventas, cobros, cortes de caja, cancelaciones, inventario, el catálogo de productos, los nombres de tus ' +
+      'usuarios, el historial importado del sistema anterior, y las cuentas con el nombre, el teléfono y las notas del ' +
+      'cliente cuando se capturan, además de las indicaciones de preparación de los productos. Solo tú y los usuarios ' +
+      'que des de alta en ADEL POS Cloud pueden verlos. Puedes desconectar la sucursal cuando quieras; los datos que ya ' +
+      'subieron se conservan en la nube.',
+  },
 };
 
-// El aviso de la especificación de la N2 (§1.2), sin las marcas de Markdown.
-function specificationNotice() {
-  const text = readFileSync(
-    new URL('../../../docs/etapas/ETAPA_N2_NUBE_PANTALLA.md', import.meta.url),
-    'utf8',
-  );
-  const section = text.slice(text.indexOf('### 1.2 Sin vincular'), text.indexOf('### 1.3'));
+// La cita de una especificación entre dos encabezados, sin las marcas de Markdown (negritas y cursivas).
+function specificationQuote(file: string, from: string, to: string) {
+  const text = readFileSync(new URL(`../../../docs/etapas/${file}`, import.meta.url), 'utf8');
+  const start = text.indexOf(from);
+  const section = text.slice(start, text.indexOf(to, start));
   const quote = section
     .split('\n')
     .filter((line) => line.startsWith('> '))
     .map((line) => line.slice(2))
     .join(' ');
-  return quote.replace(/\*\*/g, '').trim();
+  return quote.replace(/\*/g, '').trim();
 }
 
-describe('el aviso antes de conectar (§1.2, N2-D2)', () => {
+describe('el aviso antes de conectar (§1.2 de la N2, §3.1 de la N3, N2-D2)', () => {
   it('el texto mostrado es el publicado con su versión: cambiarlo obliga a subir la versión', () => {
     expect(cloudNoticeVersion).toMatch(/^[A-Za-z0-9._-]{1,32}$/);
-    expect(publishedNotices[cloudNoticeVersion]).toBe(cloudNoticeText);
+    const published = publishedNotices[cloudNoticeVersion];
+    expect(published?.withoutTarget).toBe(cloudNoticeText);
     expect(cloudNoticeLead + cloudNoticeRest).toBe(cloudNoticeText);
+    expect(published?.withTarget).toBe(cloudNoticeTargetText('Cuenta — Sucursal'));
   });
 
-  it('la versión 1 es el texto de la especificación, tal cual (P1)', () => {
-    expect(specificationNotice()).toBe(publishedNotices['1']);
+  it('la versión 1 es el texto de la especificación de la N2, tal cual (P1 de la N2)', () => {
+    expect(specificationQuote('ETAPA_N2_NUBE_PANTALLA.md', '### 1.2 Sin vincular', '### 1.3')).toBe(
+      publishedNotices['1']!.withoutTarget,
+    );
+  });
+
+  it('la versión 2 es el texto de la §3.1 de la N3; sin destino, sin la primera frase y lo demás igual (P1)', () => {
+    const quote = specificationQuote(
+      'ETAPA_N3_NUBE_CONEXION_AUTOMATICA.md',
+      '### 3.1 El aviso versión 2',
+      '### 3.2',
+    );
+    expect(quote).toBe(publishedNotices['2']!.withTarget);
+    const firstSentence = 'Vas a conectar esta computadora a Cuenta — Sucursal. ';
+    expect(quote.startsWith(firstSentence)).toBe(true);
+    expect(quote.slice(firstSentence.length)).toBe(publishedNotices['2']!.withoutTarget);
+  });
+
+  it('con destino nombra la cuenta y la sucursal en la primera frase, en negritas', () => {
+    const name = 'Restaurante de Pruebas — Sucursal Norte';
+    expect(cloudNoticeTargetLead(name)).toBe(
+      'Vas a conectar esta computadora a Restaurante de Pruebas — Sucursal Norte.',
+    );
+    expect(cloudNoticeTargetParts(name)).toEqual({
+      before: 'Vas a conectar esta computadora a ',
+      name,
+      after: '.',
+    });
+    expect(cloudNoticeTargetText(name)).toBe(
+      `Vas a conectar esta computadora a ${name}. ${publishedNotices['2']!.withoutTarget}`,
+    );
   });
 });
 
@@ -192,9 +245,10 @@ describe('textos de la pantalla (N2-D7)', () => {
   it('ningún texto fijo dice «época», «lote», «flujo» ni «cuarentena», ni está en inglés', () => {
     const forbidden =
       /\b(épocas?|lotes?|flujos?|cuarentenas?|epoch|batch(es)?|stream|quarantine|link_code|cloud_|sequence)\b/i;
-    for (const [key, value] of Object.entries(cloudTexts)) {
+    for (const [key, value] of [...Object.entries(cloudTexts), ...Object.entries(cloudAutoTexts)]) {
       expect(value, key).not.toMatch(forbidden);
     }
     expect(cloudNoticeText).not.toMatch(forbidden);
+    expect(cloudNoticeTargetText('Cuenta — Sucursal')).not.toMatch(forbidden);
   });
 });

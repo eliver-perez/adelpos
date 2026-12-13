@@ -10235,3 +10235,27 @@ th[aria-sort='descending'] {
 .cloud-support {
   margin-top: 24px;
 }
+/* Etapa N3 (Fase C): la conexión automática (pages/cloud/CloudAutoLink.tsx). El aviso con destino usa .cloud-privacy y
+   el aviso de la pantalla principal, .license-notice-info. */
+.cloud-auto-lines {
+  display: grid;
+  gap: 8px;
+  max-width: 880px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+/* El código de esta computadora (server_id, 36 caracteres) en un solo renglón, para compararlo con el del panel de la
+   nube (defecto D-2 de la Fase D): el dato ocupa todo el ancho y no se parte en los guiones; solo en una pantalla más
+   angosta que el código se parte donde haga falta, sin salirse. */
+.cloud-auto-server {
+  grid-template-columns: minmax(0, 1fr);
+}
+.cloud-auto-server dd {
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .cloud-auto-server dd {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}

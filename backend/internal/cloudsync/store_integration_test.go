@@ -362,3 +362,47 @@ func TestCheckpointInTheDatabase(t *testing.T) {
 	}
 	h.noFailures()
 }
+
+// Etapa N3 (N3-D8): lo de la consulta de fondo de la conexión automática (la sección «Fase B» de la 0035) se lee y se
+// escribe aparte, en su transacción corta: Save (que vincular y desconectar llaman con el estado desde cero) no lo
+// toca, y la base rechaza un «ready» sin la licencia consultada.
+func TestPostgresAutoCheckState(t *testing.T) {
+	shared := integrationPool(t)
+	ctx := context.Background()
+	pool, err := OpenPool(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	store := pgStore{pool: pool}
+	empty, err := store.LoadAutoCheck(ctx)
+	if err != nil || empty.LicenseSHA256 != "" || empty.Ready || empty.At != nil {
+		t.Fatalf("la consulta de fondo nace vacía: %+v %v", empty, err)
+	}
+	at := time.Date(2026, 12, 13, 16, 0, 0, 123456000, time.UTC)
+	sha := strings.Repeat("ab", 32)
+	if err := store.SaveAutoCheck(ctx, autoCheckState{LicenseSHA256: sha, Ready: true, At: &at}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(ctx, syncState{}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.LoadAutoCheck(ctx)
+	if err != nil || loaded.LicenseSHA256 != sha || !loaded.Ready || loaded.At == nil || !loaded.At.Equal(at) {
+		t.Fatalf("Save tocó la consulta de fondo, o no se guardó: %+v %v", loaded, err)
+	}
+	if err := store.SaveAutoCheck(ctx, autoCheckState{Ready: true}); err == nil {
+		t.Fatal("la base aceptó «ready» sin la licencia consultada")
+	}
+	loaded.Ready = false
+	if err := store.SaveAutoCheck(ctx, loaded); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := store.LoadAutoCheck(ctx); err != nil || again.Ready || again.LicenseSHA256 != sha {
+		t.Fatalf("apagar el aviso conserva la licencia: %+v %v", again, err)
+	}
+	// El estado del envío no cambió por escribir la consulta de fondo.
+	if state, err := store.Load(ctx); err != nil || state.LastContactAt != nil || state.StoppedCode != "" {
+		t.Fatalf("el estado del envío: %+v %v", state, err)
+	}
+}

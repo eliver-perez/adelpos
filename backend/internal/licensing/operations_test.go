@@ -130,6 +130,10 @@ func TestClassifyOperation(t *testing.T) {
 		{"POST", "cloud/link", RowAdministration, true},
 		{"POST", "cloud/unlink", RowAdministration, true},
 		{"POST", "cloud/new-epoch", RowAdministration, true},
+		// Etapa N3: la consulta de la conexión automática es una lectura; vincular sin clave, administración.
+		{"GET", "cloud/auto-check", RowRecords, false},
+		{"POST", "cloud/auto-check", RowRecords, false},
+		{"POST", "cloud/auto-link", RowAdministration, true},
 		// F8: la licencia, siempre y sin fecha.
 		{"POST", "license/activate", RowLicense, false},
 		{"POST", "license/import", RowLicense, false},

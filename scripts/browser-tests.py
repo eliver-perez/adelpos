@@ -31,7 +31,17 @@ LICENSE_TRUST = ROOT / "contracts/licencias/v1/fixtures/vectors.json"
 # línea» contra esa nube: se revisa que sus puertos estén libres (API 8720, proxy 8721, clúster 55720), se arranca vacía
 # una sola vez para los dos motores, Playwright recibe la carpeta en ADEL_BROWSER_CLOUD_DIR y al final queda vacía y
 # detenida, también si algo falla. Sin la variable la especificación se omite. Nunca se habla con cloud.sicrat.com.
-CLOUD_PORTS = (8720, 8721, 55720)
+# Etapa N3 (Fase D, N3-D14 a N3-D16): la nube local es la 1.1.0 (los mismos puertos más su panel en 8722), también
+# corre workflow-stagez-n3-autolink.spec.ts (la conexión automática) y el servidor compartido arranca con las dos
+# variables de prueba de test_mode: ADEL_TEST_CLOUD_ADDRESS (la dirección de loopback de la nube local, la de la
+# consulta de fondo y de default_address; sin ella, en test_mode la consulta de fondo no consulta nada) y
+# ADEL_TEST_CLOUD_AUTO_REUSE (lo que se reutiliza una consulta: 5 s en lugar de 2 min). Solo con ADEL_NUBE_LOCAL; los
+# demás servidores nunca las reciben. La especificación vacía los límites por dirección de la nube al empezar.
+CLOUD_PORTS = (8720, 8721, 8722, 55720)
+CLOUD_TEST_VARIABLES = {
+    "ADEL_TEST_CLOUD_ADDRESS": "http://127.0.0.1:8720",
+    "ADEL_TEST_CLOUD_AUTO_REUSE": "5s",
+}
 
 
 def prepare_server(port, license_url):
@@ -56,7 +66,7 @@ def prepare_server(port, license_url):
     return {"name": name, "directory": directory, "config": filename, "port": port}
 
 
-def start_server(server, license_ca):
+def start_server(server, license_ca, cloud_variables=None):
     for command in ("migrate", "prepare-setup"):
         subprocess.run(
             [str(ROOT / "bin/ad-el-pos-server"), command, "--config", str(server["config"])],
@@ -78,6 +88,10 @@ def start_server(server, license_ca):
     # test_mode, que solo se usan a mano contra los entornos de prueba reales (L1-D18; etapa N2, N2-D4).
     environment.pop("ADEL_LICENSE_ALLOW_REMOTE", None)
     environment.pop("ADEL_CLOUD_ALLOW_REMOTE", None)
+    # Etapa N3: las variables de prueba del envío solo las da este guion (al servidor compartido, con la nube local).
+    for name in CLOUD_TEST_VARIABLES:
+        environment.pop(name, None)
+    environment.update(cloud_variables or {})
     log = (server["directory"] / "server.log").open("w")
     server["log"] = log
     server["process"] = subprocess.Popen(
@@ -184,7 +198,8 @@ def run_browser(engine, cloud_folder=None):
         # El simulador va antes que los servidores: necesitan su certificado al arrancar.
         simulator = start_license_simulator(tools)
         for server in servers:
-            start_server(server, simulator["certificate"])
+            shared_with_cloud = cloud_folder is not None and server is servers[0]
+            start_server(server, simulator["certificate"], CLOUD_TEST_VARIABLES if shared_with_cloud else None)
         shared, clean, unlicensed = servers
         environment = dict(
             os.environ,
@@ -207,6 +222,8 @@ def run_browser(engine, cloud_folder=None):
         # Los servidores que arrancan las especificaciones (ADEL_BROWSER_SERVER_BINARY) heredan este entorno.
         environment.pop("ADEL_LICENSE_ALLOW_REMOTE", None)
         environment.pop("ADEL_CLOUD_ALLOW_REMOTE", None)
+        for name in CLOUD_TEST_VARIABLES:
+            environment.pop(name, None)
         # Etapa N2: la nube local solo llega por ADEL_NUBE_LOCAL (la arranca este guion).
         environment.pop("ADEL_BROWSER_CLOUD_DIR", None)
         if cloud_folder is not None:
