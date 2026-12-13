@@ -884,6 +884,28 @@ describe('los tres botones mandan la aceptación del aviso (N3-D23, N3-D5)', () 
     );
   });
 
+  it('vinculada en la nube pero sin guardarse aquí (CLOUD_LOCAL_SAVE_FAILED): «Volver a revisar» encendido', async () => {
+    replies.cloud_auto_link = rejection(
+      503,
+      'CLOUD_LOCAL_SAVE_FAILED',
+      'ADEL POS Cloud conectó la sucursal, pero esta computadora no pudo guardarlo. Inténtalo de nuevo.',
+    );
+    await renderCloud();
+    fireEvent.click(within(autoSection()).getByRole('button', { name: 'Aceptar y conectar' }));
+    await screen.findByText(
+      'ADEL POS Cloud conectó la sucursal, pero esta computadora no pudo guardarlo. Inténtalo de nuevo.',
+    );
+    await waitFor(() =>
+      expect(hint()).toBe('Presiona «Volver a revisar» para ver lo que dice ahora ADEL POS Cloud.'),
+    );
+    expect(disabled(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }))).toBe(
+      false,
+    );
+    answer({ ...alreadyLinked, recheck_wait_seconds: 0 });
+    fireEvent.click(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }));
+    await waitFor(() => expect(buttons()).toEqual(['Recuperar la conexión']));
+  });
+
   it('CLOUD_AUTO_TARGET_CHANGED: lo dice y vuelve a consultar', async () => {
     replies.cloud_auto_link = rejection(409, 'CLOUD_AUTO_TARGET_CHANGED', messages.targetChanged, {
       reason: 'target',

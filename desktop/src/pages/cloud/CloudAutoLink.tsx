@@ -236,6 +236,11 @@ export function CloudAutoLink({
         notifyError(error, cloudTexts.linkFailed);
         stale('rejected');
         return;
+      case 'CLOUD_LOCAL_SAVE_FAILED':
+        // La nube respondió (Go olvidó la consulta), pero no se pudo guardar aquí: la siguiente consulta lo dirá.
+        notifyError(error, cloudTexts.linkFailed);
+        stale('rejected');
+        return;
       default:
         notifyError(error, cloudTexts.linkFailed);
     }
