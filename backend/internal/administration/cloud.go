@@ -45,8 +45,8 @@ import (
 //
 // Como las rutas de la licencia en línea, la red va **después de confirmar** la transacción de la petición
 // (completeDeferred): la red nunca retiene una conexión de la base ni un candado. La auditoría (cloud.linked,
-// cloud.link_failed, cloud.unlinked, cloud.unlink_failed, cloud.new_epoch y cloud.new_epoch_failed) va en una
-// transacción corta aparte, correcta o no, y nunca lleva la clave de conexión. Los textos de los rechazos de la nube son su «message» (ya en español para mostrarse,
+// cloud.link_failed, cloud.unlinked, cloud.unlink_failed, cloud.new_epoch, cloud.new_epoch_failed y, desde la etapa N3,
+// cloud.replacement_requested) va en una transacción corta aparte, correcta o no, y nunca lleva la clave de conexión. Los textos de los rechazos de la nube son su «message» (ya en español para mostrarse,
 // contrato 7.1).
 
 // cloudManagePermission es «Administrar Reportes en línea» (migración 0033, sección «Fase E»).
