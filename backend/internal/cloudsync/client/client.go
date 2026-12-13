@@ -1,5 +1,6 @@
-// Package client es el cliente HTTP del contrato de ADEL POS Cloud v1.1.0 (contracts/nube/v1; guía de integración,
-// secciones 1.2, 1 bis, 3, 8 y 9). Etapa N1, Fase E; la conexión automática, etapa N3, Fase A.
+// Package client es el cliente HTTP del contrato de ADEL POS Cloud v1.1.1 (contracts/nube/v1; guía de integración,
+// secciones 1.2, 1 bis, 3, 8 y 9). Etapa N1, Fase E; la conexión automática, etapa N3, Fase A; el identificador de la
+// sucursal (expected_branch_id), etapa N3.1.
 //
 // Hace cada llamada como la pide el contrato, y nada más:
 //
@@ -371,7 +372,7 @@ func (client *Client) AutoLinkCheck(ctx context.Context, licenseJWS string) (*Au
 	var response AutoLinkCheckResponse
 	err := client.withChallengeRetry(func() error {
 		response = AutoLinkCheckResponse{}
-		return client.autoLinkOnce(ctx, routeAutoCheck, contract.AutoLinkCheckMessage, licenseJWS, &response)
+		return client.autoLinkOnce(ctx, routeAutoCheck, contract.AutoLinkCheckMessage, licenseJWS, "", &response)
 	})
 	if err != nil {
 		return nil, err
@@ -384,30 +385,40 @@ func (client *Client) AutoLinkCheck(ctx context.Context, licenseJWS string) (*Au
 }
 
 // AutoLink vincula sin clave con POST /links/auto (sección 5 bis.7): como AutoLinkCheck, con su propio desafío y el
-// mensaje ADELPOS-CLOUD-V1-AUTOLINK. Responde como Link (sección 5.6). Los rechazos son *APIError (entre ellos
-// replacement_pending_approval, con el que la nube guarda la solicitud de reemplazo). Solo se llama cuando una persona
-// ya aceptó el aviso: el cliente no lo comprueba (lo hacen la ruta y cloudsync).
-func (client *Client) AutoLink(ctx context.Context, licenseJWS string) (*LinkResponse, error) {
+// mensaje ADELPOS-CLOUD-V1-AUTOLINK. Responde como Link (sección 5.6), con branch_id en «link» desde la versión 1.1.1.
+// Los rechazos son *APIError (entre ellos replacement_pending_approval, con el que la nube guarda la solicitud de
+// reemplazo, y branch_mismatch). Solo se llama cuando una persona ya aceptó el aviso: el cliente no lo comprueba (lo
+// hacen la ruta y cloudsync).
+//
+// expectedBranchID es el branch_id de la consulta cuyo destino aceptó la persona (versión 1.1.1, sección 5 bis.3; etapa
+// N3.1): va en el cuerpo como expected_branch_id, fuera del mensaje firmado, y la nube responde 409 branch_mismatch, sin
+// escribir nada, si la sucursal de la licencia ya es otra. Vacío no se manda (una consulta de una nube 1.1.0). Si no es
+// un UUID en minúsculas, no se llama a la nube.
+func (client *Client) AutoLink(ctx context.Context, licenseJWS string, expectedBranchID string) (*AutoLinkResponse, error) {
 	if licenseJWS == "" || len(licenseJWS) > contract.MaxLicenseJWSBytes {
 		return nil, errors.New("la licencia no se puede presentar")
 	}
-	var response LinkResponse
+	if expectedBranchID != "" && !contract.IsUUID(expectedBranchID) {
+		return nil, errors.New("el identificador de la sucursal no tiene la forma del contrato")
+	}
+	var response AutoLinkResponse
 	err := client.withChallengeRetry(func() error {
-		return client.autoLinkOnce(ctx, routeAutoLink, contract.AutoLinkMessage, licenseJWS, &response)
+		return client.autoLinkOnce(ctx, routeAutoLink, contract.AutoLinkMessage, licenseJWS, expectedBranchID, &response)
 	})
 	if err != nil {
 		return nil, err
 	}
-	if !contract.IsUUID(response.Link.LinkID) {
+	if !contract.IsUUID(response.Link.LinkID) || (response.Link.BranchID != "" && !contract.IsUUID(response.Link.BranchID)) {
 		return nil, &TransportError{Reason: ReasonInvalidResponse}
 	}
 	return &response, nil
 }
 
 // autoLinkOnce hace un intento de una de las dos rutas de la conexión automática: desafío «link», el mensaje de esa
-// ruta (build), la firma del gestor y el cuerpo de POST /links sin «link_code» (sección 5 bis.3).
+// ruta (build), la firma del gestor y el cuerpo de POST /links sin «link_code» (sección 5 bis.3), con
+// expected_branch_id si no está vacío (solo la vinculación lo manda; no entra en el mensaje firmado).
 func (client *Client) autoLinkOnce(ctx context.Context, route string, build func(contract.AutoLinkProof) ([]byte, error),
-	licenseJWS string, into any) error {
+	licenseJWS string, expectedBranchID string, into any) error {
 	if client.problem != nil {
 		return client.problem
 	}
@@ -437,7 +448,7 @@ func (client *Client) autoLinkOnce(ctx context.Context, route string, build func
 	if err != nil {
 		return &SignatureError{Err: err}
 	}
-	body, err := json.Marshal(map[string]string{
+	fields := map[string]string{
 		"server_id":               signature.ServerID,
 		"installation_public_key": signature.PublicKey,
 		"license_jws":             licenseJWS,
@@ -445,7 +456,11 @@ func (client *Client) autoLinkOnce(ctx context.Context, route string, build func
 		"pos_time":                posTime,
 		"challenge_id":            challenge.ChallengeID,
 		"proof":                   signature.Signature,
-	})
+	}
+	if expectedBranchID != "" {
+		fields["expected_branch_id"] = expectedBranchID
+	}
+	body, err := json.Marshal(fields)
 	if err != nil {
 		return err
 	}

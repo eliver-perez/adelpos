@@ -120,7 +120,12 @@ const texts = {
 interface AutoCheck {
   state: string;
   message: string;
-  target: { account_name: string; branch_name: string; replaces_installation: boolean } | null;
+  target: {
+    branch_id?: string;
+    account_name: string;
+    branch_name: string;
+    replaces_installation: boolean;
+  } | null;
   replacement: { status: string; requested_at: string | null; decided_at: string | null } | null;
   link_code: boolean;
   intent: string | null;
@@ -494,11 +499,13 @@ test.describe('Reportes en línea: la conexión automática contra la nube local
         {},
       )) as unknown as AutoCheck;
       expect(check.state).toBe('ready');
+      // Etapa N3.1: el destino de la consulta, con su branch_id (Go confirma el destino por él).
+      expect(check.target?.branch_id).toBe(target.branch);
       await control.expectOK('POST', 'cloud/auto-link', {
         intent: 'connect',
         notice_accepted: true,
         notice_version: '2',
-        target: { account_name: target.accountName, branch_name: target.branchName },
+        target: check.target,
       });
       expect(cloud.branchListing(target.branch)).toMatch(
         new RegExp(`Vinculación:\\s+instalación ${serverID},`),

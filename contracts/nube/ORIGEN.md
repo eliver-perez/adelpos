@@ -6,13 +6,16 @@ con la integración, el error está en la integración o se propone una versión
 están en `.prettierignore` y `.editorconfig` para que ninguna herramienta las toque.
 
 - **Repositorio**: `https://github.com/eliver-perez/adelpos-cloud`
-- **Etiqueta**: `v1.1.0` (objeto de la etiqueta `0637a9b62e326aa72317e8682e587d152fbe40cb`)
-- **Commit**: `01a39b761fea6fea00285164991a99ab4fc1b784` («Etapa 3, cierre: contrato v1 definitivo y programa 1.1.0»)
-- **Copiado**: 12/12/2026, en la etapa N3 (la copia anterior, `v1.0.0` del 07/12/2026 en la etapa N1, quedó reemplazada
-  completa: cambiaron 17 archivos de `contracts/v1/` y la guía; ninguno se agregó ni se borró).
+- **Etiqueta**: `v1.1.1` (objeto de la etiqueta `032b8042e3ed502583f8f8ebadc5320d1c70f050`)
+- **Commit**: `be5509b94830fe3e7134178f4a92ca1e2641e2e6` («Contrato v1.1.1: el identificador de la sucursal en la conexión
+  automática»)
+- **Copiado**: 13/12/2026, en la etapa N3.1 (la copia anterior, `v1.1.0` del 12/12/2026 en la etapa N3, quedó
+  reemplazada completa: cambiaron 12 archivos de `contracts/v1/` y la guía; ninguno se agregó ni se borró; solo agregan
+  `branch_id`, `expected_branch_id` y `branch_mismatch`, y los mensajes firmados y `auto_link_proofs` no cambian). La
+  etiqueta `v1.1.0` sigue en `01a39b761fea6fea00285164991a99ab4fc1b784`.
 - **Origen de cada archivo**: `contracts/v1/…` del repositorio pasa a `contracts/nube/v1/…`, y
   `docs/INTEGRACION_ADEL_POS.md` pasa a `docs/nube/INTEGRACION.md`.
-- **Contrato**: versión `1.1.0`, SHA-256 `2404c17374c9f78f48757bbb4b6e88a7f77b4723b27e86688fa3c2d7fb502dfe`.
+- **Contrato**: versión `1.1.1`, SHA-256 `431519116899bde24acb97e002a16d277e62d30d7360e3d2396428be44588efb`.
 
 Los enlaces de la guía a `../contracts/v1/…` y a `referencia/…` son los del repositorio de origen; en AD-EL POS el
 contrato está en [`contracts/nube/v1/`](v1/README.md).
@@ -33,10 +36,10 @@ env GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go test -C contracts/nube/v1/refer
 
 | Archivo                                                                   | Bytes  | SHA-256                                                            |
 | ------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------ |
-| `contracts/nube/v1/CAMBIOS.md`                                            | 38509  | `085d3e154be95708f0c37a8cc410a2a2475998b4cd1486ac5eb9dee938886ecd` |
-| `contracts/nube/v1/CONTRATO_NUBE_ADEL_POS.md`                             | 138334 | `2404c17374c9f78f48757bbb4b6e88a7f77b4723b27e86688fa3c2d7fb502dfe` |
-| `contracts/nube/v1/README.md`                                             | 8919   | `a609decd1775d719c1a6f89dd1ba41126cb8022c140ced869fd579f8024734dc` |
-| `contracts/nube/v1/fixtures/vectors.json`                                 | 534841 | `dd87b38cf0c69439ebb033edde965e0fbafe39a0c6b4631b1d54807d389f2a7e` |
+| `contracts/nube/v1/CAMBIOS.md`                                            | 42970  | `cb05a8cfa55983b21eac56f28ae69bcc50e116a57af2b6d2933b1cfc2bdc8f38` |
+| `contracts/nube/v1/CONTRATO_NUBE_ADEL_POS.md`                             | 143473 | `431519116899bde24acb97e002a16d277e62d30d7360e3d2396428be44588efb` |
+| `contracts/nube/v1/README.md`                                             | 8965   | `680e2d62d8e22306b7dfcb4b3d9646fe4a927cc467e38f876742e90024302cc0` |
+| `contracts/nube/v1/fixtures/vectors.json`                                 | 534841 | `e109437741ff22d3fb9fa7c4bc4def1e1cb6c1691859036077fdba887c3eac84` |
 | `contracts/nube/v1/generate-fixtures/cases.go`                            | 36291  | `f113ef8bed3217cc557472ab27b369adaac81b8e7bc1d55e6f285ef5eb81f160` |
 | `contracts/nube/v1/generate-fixtures/examples.go`                         | 25681  | `53d4a2d7babb0f0a6542e59dfe3c42756535c6628c0d071b4ddef849bce5d466` |
 | `contracts/nube/v1/generate-fixtures/go.mod`                              | 159    | `9320fa39fcbb9c10bd71a6749a0d7bd743f5ce5444157028d1d6da48397154eb` |
@@ -45,16 +48,16 @@ env GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go test -C contracts/nube/v1/refer
 | `contracts/nube/v1/generate-fixtures/main.go`                             | 6648   | `d5c73a765e3842fb7fb9562aa065b7aba339a6974a4758375af7f02c8063e67e` |
 | `contracts/nube/v1/generate-fixtures/scenarios.go`                        | 70665  | `b42899cbf92853c30b871cd83331c494442977c314b733b45f0012031ae1914a` |
 | `contracts/nube/v1/generate-fixtures/signatures.go`                       | 25182  | `ff7100af633dfad0de54aa95e6e6c25cfe75f147960bfef0ed4e3d20246e9b8d` |
-| `contracts/nube/v1/openapi.yaml`                                          | 85421  | `2546135b8526848028812cec09365b7ce97688406f058a81423a622557347efb` |
+| `contracts/nube/v1/openapi.yaml`                                          | 91111  | `865de56d48b7cb23763659f0b022febd8f888d55c036c443a51f600071161e91` |
 | `contracts/nube/v1/reference/batch.go`                                    | 14839  | `dd06ba43552513a2c478e3f854a2795ab21ac0361f7a1c1fbb475f4129cffbbd` |
-| `contracts/nube/v1/reference/client.go`                                   | 24186  | `961cb023dff5545e5d6de8fef6c9b7ec142ec050ba1dbd8c3b7f92e8e6bc4ce6` |
+| `contracts/nube/v1/reference/client.go`                                   | 26350  | `1c72ab9e364722a84c47c9337502e8781761fa0efe5410e3049a75ab6ddfc68b` |
 | `contracts/nube/v1/reference/client_test.go`                              | 4743   | `bfecc7888866bb3d1e266a23dc9895914c776658c5bb7c22b9f6e99f3c1c4c46` |
 | `contracts/nube/v1/reference/clock.go`                                    | 1081   | `17fdb85e5cb8d16eddc818ac8844c5e1c58c30b350d4367109218be2d387cb0b` |
 | `contracts/nube/v1/reference/contract_doc_test.go`                        | 14119  | `026d489c8bf87ea70fc2bdb31a08553bfb3b74f2e558b23bec1c8c5a992282ab` |
 | `contracts/nube/v1/reference/decimal.go`                                  | 2225   | `16ddea539a7f6ad005a7c44541ae9afe7ce8593bb3a03e6cd98efc97a8864c27` |
-| `contracts/nube/v1/reference/doc.go`                                      | 1128   | `7e7fdb51ae13fb48ef7b88aa52acf8607a394bffdd536a142b05fb216b68c8b9` |
+| `contracts/nube/v1/reference/doc.go`                                      | 1128   | `395e4410b257f9f87e5f38464a26ff024e31ad1337c1dcaad1daf736b962b5bf` |
 | `contracts/nube/v1/reference/encoding.go`                                 | 5471   | `e5bd563f9b988878d31a56a55fa4d74998e86a597ba474c2faa7d25333db8633` |
-| `contracts/nube/v1/reference/errors.go`                                   | 13139  | `48db41f83b820a976212480f3cc4c2dd551b41b243c0cf0587ab8e7ee7187d01` |
+| `contracts/nube/v1/reference/errors.go`                                   | 13551  | `b37f1dd059152c501f441c75568d09b153ccc68bd02a2c40586ea2a83eb2d155` |
 | `contracts/nube/v1/reference/go.mod`                                      | 47     | `8ea590de84765f7164da3dbb4f8c06f30e1b980c3b9b887ba13c4a08cf0b9d63` |
 | `contracts/nube/v1/reference/linkcode.go`                                 | 3749   | `b6fc278b98a6f40f634ca23ebabcc1df6546852d159710511627ad3c721c870f` |
 | `contracts/nube/v1/reference/messages.go`                                 | 7290   | `d133acb393bb199d31cfcc1beaf1ab8210b7215c91f67757606f5512534b248c` |
@@ -65,8 +68,8 @@ env GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go test -C contracts/nube/v1/refer
 | `contracts/nube/v1/reference/vectors_test.go`                             | 32300  | `8352a7a3875cc86ee306cb97580d9bc3c47964a14178fb11973d900b66852123` |
 | `contracts/nube/v1/schemas/annex-columns.json`                            | 90146  | `28e88f50a6fb28cd10c297dc1e79720c922994246e0d19f08f2d1dae0c2a470d` |
 | `contracts/nube/v1/schemas/batch.schema.json`                             | 6618   | `25ebc0788cfa9240be7459a27b4284de85d08f66584442998a327d710c6d0855` |
-| `contracts/nube/v1/schemas/error.schema.json`                             | 15600  | `27a1bc09de07035cb18f29a68bb47c7c1b8d1f6ec67a7439f7c39c47f9b9f68a` |
-| `contracts/nube/v1/schemas/record-types.json`                             | 109231 | `5f933d4d252fc12e7a2a92c1775e52137873fe5cc4d74ee10ceb694a094ccc1c` |
+| `contracts/nube/v1/schemas/error.schema.json`                             | 15631  | `c136a792d85e9ec1254ed07ecbc7fec63f80274dfcf464cd94a62e3fc8b5b04b` |
+| `contracts/nube/v1/schemas/record-types.json`                             | 109231 | `7ec0740b2bf404b3279ce5d3886ef2b624eb622e8e59077c935d1b2e3f42e54a` |
 | `contracts/nube/v1/schemas/record.schema.json`                            | 555    | `00089733ed4d8ea8b7151af7e61d4de033883828acfd063084392862fc5865db` |
 | `contracts/nube/v1/schemas/records/account_adjustment_voids.schema.json`  | 2253   | `858f70cc9056e30999e793eb062429428b442da14a5fc96abfec5edb6d8a03a0` |
 | `contracts/nube/v1/schemas/records/account_adjustments.schema.json`       | 3606   | `59f9e2b807efad3e962cfed3ce106d626114de499a6c8f85205de9c718d2bab1` |
@@ -123,6 +126,6 @@ env GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go test -C contracts/nube/v1/refer
 | `contracts/nube/v1/schemas/records/takeaway_deliveries.schema.json`       | 1979   | `0574319a03acc585ada326af4ae68cf9bf0f79c2c9a6e5fdaca0b226905f1225` |
 | `contracts/nube/v1/schemas/records/unit_cancellation.schema.json`         | 5257   | `ef29801caae852f2f44f6cb18225fb032ae06f7f246b25942175991aeffcc2dc` |
 | `contracts/nube/v1/schemas/records/users.schema.json`                     | 2170   | `280c9c3bd4b56392f38b74c30e676dffb7a8a319fdfeaae8eebc40246717a7d9` |
-| `contracts/nube/v1/schemas/requests.schema.json`                          | 7464   | `a32551219caf591dff2de8c0d69deed97cc7115fda407ee62679e5ae39b5afcd` |
-| `contracts/nube/v1/schemas/responses.schema.json`                         | 27330  | `6567a781b60cdfee72b6384cb25534e26df163f0d505c5db9b11d5261da08bb1` |
-| `docs/nube/INTEGRACION.md`                                                | 115537 | `8d5e3af1f900f9b22037bf0aef82b1bc9f904a4716c42cf85bffa1f44a4fc012` |
+| `contracts/nube/v1/schemas/requests.schema.json`                          | 9649   | `ef97e26958d45af8e0097d95084e452cc96edcff809641788ca1553fc5be9c0d` |
+| `contracts/nube/v1/schemas/responses.schema.json`                         | 29821  | `f5f1adc0e3c1759ecfc8f52e7ca34f50d606890375c996e6015709c3e06793c2` |
+| `docs/nube/INTEGRACION.md`                                                | 119320 | `52cf7baad6d1c394f1725d960485d797dc43021e7620c1e84e26c7cc089a9d6e` |

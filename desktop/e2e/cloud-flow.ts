@@ -33,6 +33,9 @@ import { acceptanceTimezone } from './native-driver';
 // rechazar una solicitud de reemplazo por la API del panel (como el propietario), suspender o reactivar la sucursal
 // (por SQL) y la cuenta, vaciar los límites por dirección (api-reiniciar) y el simulador de punto de venta de la nube
 // como «la otra computadora» (CloudSimulator). La conexión automática no usa clave: ninguna de estas órdenes la imprime.
+//
+// Etapa N3.1: la nube local es ADEL POS Cloud 1.1.1 (los mismos puertos), con dos órdenes más para confirmar el destino
+// por el branch_id: renombrar la sucursal (por SQL) y cambiar la licencia registrada en una sucursal.
 
 export const localCloudAddress = 'http://127.0.0.1:8720';
 
@@ -190,6 +193,17 @@ export class LocalCloud {
       '--estado',
       enabled ? 'encendida' : 'apagada',
     ]);
+  }
+
+  // Etapa N3.1: el nombre de la sucursal cambia y su branch_id no (por SQL, como las pruebas de la nube 1.1.1).
+  renameBranch(branch: string, name: string) {
+    this.run(['sucursal-renombrar', '--sucursal', branch, '--nombre', name]);
+  }
+
+  // Etapa N3.1: el license_id registrado en la sucursal (adelcloud admin sucursal-licencia). Mover una licencia a otra
+  // sucursal es quitársela a la suya (con otro license_id) y registrarla en la otra.
+  setBranchLicense(branch: string, licenseID: string) {
+    this.run(['admin', 'sucursal-licencia', '--sucursal', branch, '--licencia', licenseID]);
   }
 
   // Las solicitudes de reemplazo abiertas de la sucursal (pendientes o aprobadas sin vencer; una rechazada ya no sale),

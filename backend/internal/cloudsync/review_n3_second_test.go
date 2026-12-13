@@ -72,7 +72,7 @@ func TestRevisionN3R7LinkingTurnIsReleasedAndNeverBlocksTheCycle(t *testing.T) {
 		}
 		return nil
 	})
-	input := AutoLinkInput{Intent: AutoIntentConnect, AccountName: autoAccount, BranchName: autoBranch}
+	input := h.autoInput(AutoIntentConnect)
 	hung := make(chan error, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

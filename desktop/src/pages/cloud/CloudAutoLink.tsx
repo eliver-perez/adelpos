@@ -38,6 +38,9 @@ import { CloudLinkForm } from './CloudLinkForm';
 // - «Buscar actualización» de la licencia solo con «Administrar la licencia» (N3-D19);
 // - con installation_linked_elsewhere, «Desconectar» la otra vinculación en la nube (N3-D13);
 // - la clave como alternativa donde Go la ofrece (`link_code`), con el aviso sin destino (CloudLinkForm).
+// - etapa N3.1: el botón manda el `branch_id` de la consulta que se muestra; con CLOUD_AUTO_TARGET_CHANGED por
+//   `branch_mismatch` (la sucursal de la licencia cambió), vuelve a consultar, muestra el destino nuevo con su aviso y
+//   una línea que lo dice; nunca vuelve a conectar sola: la persona presiona el botón otra vez.
 
 // Lo que pasó después de la consulta que se muestra: ya no es lo último de la nube y «Volver a revisar» consulta
 // enseguida (Go olvida lo guardado después de una respuesta de la nube, de desconectar o de aceptar otra licencia).
@@ -63,6 +66,11 @@ function retryAfterSeconds(error: APIError) {
 
 function cloudCode(error: APIError) {
   const value = (error.details as { cloud_code?: unknown } | undefined)?.cloud_code;
+  return typeof value === 'string' ? value : '';
+}
+
+function changeReason(error: APIError) {
+  const value = (error.details as { reason?: unknown } | undefined)?.reason;
   return typeof value === 'string' ? value : '';
 }
 
@@ -100,6 +108,8 @@ export function CloudAutoLink({
   const [blockedUntil, setBlockedUntil] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [showKey, setShowKey] = useState(false);
+  // Etapa N3.1: la consulta a la vista es la de después de un branch_mismatch (el destino cambió).
+  const [branchChanged, setBranchChanged] = useState(false);
   const mounted = useRef(true);
   const address = useRef('');
   const { confirm, dialog } = useConfirmDialog();
@@ -119,6 +129,7 @@ export function CloudAutoLink({
       setCheck(next);
       setProblem('');
       setAfter(null);
+      setBranchChanged(false);
       setNow(at);
       setWaitUntil(at + seconds * 1000);
       if (!next.link_code) setShowKey(false);
@@ -190,6 +201,7 @@ export function CloudAutoLink({
   async function link() {
     if (!check?.intent || !check.target || busy || checking) return;
     setBusy('link');
+    setBranchChanged(false);
     try {
       const linked = await autoLinkCloud(
         check.address || address.current,
@@ -212,9 +224,12 @@ export function CloudAutoLink({
     }
     switch (error.code) {
       case 'CLOUD_AUTO_TARGET_CHANGED':
-        // Lo que dice la nube cambió desde la consulta que vio la persona: se vuelve a consultar.
+        // Lo que dice la nube cambió desde la consulta que vio la persona: se vuelve a consultar. Con branch_mismatch
+        // (etapa N3.1), la sucursal de la licencia es otra: la consulta nueva muestra el destino nuevo con su aviso y la
+        // línea que lo dice; no se conecta hasta que la persona presione el botón otra vez.
         notifyWarning(error.message);
         await consult();
+        if (mounted.current && changeReason(error) === 'branch_mismatch') setBranchChanged(true);
         return;
       case 'CLOUD_ALREADY_LINKED':
         notifyError(error, cloudTexts.linkFailed);
@@ -362,6 +377,7 @@ export function CloudAutoLink({
         data-state={check?.state}
       >
         <h2 id={`${id}-title`}>{cloudAutoTexts.title}</h2>
+        {branchChanged && view.action && <Notice>{cloudAutoTexts.branchChanged}</Notice>}
         <div className="cloud-auto-lines" data-testid="cloud-auto-lines">
           {view.lines.map((line, index) => (
             <p key={index}>

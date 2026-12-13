@@ -1,5 +1,5 @@
 // Package cloudtest es una nube simulada para las pruebas automáticas del envío a ADEL POS Cloud (etapa N1, Fase E): un
-// httptest.Server en loopback que habla el contrato v1.1.0 lo suficiente para probar el cliente, el trabajo de envío y
+// httptest.Server en loopback que habla el contrato v1.1.1 lo suficiente para probar el cliente, el trabajo de envío y
 // las rutas, y que **comprueba cada firma** como la nube (contrato, secciones 4, 5.3, 5.4, 5 bis.4, 5 bis.5, 6.2 y 6.3):
 // el desafío de un solo uso, de su propósito y de su par, el mensaje armado con lo que de verdad llegó (host, método,
 // ruta, compresión, hora y el SHA-256 del cuerpo tal como viajó; en la conexión automática, el prefijo de **esa** ruta)
@@ -8,7 +8,8 @@
 //
 // Cada ruta responde lo normal (vincular, la conexión automática con su sucursal, estado, licencia, lotes en orden y
 // desvincular), y una prueba puede cambiar la respuesta con Hook (un error del contrato, una respuesta sin su forma,
-// una espera…). Solo lo importan archivos de prueba: fuera de una prueba (testing.Testing) no arma nada. Nunca habla
+// una espera…). Desde la etapa N3.1 la sucursal de la conexión automática tiene su branch_id (contrato 1.1.1), y la nube
+// simulada puede hacerse pasar por una 1.1.0 (SetWithoutBranchID). Solo lo importan archivos de prueba: fuera de una prueba (testing.Testing) no arma nada. Nunca habla
 // con cloud.sicrat.com.
 package cloudtest
 
@@ -109,7 +110,10 @@ type Options struct {
 
 // link es la vinculación de un par.
 type link struct {
-	id           string
+	id string
+	// branchID es la sucursal de la conexión automática a la que pertenece (vacío en las vinculaciones con la clave, que
+	// se reconocen por sus nombres).
+	branchID     string
 	branch       string
 	account      string
 	linkedAt     time.Time
@@ -151,11 +155,18 @@ type Server struct {
 	checkpoints func(*contract.Batch) []Checkpoint
 	// auto es la sucursal de la conexión automática (nil: no existe, branch_not_ready).
 	auto *autoBranch
+	// withoutBranchID hace pasar la nube por una 1.1.0 (etapa N3.1): ni la consulta ni la vinculación traen branch_id, y
+	// expected_branch_id se ignora. ignoreExpected solo lo ignora (una nube que no hace la comprobación 6 bis): sirve para
+	// probar que AD-EL POS no adopta un 200 con otra sucursal.
+	withoutBranchID bool
+	ignoreExpected  bool
 }
 
 // autoBranch es la sucursal registrada con el license_id de la instalación (contrato 5 bis.1), con su bandera
 // «Conexión automática» (5 bis.9) y las solicitudes de reemplazo de cada par (5 bis.8).
 type autoBranch struct {
+	// id es su branch_id (contrato 1.1.1): cambia al mover la licencia a otra sucursal (SetAutoBranch), no al renombrarla.
+	id        string
 	account   string
 	branch    string
 	enabled   bool
@@ -316,19 +327,70 @@ func (server *Server) Unlink(serverID, reason string) {
 	if current, found := server.links[serverID]; found {
 		current.unlinked = true
 		current.unlinkReason = reason
-		if server.auto != nil && (reason == "by_admin" || reason == "by_owner") && current.branch == server.auto.branch &&
-			current.account == server.auto.account {
+		if server.auto != nil && (reason == "by_admin" || reason == "by_owner") && server.inAutoBranchLocked(current) {
 			server.auto.enabled = false
 		}
 	}
 }
 
 // SetAutoBranch crea la sucursal de la conexión automática con su cuenta y su nombre, con la bandera encendida, sin
-// suspender y sin solicitudes (como la crea el propietario, contrato 5 bis.1 y 5 bis.9).
+// suspender y sin solicitudes (como la crea el propietario, contrato 5 bis.1 y 5 bis.9). Es una sucursal nueva, con su
+// propio branch_id: llamarla otra vez es mover la licencia a otra sucursal, aunque tenga los mismos nombres.
 func (server *Server) SetAutoBranch(account, branch string) {
 	server.mutex.Lock()
 	defer server.mutex.Unlock()
-	server.auto = &autoBranch{account: account, branch: branch, enabled: true, requests: map[string]*replacementRecord{}}
+	server.auto = &autoBranch{id: newUUID(), account: account, branch: branch, enabled: true,
+		requests: map[string]*replacementRecord{}}
+}
+
+// RenameAutoBranch cambia el nombre de la cuenta y el de la sucursal de la conexión automática sin cambiar su branch_id
+// (el propietario la renombra): las vinculaciones de esa sucursal responden con los nombres nuevos.
+func (server *Server) RenameAutoBranch(account, branch string) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	for _, current := range server.links {
+		if current.branchID != "" && current.branchID == server.auto.id {
+			current.account, current.branch = account, branch
+		}
+	}
+	server.auto.account, server.auto.branch = account, branch
+}
+
+// AutoBranchID es el branch_id de la sucursal de la conexión automática («» si no existe).
+func (server *Server) AutoBranchID() string {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	if server.auto == nil {
+		return ""
+	}
+	return server.auto.id
+}
+
+// SetWithoutBranchID hace pasar la nube por una 1.1.0 (sin branch_id ni la comprobación 6 bis) o la vuelve a la 1.1.1.
+func (server *Server) SetWithoutBranchID(without bool) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.withoutBranchID = without
+}
+
+// SetIgnoreExpectedBranch hace que la vinculación ignore expected_branch_id (sin la comprobación 6 bis), pero siga
+// respondiendo el branch_id de la sucursal en la consulta y en el 200.
+func (server *Server) SetIgnoreExpectedBranch(ignore bool) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.ignoreExpected = ignore
+}
+
+// inAutoBranchLocked dice si una vinculación es de la sucursal de la conexión automática: por su branch_id, o por los
+// nombres si se hizo con la clave (con el mutex tomado).
+func (server *Server) inAutoBranchLocked(current *link) bool {
+	if server.auto == nil {
+		return false
+	}
+	if current.branchID != "" {
+		return current.branchID == server.auto.id
+	}
+	return current.branch == server.auto.branch && current.account == server.auto.account
 }
 
 // SetAutoLinkEnabled enciende o apaga la bandera «Conexión automática» de la sucursal (debe existir).
@@ -349,7 +411,8 @@ func (server *Server) SetBranchSuspended(suspended bool) {
 func (server *Server) LinkOther(serverID string) {
 	server.mutex.Lock()
 	defer server.mutex.Unlock()
-	server.links[serverID] = &link{id: newUUID(), branch: server.auto.branch, account: server.auto.account, linkedAt: time.Now()}
+	server.links[serverID] = &link{id: newUUID(), branchID: server.auto.id, branch: server.auto.branch,
+		account: server.auto.account, linkedAt: time.Now()}
 }
 
 // DecideReplacement aprueba o rechaza la solicitud de reemplazo de un par, como el propietario en el panel (5 bis.8).
@@ -660,11 +723,12 @@ var autoMessages = map[string]string{
 	"replacement_pending_approval":  "Esta sucursal ya está conectada desde otra computadora. Pedimos la aprobación del administrador para cambiarla; intenta de nuevo cuando la apruebe o usa una clave de conexión.",
 	"check_replacement_none":        "Esta sucursal ya está conectada desde otra computadora. Puedes pedirle al administrador que conecte esta en su lugar, o usar una clave de conexión.",
 	"check_replacement_pending":     "Ya pediste conectar esta computadora en lugar de la otra. Espera la aprobación del administrador o usa una clave de conexión.",
+	"branch_mismatch":               "La sucursal cambió desde que revisaste. Vuelve a revisar antes de conectar.",
 }
 
 var autoStatus = map[string]int{
 	"cloud_inactive": 403, "account_suspended": 403, "branch_not_ready": 404, "auto_link_disabled": 409,
-	"installation_linked_elsewhere": 409, "replacement_pending_approval": 409,
+	"installation_linked_elsewhere": 409, "replacement_pending_approval": 409, "branch_mismatch": 409,
 }
 
 // serveAuto verifica una petición de la conexión automática (secciones 5 bis.3 a 5 bis.5: el cuerpo de vincular sin
@@ -680,6 +744,8 @@ func (server *Server) serveAuto(writer http.ResponseWriter, request *http.Reques
 		ChallengeID string  `json:"challenge_id"`
 		Proof       string  `json:"proof"`
 		LinkCode    *string `json:"link_code"`
+		// ExpectedBranchID es opcional y solo lo lee la vinculación (contrato 1.1.1, 5 bis.3): ausente o null es lo mismo.
+		ExpectedBranchID json.RawMessage `json:"expected_branch_id"`
 	}
 	if json.Unmarshal(raw, &input) != nil || request.Header.Get(HeaderSignature) != "" ||
 		request.Header.Get("Content-Type") != "application/json" {
@@ -691,6 +757,14 @@ func (server *Server) serveAuto(writer http.ResponseWriter, request *http.Reques
 		strings.Count(input.LicenseJWS, ".") != 2 || !contract.ValidAppVersion(input.AppVersion) {
 		server.fail(writer, request, ErrorReply(400, "invalid_request", false, map[string]any{"field": "body"}), route+": formato")
 		return
+	}
+	expected := ""
+	if route == RouteAutoLink && len(input.ExpectedBranchID) > 0 && string(input.ExpectedBranchID) != "null" {
+		if json.Unmarshal(input.ExpectedBranchID, &expected) != nil || !contract.IsUUID(expected) {
+			server.fail(writer, request, ErrorReply(400, "invalid_request", false,
+				map[string]any{"field": "expected_branch_id"}), route+": expected_branch_id")
+			return
+		}
 	}
 	record, ok := server.consume(input.ChallengeID, "link", input.ServerID, input.PublicKey)
 	if !ok {
@@ -717,13 +791,14 @@ func (server *Server) serveAuto(writer http.ResponseWriter, request *http.Reques
 		if route == RouteAutoCheck {
 			return server.autoCheckLocked(input.ServerID)
 		}
-		return server.autoLinkLocked(input.ServerID, input.LicenseJWS)
+		return server.autoLinkLocked(input.ServerID, input.LicenseJWS, expected)
 	})
 }
 
-// autoDecisionLocked decide como la nube (comprobaciones 5 a 9 de 5 bis.5): el resultado, el código del rechazo y la
-// vinculación de la otra computadora que se reemplazaría (con un reemplazo aprobado).
-func (server *Server) autoDecisionLocked(serverID string) (result string, code string, other *link) {
+// autoDecisionLocked decide como la nube (comprobaciones 5 a 9 de 5 bis.5, con la 6 bis de la 1.1.1 si la vinculación
+// trae expected): el resultado, el código del rechazo y la vinculación de la otra computadora que se reemplazaría (con
+// un reemplazo aprobado).
+func (server *Server) autoDecisionLocked(serverID string, expected string) (result string, code string, other *link) {
 	if !server.cloudOK {
 		return "rejected", "cloud_inactive", nil
 	}
@@ -734,9 +809,12 @@ func (server *Server) autoDecisionLocked(serverID string) (result string, code s
 	if branch.suspended {
 		return "rejected", "account_suspended", nil
 	}
+	if expected != "" && !server.withoutBranchID && !server.ignoreExpected && expected != branch.id {
+		return "rejected", "branch_mismatch", nil
+	}
 	own, found := server.links[serverID]
 	ownActive := found && !own.unlinked
-	if ownActive && own.branch == branch.branch && own.account == branch.account {
+	if ownActive && server.inAutoBranchLocked(own) {
 		return "already_linked", "", nil
 	}
 	if !branch.enabled {
@@ -746,7 +824,7 @@ func (server *Server) autoDecisionLocked(serverID string) (result string, code s
 		return "rejected", "installation_linked_elsewhere", nil
 	}
 	for id, current := range server.links {
-		if id != serverID && !current.unlinked && current.branch == branch.branch && current.account == branch.account {
+		if id != serverID && !current.unlinked && server.inAutoBranchLocked(current) {
 			if request := branch.requests[serverID]; request != nil && request.status == "approved" {
 				return "ready", "", current
 			}
@@ -757,12 +835,16 @@ func (server *Server) autoDecisionLocked(serverID string) (result string, code s
 }
 
 func (server *Server) autoTargetLocked(replaces bool) map[string]any {
-	return map[string]any{"account_name": server.auto.account, "branch_name": server.auto.branch, "replaces_installation": replaces}
+	target := map[string]any{"account_name": server.auto.account, "branch_name": server.auto.branch, "replaces_installation": replaces}
+	if !server.withoutBranchID {
+		target["branch_id"] = server.auto.id
+	}
+	return target
 }
 
 // autoCheckLocked es la respuesta 200 de la consulta (5 bis.6).
 func (server *Server) autoCheckLocked(serverID string) *Reply {
-	result, code, other := server.autoDecisionLocked(serverID)
+	result, code, other := server.autoDecisionLocked(serverID, "")
 	body := map[string]any{"result": result, "link": nil, "error": nil, "server_time": contract.FormatInstant(time.Now())}
 	body["cloud"] = server.commonLocked(&link{})["cloud"]
 	switch {
@@ -790,9 +872,10 @@ func (server *Server) autoCheckLocked(serverID string) *Reply {
 	return jsonReply(200, body)
 }
 
-// autoLinkLocked vincula como 5 bis.7, o rechaza; con replacement_pending_approval guarda la solicitud (5 bis.8).
-func (server *Server) autoLinkLocked(serverID, licenseJWS string) *Reply {
-	result, code, other := server.autoDecisionLocked(serverID)
+// autoLinkLocked vincula como 5 bis.7, o rechaza; con replacement_pending_approval guarda la solicitud (5 bis.8). Con
+// branch_mismatch no escribe nada (5 bis.5). El 200 trae el branch_id de la sucursal (1.1.1).
+func (server *Server) autoLinkLocked(serverID, licenseJWS, expected string) *Reply {
+	result, code, other := server.autoDecisionLocked(serverID, expected)
 	if result == "rejected" {
 		if code == "replacement_pending_approval" {
 			if request := server.auto.requests[serverID]; request == nil || request.status != "pending" {
@@ -811,11 +894,20 @@ func (server *Server) autoLinkLocked(serverID, licenseJWS string) *Reply {
 			other.unlinkReason = "replaced"
 		}
 		delete(server.auto.requests, serverID)
-		current = &link{id: newUUID(), branch: server.auto.branch, account: server.auto.account, linkedAt: time.Now()}
+		current = &link{id: newUUID(), branchID: server.auto.id, branch: server.auto.branch, account: server.auto.account,
+			linkedAt: time.Now()}
 		server.links[serverID] = current
 	}
 	server.licenses = append(server.licenses, licenseJWS)
-	return jsonReply(200, server.commonLocked(current))
+	body := server.commonLocked(current)
+	if !server.withoutBranchID {
+		branchID := current.branchID
+		if branchID == "" {
+			branchID = server.auto.id
+		}
+		body["link"].(map[string]any)["branch_id"] = branchID
+	}
+	return jsonReply(200, body)
 }
 
 func mustJSON(value any) string {

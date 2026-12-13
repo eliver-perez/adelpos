@@ -563,6 +563,12 @@ export function startCloudOver() {
 // (`intent`); la pantalla solo elige los textos y los botones de cada estado. La consulta se pide solo al abrir la
 // pantalla sin vincular y con «Volver a revisar» (y otra vez si Go responde CLOUD_AUTO_TARGET_CHANGED), nunca en la
 // relectura de 30 s (§2.1 y N3-D20).
+//
+// Etapa N3.1 (contrato 1.1.1; docs/etapas/ETAPA_N3_1_NUBE_BRANCH_ID.md §2): el destino se identifica por el `branch_id`
+// de la consulta. Los tres botones mandan el de la consulta que se muestra, y Go lo manda a la nube como
+// `expected_branch_id`; con el mismo `branch_id` y otro nombre se conecta con el nombre nuevo. Si la sucursal de la
+// licencia cambió, Go responde CLOUD_AUTO_TARGET_CHANGED con `reason: 'branch_mismatch'`: la pantalla vuelve a consultar,
+// muestra el destino nuevo con su aviso y no conecta hasta que la persona vuelva a presionar el botón.
 
 export type CloudAutoState =
   | 'ready'
@@ -585,8 +591,10 @@ export type CloudAutoState =
 
 export type CloudAutoIntent = 'connect' | 'recover' | 'replace';
 
-// El destino: la cuenta y la sucursal a las que quedaría conectada (`link` de la consulta de la nube).
+// El destino: la cuenta y la sucursal a las que quedaría conectada (`link` de la consulta de la nube). `branch_id` es el
+// identificador de la sucursal (contrato 1.1.1); no viene con una nube 1.1.0.
 export interface CloudAutoTarget {
+  branch_id?: string;
   account_name: string;
   branch_name: string;
   replaces_installation?: boolean;
@@ -692,6 +700,9 @@ export const cloudAutoTexts = {
     'Presiona «Volver a revisar» para consultar otra vez con la licencia actualizada.',
   afterUnlinked:
     'Esta computadora ya no está conectada a la otra sucursal. Presiona «Volver a revisar» para conectarla aquí.',
+  // Etapa N3.1: después de branch_mismatch, la consulta nueva ya está a la vista; hay que aceptar otra vez.
+  branchChanged:
+    'La sucursal cambió desde que revisaste. Revisa a dónde se conectará esta computadora antes de aceptar.',
   // «Desconectar» con installation_linked_elsewhere (N3-D13): solo en la nube; aquí no había nada conectado.
   unlinkElsewhereTitle: 'Desconectar esta computadora',
   unlinkedElsewhere: 'Esta computadora se desconectó de la otra sucursal en ADEL POS Cloud.',
@@ -931,7 +942,8 @@ export function checkCloudAuto(address: string) {
 }
 
 // autoLinkCloud es cualquiera de los tres botones: siempre con el aviso aceptado y su versión, la intención y el destino
-// que vio la persona (N3-D5, N3-D23). Responde el estado local, como linkCloud.
+// que vio la persona (N3-D5, N3-D23), con el `branch_id` de esa consulta (etapa N3.1; sin él solo si la nube no lo dio).
+// Responde el estado local, como linkCloud.
 export function autoLinkCloud(address: string, intent: CloudAutoIntent, target: CloudAutoTarget) {
   return api<CloudStatus>('cloud_auto_link', {
     body: {
@@ -939,7 +951,11 @@ export function autoLinkCloud(address: string, intent: CloudAutoIntent, target: 
       intent,
       notice_accepted: true,
       notice_version: cloudNoticeVersion,
-      target: { account_name: target.account_name, branch_name: target.branch_name },
+      target: {
+        ...(target.branch_id ? { branch_id: target.branch_id } : {}),
+        account_name: target.account_name,
+        branch_name: target.branch_name,
+      },
     },
   });
 }
