@@ -2438,3 +2438,219 @@ A: `paso1-aviso-pantalla-principal`, `paso1-lista-para-conectar`; `paso2-antes-d
   `transferred` a las 15:01:20 y del texto del panel; lo confirma el propietario.
 - El número exacto de `GET /api/health` y `GET /status` a la nube.
 - La pantalla en WebKit (solo Chromium).
+
+## Fase F · Regresión completa (13/12/2026)
+
+Árbol `$SP/wt-f`, rama `etapa-n3-f`, commit **`f542fb01`** (`etapa-n3-merge` con todas las fases y las correcciones de
+las dos revisiones, el avance de la Fase E y el commit de la versión: servidor **0.22.0**, esquema **35**). La regresión
+corrió **una sola vez sobre ese commit exacto** y no cambió código, pruebas ni documentos: ningún commit propio, el árbol
+quedó limpio (`git status` vacío al terminar). Registros en `$SP/logs-f/`; guiones en `$SP/f-scripts/`
+(`s1-contratos.sh`, `s2-formato.sh`, `s3-go-unit.sh`, `s4-go-int.sh`, `s4-count-int.sh`, `s5-s6.sh`, `s7-pw.sh`,
+`s8-e2e.sh` y `pw-resumen.py`). Integración con `$SP/iso.sh` y la etiqueta `f` (bases `adel_pos_test_f_*` en el clúster
+aislado 55499); Playwright con el arnés `$SP/pw-iso.py --nube <motor> f` (Go compartido 8611, limpio 8612, sin activar
+8613, simulador de licencias 8614, vista previa 8615, bases `adel_pos_test_n3d_*`, y la nube local 1.1.0 de
+`$SP/nube-local`: API 8720, proxy 8721, panel 8722, clúster 55720); la prueba contra la nube local, Go en 8730, 8731
+(«limpio») y 8732 («automatica»), licencias en 8739 (loopback sin nadie), bases `adel_pos_test_ff_*`.
+
+### Qué se hizo
+
+| Commit    | Archivos | Qué                                                                                                    |
+| --------- | -------- | ------------------------------------------------------------------------------------------------------ |
+| (ninguno) | —        | Solo se corrieron las suites sobre `f542fb01` y se registraron sus resultados (fuera del repositorio). |
+
+El commit de la versión (`f542fb01`, «etapa N3 fase F: versión 0.22.0») lo dejó el coordinador: 8 archivos
+(`config/product.json`, `metadata.json`, `desktop/src/generated/product.json`, `package.json`, `tauri.conf.json`,
+`Cargo.toml`, `package-lock.json` y `Cargo.lock`), 9 líneas; `schema_version` 35. `sync-metadata.mjs --check` lo da por
+coherente (abajo).
+
+### Decisiones
+
+- **N3-F-D1 · Ningún cambio, ni siquiera de pruebas.** El encargo lo prohíbe; no hubo fallas que pidieran otra cosa.
+- **N3-F-D2 · La etiqueta `f` en los dos motores y los registros apartados por motor.** La orden del encargo usa la
+  misma etiqueta (`pw-iso.py --nube <motor> f`) y `pw-iso.py` escribe `pw-f.json` y `pw-f-*.log`: `s7-pw.sh` los movió a
+  `$SP/logs-f/pw-<motor>/` al terminar cada motor (con la salida, las condiciones y una copia de
+  `.local/browser-artifacts/<motor>` del árbol), para que WebKit no pisara los de Chromium.
+- **N3-F-D3 · El orden.** Contratos, formato, Go unitarias, el `.pkg` y el escritorio primero (09:09–09:14, ≈ 5 min, cada
+  uno solo); después la integración **en paralelo** con Chromium (como la N2); el conteo de la integración (`go test
+-list`, sin base, 71 s) entre Chromium y WebKit, para no cargar a WebKit; WebKit **sola**; la prueba contra la nube
+  local **sola** al final.
+- **N3-F-D4 · Cómo se buscó `sicrat`.** `grep -rIl sicrat` (archivos de texto) en `$SP/logs-f/`, `$SP/tmp-f-e2e/`,
+  `$SP/tmp-f/` y `$SP/tmp-d-pw/` (la carpeta de trabajo de `pw-iso.py`). Los binarios compilados de `f542fb01`
+  (`$SP/tmp-f-e2e/bin/`) se revisaron aparte con `strings`: traen las direcciones por omisión de la compilación de
+  desarrollo (`https://cloud.sicrat.com` y `https://licensing.sicrat.com`), lo esperado y no una llamada (el `grep -r` de
+  macOS no las encuentra en el binario; `strings` sí).
+- **N3-F-D5 · La nube local, en cero antes de la prueba contra ella.** `s8-e2e.sh`, como el `e2e.sh` de la N2, la
+  arranca y la vacía (`iniciar`, `reiniciar-base --si`) y además pone en cero los límites por dirección
+  (`api-reiniciar`, N3-D15), revisa que no exista `$SP/nube-local.en-uso` y que 8720–8722, 55720, 8730–8732 y 8739 estén
+  libres, crea el marcador «fase F» y lo borra al terminar. Contraseña de `adel_app`: `ADEL_E2E_APP_PASSWORD` (la del
+  clúster aislado). `s7-pw.sh` hace lo mismo con el marcador alrededor de cada motor.
+
+### Condiciones
+
+- Todo dentro de `caffeinate -di`, del **13/12/2026 09:09 al 10:30 de Monterrey** (la hora local de la Mac): uno global
+  (`caffeinate -di -t 21600`, 09:09–10:29, detenido al terminar) y cada suite envuelta además en el suyo.
+- **La corriente**: al empezar (09:08:51), **con batería**, 72 % y descargando. `pmset -g log` muestra el cargador
+  conectado a las **09:11:15** («Using AC (Charge: 71)», `chimeOnAttach`), durante la suite de Go, y **ningún regreso a la
+  batería** después. `pmset -g batt`: 09:14:10, 72 % cargando; 09:44:45 (a la mitad, fin de Chromium), 96 %; 10:18:05,
+  100 %; **10:28:42 (al terminar), «AC Power», 100 %**. Contratos y formato (09:09–09:10) corrieron con batería; todo lo
+  demás, con corriente.
+- **El sueño**: ningún «Sleep», «Wake» ni «DarkWake» en `pmset -g log` desde las 09:00 (el último, un «Wake» a las
+  08:13:40, antes de empezar).
+- **La pantalla**, desbloqueada (`ioreg -n Root -d1 -a` sin `CGSSessionScreenIsLocked`) al empezar y al terminar
+  Chromium, y al empezar (09:48:15) y al terminar (10:18:05) WebKit, y a las 10:00 y 10:30.
+- **A la vez**: solo la integración (09:14–09:47) con Playwright Chromium (09:14–09:45). WebKit (09:48–10:18) y la prueba
+  contra la nube local (10:18–10:28), cada una sola.
+- **Ningún servidor real.** Los Go temporales de Playwright tenían `test_mode: true` y `license_server_url` =
+  `https://127.0.0.1:8614` (el simulador `license-test`); el arnés quita `ADEL_LICENSE_ALLOW_REMOTE`,
+  `ADEL_CLOUD_ALLOW_REMOTE` y las `ADEL_TEST_CLOUD_*` heredadas, y solo el Go compartido recibe
+  `ADEL_TEST_CLOUD_ADDRESS=http://127.0.0.1:8720` y `ADEL_TEST_CLOUD_AUTO_REUSE=5s` (N3-D14); `s7-pw.sh` y `s8-e2e.sh`
+  quitan además esas variables antes de llamar. El Go de la prueba contra la nube local, `test_mode` con licencias en
+  8739 (nadie escucha). `grep -rIl sicrat` en `$SP/logs-f/` (todas las suites, los seis Go temporales de Playwright, el
+  simulador, el registro de la API de la nube local de cada corrida) y en `$SP/tmp-f-e2e/` y `$SP/tmp-f/`: **ninguna
+  coincidencia**; en `$SP/tmp-d-pw/`, solo la caché de transformación de Playwright de `desktop/e2e/cloud-flow.ts` (el
+  comentario «Nunca se habla con cloud.sicrat.com…», 2 versiones del archivo: código, no una llamada). Tampoco
+  `cloud_remote_allowed` ni `ALLOW_REMOTE=1` en los registros, ni ninguna `CLD-` en `$SP/logs-f/`, `$SP/tmp-f-e2e/` ni en
+  `nube-local/registros/`.
+- No se tocó 55432, 8181, 8443, el servicio, `/Library/Application Support/AD-EL POS`, 55710, `cloud.sicrat.com`,
+  `licensing.sicrat.com` ni `~/.adel-pos-dev/licencias-prueba.txt`. No se lanzaron subagentes.
+- **Al terminar**: **0 bases `adel_pos_test_*`** en 55499 (ni `f_*`, ni `ff_*`, ni `n3*`; también había 0 al empezar);
+  8611–8615, 8720–8722, 8730–8732, 8739 y 55720 **libres**; la nube local **vacía y detenida** («Base adelcloud_local
+  vacía y migrada», «Nube local detenida»; `nube.sh estado`: clúster, API y panel detenidos); `$SP/nube-local.en-uso` no
+  existe; el árbol sin cambios; md5 de los 25 `docs/etapas/*.md` igual antes, después del formato y al terminar.
+
+### Resultados
+
+| Suite                                                                                                                                                                                                                          | Motor     | Pruebas                                                                                                                                                                                                                    | Resultado                                                                                                                                                                                           | Tiempo                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `contracts/nube/ORIGEN.md` y `contracts/licencias/ORIGEN.md` (la orden `sed … \| shasum -a 256 -c` de cada uno; la nube en `v1.1.0`, `01a39b76…`)                                                                              | —         | 93 + 57 archivos                                                                                                                                                                                                           | **93 OK y 57 OK**                                                                                                                                                                                   | < 1 s                                             |
+| Referencia de la nube (`go test -C contracts/nube/v1/reference -count=1 ./...`, `GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off`)                                                                                                   | Go        | 1 paquete, **32** de primer nivel                                                                                                                                                                                          | **ok** (0,4 s de prueba)                                                                                                                                                                            | 3 s                                               |
+| Verificador de licencias (`go run -C contracts/licencias/v1/verify . ../fixtures/vectors.json`)                                                                                                                                | Go        | 20 licencias, 17 negativos, 10 de revisión, 13 estados, 4 posesión, 3 `.licreq`; V1.1: 8 + 10 licencias, 6 negativos de funciones, 39 evaluaciones, 21 casos v1.0.0, 1 desbloqueo válido, 23 de desbloqueo, 1 de reintento | **OK**                                                                                                                                                                                              | < 1 s                                             |
+| `format` (no cambió nada: `git status` vacío antes y después), `format-check` (`check-legacy-data`, Prettier, `gofmt`, `cargo fmt`) y `sync-metadata.mjs --check`                                                              | —         | —                                                                                                                                                                                                                          | **Aprobados**; «Metadatos coherentes»; md5 de los 25 `docs/etapas/*.md` igual                                                                                                                       | 28 s, 26 s y < 1 s                                |
+| Go: `go vet ./...` y `-tags=integration`; `go test -race -count=1 ./...`; `GOOS=windows GOARCH=amd64` build, vet y vet `integration`; `TestProductionBuildFailsWithoutProductionKeys` (-v)                                     | Go        | 45 paquetes con pruebas, **754** de primer nivel                                                                                                                                                                           | **Aprobados**, 0 hallazgos (vet sin salida), 0 fallas; la compilación de producción sigue fallando solo por las llaves (PASS, 1,16 s)                                                               | 4 + 5 s, 40 s, 4 + 2 + 5 s, 13 s                  |
+| Integración `database` (con `TestStageN2Upgrade` y `TestStageN3Upgrade`), `administration`, `catalog`, `operations`                                                                                                            | Go + PG   | 33, 52, 38 y 45 (2 omitidas)                                                                                                                                                                                               | aprobados                                                                                                                                                                                           | 54, 345, 31 y 964 s                               |
+| Integración `payments`, `reports` (2 omitidas), `designer`, `identity`, `apicontract`, `backupschedule`                                                                                                                        | Go + PG   | 39, 37, 6, 9, 6 y 24                                                                                                                                                                                                       | aprobados                                                                                                                                                                                           | 4, 151, 26, 22, 57 y 12 s                         |
+| Integración `reports/operational` (**09:40:03–09:40:49 de Monterrey**, fuera de la franja de 00:00 a 05:00)                                                                                                                    | Go + PG   | 2 (1 omitida: medición)                                                                                                                                                                                                    | **aprobado**: `TestOperationalReports` con sus 16 subpruebas                                                                                                                                        | 46 s                                              |
+| Integración `cmd/ad-el-pos-server` (con `TestServiceHostOnMacOS`), `discovery` (1 omitida: mDNS), `legacyimport` (1 omitida: medición), `licensing`, `licenseseats`                                                            | Go + PG   | 13, 8, 30, 107 y 10                                                                                                                                                                                                        | aprobados                                                                                                                                                                                           | 68, 6, 17, 28 y 7 s                               |
+| Integración `cloudsync/contract`, `cloudsync/records`, `cloudsync/engine` (1 omitida: medición), `cloudsync`                                                                                                                   | Go + PG   | 29, 5, 20 y 66                                                                                                                                                                                                             | aprobados (`TestOutboxExactWithConcurrentWriters`: 3119 confirmadas, 334 deshechas, 2 choques; ninguna escritura esperó al envío)                                                                   | 8, 15, 57 y 35 s                                  |
+| **Integración: los 20 paquetes de la tupla** de `scripts/database.py`, uno por invocación de `$SP/iso.sh $SP/wt-f f <paquete> -count=1` (`-race -tags=integration -p 1`)                                                       | Go + PG   | **579** de primer nivel (571 aprobadas, 8 omitidas)                                                                                                                                                                        | **20/20 a la primera**, 0 fallas                                                                                                                                                                    | 32,5 min (09:14–09:47)                            |
+| `scripts/macos-pkg/test-scripts.sh` (destino falso en `$SP/tmp-f`, sin root)                                                                                                                                                   | —         | 31 comprobaciones                                                                                                                                                                                                          | **31 ok**, 0 fallas («Scripts del instalador: todo correcto»)                                                                                                                                       | 3 s                                               |
+| `tsc --noEmit` y `npm run build`                                                                                                                                                                                               | Node      | —                                                                                                                                                                                                                          | aprobados (solo el aviso de siempre de los trozos de más de 500 kB)                                                                                                                                 | 11 s y 11 s                                       |
+| **Vitest** (`npm test`)                                                                                                                                                                                                        | Node      | **119** archivos, **1196** pruebas                                                                                                                                                                                         | **0 fallas**                                                                                                                                                                                        | 19 s                                              |
+| `cargo test --locked --offline` y `cargo fmt --check` (`CARGO_TARGET_DIR=$SP/cache/target-f`, compilación nueva)                                                                                                               | Rust      | 125 aprobadas, 4 ignoradas                                                                                                                                                                                                 | **0 fallas**; `fmt` sin salida                                                                                                                                                                      | 34 s y < 1 s                                      |
+| **Playwright, suite completa sin filtros** (`pw-iso.py --nube chromium f`: Go compartido, limpio y sin activar, el simulador y la nube local)                                                                                  | Chromium  | **69** (52 especificaciones)                                                                                                                                                                                               | **69/69 a la primera** (0 omitidas, 0 frágiles); `workflow-stagez-n2-cloud` 50,7 s y las 6 de `workflow-stagez-n3-autolink` (5,8 + 12,6 + 15,2 + 2,1 + 8,5 + 6,9 s) aprobadas; `m1-unions` aprobada | 30,2 min (09:14:35–09:44:45; Playwright 29,7 min) |
+| **Playwright, suite completa**, lo mismo (`--nube webkit f`)                                                                                                                                                                   | WebKit    | **69** (52 especificaciones)                                                                                                                                                                                               | **69/69 a la primera**; `n2-cloud` 51,4 s y las 6 de `n3-autolink` (6,1 + 12,7 + 15,5 + 2,1 + 8,5 + 7,0 s) aprobadas                                                                                | 29,8 min (09:48:15–10:18:05; Playwright 29,6 min) |
+| **Prueba contra la nube local 1.1.0** (`scripts/nube-local-e2e.py`, escenarios `vincular,dia,respaldo,historial,latencia,atraso,desvincular,automatica`, `--atraso-cuentas 1500`, binarios `go build -trimpath` de `f542fb01`) | Go + nube | 8 escenarios                                                                                                                                                                                                               | **«PRUEBA CONTRA LA NUBE LOCAL: TODO BIEN»**                                                                                                                                                        | 10,0 min (10:18:20–10:28:22)                      |
+
+Los números de pruebas de Go son las de primer nivel que lista `go test -list` con las mismas banderas (`-race`, y
+`-tags=integration` en la integración); las subpruebas no se cuentan. Las 8 omitidas son las opcionales de siempre: las
+mediciones (`TestOperationalVolume`, `TestReportsVolumeMeasurement`, `TestStage9HLegacyReportsVolume`,
+`TestLegacyImportVolume`, `TestStageN1TriggerCost` y `TestLongPauseBoundedMemory`), la impresora física
+(`TestControlledCUPSPrinter`) y la búsqueda mDNS en vivo (`TestHoldAnnouncementForLiveSearch`).
+
+**Contra la Fase E de la N2**: Go unitarias 719 → **754**, integración 545 → **579**, Vitest 118/1144 → **119/1196**,
+cargo 125 → **125**, Playwright 63 → **69** (51 → 52 especificaciones), la referencia de la nube 30 → **32**. Lo nuevo
+corrió y aprobó a la primera; nada de antes se rompió. La N2 tuvo una falla frágil de Playwright
+(`workflow-stagez-m1-unions` en Chromium con la integración a la vez); esta vez aprobó en los dos motores.
+
+**La prueba contra la nube local** (solo datos sintéticos) dio los mismos conteos que en la N1 y la N2 —1152 registros
+vigentes después del día, 1153 después de restaurar el respaldo (11 marcados, 2 épocas), 2022 con el historial
+sintético (8 años que cuadran) y 10 712 después del atraso de 1500 cuentas—, cortes `match` (1, 2, 3 y 2), cuarentena 0 y
+columnas descartadas 0 en cada escenario; vincular rechazó el otro entorno (`CLOUD_OTHER_ENVIRONMENT`) sin gastar la
+clave, carga inicial en 2,2 s; nube caída o cortada, al día en 30,8 s (lenta 19,0 s, colgada 31,7 s); lote repetido
+`duplicate`; desvincular detuvo el envío (`installation_unlinked`, 0 lotes después). Venta medida (mediana / p95 / máximo,
+ms, sin otra suite a la vez): normal 28,5 / 37,8 / 81,9 (150), colgada 28,2 / 35,1 / 45,4, caída 27,9 / 53,0 / 58,7, lenta
+27,7 / 41,0 / 59,8 y cortada 27,8 / 46,8 / 91,0 (30 cada una): ninguna venta falló. Atraso: 1500 cuentas en 43,2 s con la
+nube caída, al día 50,8 s después de volver (7879 registros en 3 lotes `live`; memoria 51 664 → pico 112 912 KiB).
+**`automatica`** (lo nuevo de la N3): sin sucursal, `branch_not_ready` (con la clave); con la sucursal, `ready` →
+«Aceptar y conectar» → una vinculación activa con `method: auto`, al día en 1,1 s; `already_linked` → «Recuperar la
+conexión» con la misma vinculación; bandera apagada `auto_link_disabled` (con la clave); cuenta y sucursal suspendidas
+`account_suspended` (sin la clave); reemplazo: `replacement_pending` → `replacement_rejected` → otra vez →
+`ready_replacing` → conectar, y la otra (el simulador) `installation_unlinked`. Ese servidor hizo 14 consultas
+(`links/auto/check`: 6 sin rechazo, 2 `branch_not_ready`, 1 `auto_link_disabled`, 2 `account_suspended`, 3
+`replacement_pending_approval`) y 5 `POST /links/auto` (3 `200`, 2 `409 replacement_pending_approval`), lo mismo que en
+las correcciones de Go. La API de la nube local anotó 226 peticiones en toda la corrida (92 desafíos, 45 lotes, 44
+`health`, 19 `status`, 15 `links/auto/check`, 6 `links/auto`, 2 `links`, 2 `unlink` y 1 `license`; las de más en
+`links/auto*` son del simulador). En Playwright, la API anotó 150 peticiones por motor (21 `links/auto/check` y 7
+`links/auto` en cada uno).
+
+### Fallas y su causa
+
+- **Ninguna.** Todas las suites aprobaron a la primera; no hubo nada que repetir.
+- **Observación (no es falla, ya pasaba en la N2): el orden real de Playwright.** `workflow-zz-test-data` corre
+  **antes** que `workflow-stagez-n2-cloud` y `workflow-stagez-n3-autolink` (en los dos motores: la prueba 62 es
+  `zz-test-data`, la 63 `n2-cloud` y las 64–69 `n3-autolink`), aunque la Fase 0 (§6) dice «antes de
+  `workflow-zz-test-data`». Causa: las dos especificaciones de la nube tienen `test.use({ screenshot: 'off' })`
+  (`workflow-stagez-n2-cloud.spec.ts:58`, `workflow-stagez-n3-autolink.spec.ts:64`), una opción de trabajador que les da otra
+  configuración de trabajador; por lo visto, Playwright con un solo trabajador lo reutiliza para todas las de la
+  configuración por omisión y deja al final las de otra. En la N2 pasó igual
+  (`pw-e-chromium.out` y `pw-e-webkit.out`, líneas 92–93). Las dos aprueban en ese orden, así que no depende de él.
+  **Propuesta (opcional, del coordinador)**: corregir el texto de la Fase 0 (corren al final, después de
+  `workflow-zz-test-data`); no hace falta cambiar las pruebas.
+
+### No comprobado
+
+- **El `.pkg` 0.22.0** no se compiló aquí (lo arma el coordinador): solo sus scripts con destino falso.
+- **El lector del sistema anterior con Docker real** (`internal/legacyread`, `ADEL_TEST_DOCKER=1`): no está en la tupla
+  de `scripts/database.py` y no se corrió (la N3 no toca el lector).
+- **Android**: no es de esta regresión (la N3 no cambia `android/`, `android-core/` ni `cocina/`).
+- Las mediciones opcionales, la impresora física y la búsqueda mDNS en vivo (arriba).
+- **Windows de verdad**: solo `GOOS=windows` build, vet y vet `integration`; ni el escritorio ni Playwright en Windows.
+- `./scripts/dev.sh sync --check` **no comprueba** (`dev.sh sync` ignora `--check` y escribe): la comprobación fue
+  `node scripts/sync-metadata.mjs --check`.
+- La nube real: no es de esta fase (la Fase E la probó con el propietario).
+
+### Para el coordinador
+
+1. **Todo aprobó a la primera sobre `f542fb01`** (0.22.0, esquema 35): contratos, formato, Go (754), integración 20/20
+   (579), `.pkg` scripts (31), `tsc`/build, Vitest (1196), cargo (125), Playwright 69/69 en Chromium y en WebKit, y la
+   prueba contra la nube local con `automatica`. Sin fallas frágiles ni reales.
+2. Una observación sin efecto: el orden real de `n2-cloud`/`n3-autolink` frente a `zz-test-data` (arriba).
+3. La nube local quedó **vacía y detenida**; 0 bases de prueba en 55499; puertos libres; el marcador borrado.
+4. Sigue el `.pkg` 0.22.0 (Fase 0 §8): no se armó aquí.
+
+## `.pkg` 0.22.0 (coordinador, 13/12/2026)
+
+- **Cómo**: `./scripts/dev.sh build-macos-pkg` sobre una copia exacta (`git archive`) de `f542fb01`, con los mismos
+  2 440 archivos del commit. Corrió en `$SP/build-n3/`, dentro de `caffeinate -di`, y tardó 123 s.
+- **Resultado**: `desktop/src-tauri/target/release/bundle/macos-pkg/AD-EL POS_0.22.0.pkg`, de **24 649 009 bytes**, con
+  SHA-256 `722f6b90294232282fef53714ba1d2c7dc34fa7ac065b3184ef1438a45b7e87d`.
+- **Comprobado** con `pkgutil --expand-full`:
+  - el servidor y la aplicación son 0.22.0;
+  - la firma ad hoc pasa `codesign --verify --deep --strict`;
+  - no lleva `*.pem`, `*.key`, `*.lic`, `*.licreq`, `*.unlock`, `*.adelmig`, `vectors.json`, `identity/`,
+    `license-test`, `cloud-link.json` ni archivos de prueba;
+  - `scan.py` no encontró ninguno de los 4 códigos de licencia en los 20 archivos del paquete expandido ni en el `.pkg`;
+  - las únicas `CLD-` del servidor son el formato de ejemplo de dos mensajes de error («CLD-XXXX-…»);
+  - el servidor lleva `https://cloud.sicrat.com` una vez y `go version -m` no muestra `-tags`: es la compilación de
+    desarrollo, como en la N2.
+- `ADEL_TEST_CLOUD_ADDRESS` y `ADEL_TEST_CLOUD_AUTO_REUSE` solo actúan con `test_mode`, y la dirección solo si es
+  loopback. Lo cubren las pruebas de la Fase B y de la revisión, que aprobaron en la regresión.
+- **Al instalarlo**: la instalación real tiene la aplicación 0.18.0 (esquema 31). El `host` respalda la base
+  (`…-antes-de-migrar.dump`) y aplica de una vez la 0032 a la 0035; la 0035 solo agrega tres columnas a
+  `app.cloud_state`. Desde entonces son inmutables. La sucursal no se conecta sola: ver «Para conectar la Mac real».
+- **Lo instala el propietario** (parada: contraseña de administrador).
+
+## Cierre de la etapa (coordinador, 13/12/2026)
+
+- **Lo que quedó en los servidores de prueba** después de la Fase E:
+  - En ADEL POS Cloud, cuenta «AD-EL POS desarrollo», sucursal «Pruebas»: sin computadora conectada, con «Conexión
+    automática» encendida y la cuenta activa. Guarda los datos sintéticos de la N2 y de las computadoras A y B, y las dos
+    solicitudes de reemplazo.
+  - En el servidor de licencias, «La fondita» quedó liberada (revisión 7), con una transferencia usada.
+  - El propietario decide si borra la cuenta, si atiende las alertas y si le quita `cloud` a la licencia.
+- **En esta Mac**:
+  - Las bases de A y B se borraron; las identidades se quedan en `~/.adel-pos-dev/instancias-n3/{a,b}`.
+  - Los registros y las capturas de la Fase E están en `~/.adel-pos-dev/instancias-n3/respaldo-coordinador/fase-e/`.
+  - La nube local quedó vacía y detenida.
+  - El clúster aislado 55499 se detiene al terminar.
+- **Una corrección al texto de la Fase 0, §6**: decía que las especificaciones de la nube corren antes de
+  `workflow-zz-test-data`. En realidad corren después, en los dos motores, porque `test.use({ screenshot: 'off' })`
+  les da otra configuración de trabajador. No cambia ninguna prueba: aprueban en ese orden, igual que en la N2.
+- **Para conectar la Mac real**, después de instalar el `.pkg` 0.22.0:
+  1. que la licencia traiga Reportes en línea (`cloud`);
+  2. que en el panel de ADEL POS Cloud una sucursal tenga esa licencia;
+  3. que esa sucursal tenga «Conexión automática» encendida;
+  4. en Configuración › Reportes en línea, aceptar el aviso con el destino.
+
+  Si la sucursal no admite la conexión automática, se usa la clave `CLD-…`, como en la N2
+  ([REPORTES_EN_LINEA.md](REPORTES_EN_LINEA.md)).
