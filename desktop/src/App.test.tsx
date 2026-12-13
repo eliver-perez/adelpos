@@ -48,6 +48,9 @@ let replaced = false;
 let current: Identity = identity;
 // Capacidades que anuncia el servidor en `version` (etapa N2: «Reportes en línea» con cloud-link-v1).
 let capabilities: string[] = [];
+// Etapa N3: el aviso de la pantalla principal que entrega GET cloud/auto-check (`notice`).
+let cloudAutoNotice: { license_id: string; license_revision: number; checked_at: string } | null =
+  null;
 
 const settings = {
   name: 'ADEL POS',
@@ -67,6 +70,7 @@ beforeEach(() => {
   replaced = false;
   current = identity;
   capabilities = [];
+  cloudAutoNotice = null;
   native.invoke.mockImplementation(async (command: string, args?: { operation?: string }) => {
     if (command === 'authentication_state') {
       return {
@@ -145,6 +149,40 @@ beforeEach(() => {
             linked: false,
             default_address: 'https://cloud.sicrat.com',
             stopped: null,
+          },
+        };
+      case 'cloud_auto_status':
+        return {
+          status: 200,
+          body: {
+            available: true,
+            server_id: '00000000-0000-4000-8000-0000000000aa',
+            default_address: 'https://cloud.sicrat.com',
+            linked: false,
+            notice: cloudAutoNotice,
+            check: null,
+          },
+        };
+      case 'cloud_auto_check':
+        return {
+          status: 200,
+          body: {
+            state: 'ready',
+            message: '',
+            target: { account_name: 'Restaurante', branch_name: 'Centro', replaces_installation: false },
+            replacement: null,
+            elsewhere: null,
+            license_reason: null,
+            cloud: null,
+            error: null,
+            link_code: true,
+            intent: 'connect',
+            server_id: '00000000-0000-4000-8000-0000000000aa',
+            address: 'https://cloud.sicrat.com/api/v1',
+            checked_at: '2026-12-13T18:00:00Z',
+            recheck_after: '2026-12-13T18:02:00Z',
+            recheck_wait_seconds: 120,
+            fresh: true,
           },
         };
       case 'settings':
@@ -375,6 +413,14 @@ function withPermissions(permissions: string[], home?: Identity['terminal']['hom
   };
 }
 
+// Las llamadas del transporte nativo a una operación de Go.
+function operationCalls(operation: string) {
+  return native.invoke.mock.calls.filter(
+    ([command, args]) =>
+      command === 'api_request' && (args as { operation?: string } | undefined)?.operation === operation,
+  );
+}
+
 async function signedIn(ui = <App />) {
   hasSession = true;
   render(ui);
@@ -521,6 +567,54 @@ describe('navegación de la etapa 9C', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Configuración' }));
       await screen.findByRole('heading', { name: 'Configuración general' });
       expect(screen.queryByRole('button', { name: 'Reportes en línea' })).toBeNull();
+    }
+  });
+
+  it('«Tu sucursal ya puede conectarse a Reportes en línea» en la pantalla de inicio y abre la pantalla (etapa N3)', async () => {
+    capabilities = ['cloud-link-v1', 'cloud-auto-link-v1'];
+    cloudAutoNotice = {
+      license_id: '10000000-0000-4000-8000-000000000101',
+      license_revision: 3,
+      checked_at: '2026-12-13T16:00:00Z',
+    };
+    withPermissions(['settings.read', 'cloud.manage']);
+    await signedIn();
+    await screen.findByRole('heading', { name: 'Administración' });
+    const notice = await screen.findByRole('status', { name: 'Aviso de Reportes en línea' });
+    expect(within(notice).getByText('Tu sucursal ya puede conectarse a Reportes en línea')).toBeTruthy();
+    // Solo lo guardado: el aviso no consulta a la nube ni vincula.
+    expect(operationCalls('cloud_auto_check')).toHaveLength(0);
+    fireEvent.click(within(notice).getByRole('button', { name: 'Abrir Reportes en línea' }));
+    await screen.findByRole('heading', { name: 'Reportes en línea' });
+    expect(screen.getByRole('navigation', { name: 'Ruta de navegación' }).textContent).toBe(
+      'Administración›Sistema›Configuración›Reportes en línea',
+    );
+    // Fuera de la pantalla de inicio no se muestra; la pantalla consulta una vez y ofrece conectar.
+    expect(screen.queryByRole('status', { name: 'Aviso de Reportes en línea' })).toBeNull();
+    expect(await screen.findByRole('button', { name: 'Aceptar y conectar' })).toBeTruthy();
+    expect(operationCalls('cloud_auto_check')).toHaveLength(1);
+    expect(operationCalls('cloud_auto_link')).toHaveLength(0);
+  });
+
+  it('sin «Administrar Reportes en línea» o sin la capacidad cloud-auto-link-v1 el aviso no aparece (etapa N3)', async () => {
+    cloudAutoNotice = {
+      license_id: '10000000-0000-4000-8000-000000000101',
+      license_revision: 3,
+      checked_at: '2026-12-13T16:00:00Z',
+    };
+    for (const [announced, permissions] of [
+      [['cloud-link-v1', 'cloud-auto-link-v1'], ['settings.read', 'settings.manage']],
+      [['cloud-link-v1'], ['settings.read', 'cloud.manage']],
+    ]) {
+      cleanup();
+      native.invoke.mockClear();
+      capabilities = announced!;
+      withPermissions(permissions!);
+      await signedIn();
+      await screen.findByRole('heading', { name: 'Administración' });
+      await act(async () => undefined);
+      expect(screen.queryByRole('status', { name: 'Aviso de Reportes en línea' })).toBeNull();
+      expect(operationCalls('cloud_auto_status')).toHaveLength(0);
     }
   });
 
