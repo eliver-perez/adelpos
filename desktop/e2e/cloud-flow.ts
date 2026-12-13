@@ -192,8 +192,8 @@ export class LocalCloud {
     ]);
   }
 
-  // Las solicitudes de reemplazo de la sucursal, como las ve el propietario en su panel: estado, server_id y cuántas
-  // veces se pidió (la nube guarda una por computadora: pedirla otra vez después de un rechazo la vuelve a abrir).
+  // Las solicitudes de reemplazo abiertas de la sucursal (pendientes o aprobadas sin vencer; una rechazada ya no sale),
+  // como las ve el propietario en su panel: estado, server_id y cuántas veces se pidió.
   replacements(branch: string) {
     const output = this.run(['reemplazos', '--sucursal', branch]);
     const items: { status: string; serverID: string; requests: number }[] = [];

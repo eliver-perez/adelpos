@@ -656,15 +656,15 @@ test.describe('Reportes en línea: la conexión automática contra la nube local
       await dismissNotices(page);
       await ui.recheck.click();
       await expectState(page, 'replacement_pending');
-      // La nube vuelve a abrir la misma solicitud (la de esta computadora), con la cuenta de las veces.
+      // La rechazada quedó cerrada: la nube abre una solicitud nueva de esta computadora.
       expect(cloud.replacements(target.branch)).toEqual([
-        { status: 'pending', serverID, requests: 2 },
+        { status: 'pending', serverID, requests: 1 },
       ]);
 
       // Lo aprueba: «El administrador aprobó…» y «Aceptar y conectar».
       cloud.approveReplacement(target.branch);
       expect(cloud.replacements(target.branch)).toEqual([
-        { status: 'approved', serverID, requests: 2 },
+        { status: 'approved', serverID, requests: 1 },
       ]);
       await recheckUntil(page, 'ready_replacing');
       await expect(ui.lines).toHaveText(texts.readyReplacing(target.name));
