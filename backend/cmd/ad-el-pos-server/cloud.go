@@ -4,10 +4,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"local/ad-el-pos/server/internal/cloudsync"
+	"local/ad-el-pos/server/internal/cloudsync/client"
 	"local/ad-el-pos/server/internal/cloudsync/engine"
 	"local/ad-el-pos/server/internal/licensing"
 	"local/ad-el-pos/server/internal/product"
@@ -31,6 +33,11 @@ import (
 //   - Etapa N1, Fase F: solo con test_mode, ADEL_TEST_CLOUD_INTERVAL (cloudTestInterval) acorta la espera entre ciclos
 //     sin nada pendiente, para las pruebas contra la nube local (scripts/nube-local-e2e.py). No cambia la espera
 //     creciente ni ninguna otra regla del envío.
+//   - Etapa N3 (N3-D14), para las pruebas de la conexión automática contra la nube local, y solo con test_mode:
+//     ADEL_TEST_CLOUD_ADDRESS (cloudTestAddress), una dirección **de loopback** que reemplaza a la de la compilación como
+//     dirección por omisión (la de la consulta de fondo, default_address y una vinculación sin dirección): sin ella, en
+//     test_mode la consulta de fondo nunca consulta (cloud.sicrat.com no es de loopback); y ADEL_TEST_CLOUD_AUTO_REUSE
+//     (cloudTestAutoReuse), de 1 s a 2 min, lo que se reutiliza la consulta (2 min). Sin test_mode no hacen nada.
 
 // newCloudSync prepara el envío con el pool propio, el motor real, el gestor de la licencia y el archivo de la
 // vinculación.
@@ -49,6 +56,12 @@ func newCloudSync(logger *slog.Logger, cloudPool *pgxpool.Pool, manager *licensi
 		if interval, ok := cloudTestInterval(logger, os.Getenv("ADEL_TEST_CLOUD_INTERVAL")); ok {
 			options.Interval = interval
 		}
+	}
+	if address, ok := cloudTestAddress(logger, testMode, os.Getenv("ADEL_TEST_CLOUD_ADDRESS")); ok {
+		options.AutoCheckAddress = address
+	}
+	if reuse, ok := cloudTestAutoReuse(logger, testMode, os.Getenv("ADEL_TEST_CLOUD_AUTO_REUSE")); ok {
+		options.AutoCheckReuse = reuse
 	}
 	options.AllowRemote = cloudRemoteAllowed(logger, testMode, os.Getenv("ADEL_CLOUD_ALLOW_REMOTE"))
 	return cloudsync.New(options)
@@ -78,4 +91,34 @@ func cloudTestInterval(logger *slog.Logger, text string) (time.Duration, bool) {
 	}
 	logger.Warn("cloud_test_interval_enabled", "interval", interval.String())
 	return interval, true
+}
+
+// cloudTestAddress lee ADEL_TEST_CLOUD_ADDRESS (etapa N3, N3-D14): solo con test_mode y solo una dirección de loopback
+// (client.LoopbackAddress, como «http://127.0.0.1:8720»), y entonces lo dice la bitácora. Sin test_mode no hace nada ni
+// se registra nada; con otra dirección se ignora y lo dice la bitácora.
+func cloudTestAddress(logger *slog.Logger, testMode bool, value string) (string, bool) {
+	if !testMode || value == "" {
+		return "", false
+	}
+	if !client.LoopbackAddress(value) {
+		logger.Error("cloud_test_address_ignored")
+		return "", false
+	}
+	logger.Warn("cloud_test_address_enabled", "address", strings.TrimSpace(value))
+	return strings.TrimSpace(value), true
+}
+
+// cloudTestAutoReuse lee ADEL_TEST_CLOUD_AUTO_REUSE (etapa N3, N3-D14; una duración de Go, de 1 s a 2 min, como «5s»):
+// solo con test_mode. Vacía, no cambia nada; inválida, se ignora y lo dice la bitácora.
+func cloudTestAutoReuse(logger *slog.Logger, testMode bool, text string) (time.Duration, bool) {
+	if !testMode || text == "" {
+		return 0, false
+	}
+	reuse, err := time.ParseDuration(text)
+	if err != nil || reuse < time.Second || reuse > cloudsync.AutoCheckReuse {
+		logger.Error("cloud_test_auto_reuse_ignored", "value", text)
+		return 0, false
+	}
+	logger.Warn("cloud_test_auto_reuse_enabled", "reuse", reuse.String())
+	return reuse, true
 }

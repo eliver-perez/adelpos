@@ -157,6 +157,13 @@ func New(options Options) *Client {
 	return client
 }
 
+// Problem es por qué este cliente no hablará con nadie (una dirección inválida, o una que no es de loopback en
+// test_mode sin AllowRemote), o nil. Lo usa la consulta de fondo de la conexión automática (etapa N3) para no consultar
+// una dirección que no está permitida, sin intentarlo.
+func (client *Client) Problem() *TransportError {
+	return client.problem
+}
+
 // BaseURL es la dirección base normalizada (vacía si no es válida).
 func (client *Client) BaseURL() string {
 	if client.base == nil {
