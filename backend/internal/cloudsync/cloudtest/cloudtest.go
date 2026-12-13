@@ -426,6 +426,13 @@ func (server *Server) Count(route string) int {
 	return count
 }
 
+// Challenges cuenta los desafíos entregados (de cualquier propósito; Requests no los incluye).
+func (server *Server) Challenges() int {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	return len(server.challenges)
+}
+
 // Batches son los lotes recibidos (verificados), en orden.
 func (server *Server) Batches() []*contract.Batch {
 	server.mutex.Lock()
