@@ -679,9 +679,11 @@ export const cloudAutoTexts = {
   serverIdHint:
     'Así aparece esta computadora en el panel del administrador de ADEL POS Cloud, para que apruebe el cambio de esta y no de otra.',
   // Después de una acción, lo que se mostraba ya no es lo último de la nube: «Volver a revisar» consulta enseguida.
-  afterRequested: 'Ya pediste el cambio. Presiona «Volver a revisar» para ver si el administrador lo aprobó.',
+  afterRequested:
+    'Ya pediste el cambio. Presiona «Volver a revisar» para ver si el administrador lo aprobó.',
   afterRejected: 'Presiona «Volver a revisar» para ver lo que dice ahora ADEL POS Cloud.',
-  afterRefreshed: 'Presiona «Volver a revisar» para consultar otra vez con la licencia actualizada.',
+  afterRefreshed:
+    'Presiona «Volver a revisar» para consultar otra vez con la licencia actualizada.',
   afterUnlinked:
     'Esta computadora ya no está conectada a la otra sucursal. Presiona «Volver a revisar» para conectarla aquí.',
   // «Desconectar» con installation_linked_elsewhere (N3-D13): solo en la nube; aquí no había nada conectado.
@@ -777,7 +779,9 @@ export function cloudAutoView(check: CloudAutoCheck, timezone: string): CloudAut
   let own = true;
   switch (check.state) {
     case 'ready':
-      lines = [{ text: 'Tu sucursal está lista para conectarse a Reportes en línea: ', name, tail: '.' }];
+      lines = [
+        { text: 'Tu sucursal está lista para conectarse a Reportes en línea: ', name, tail: '.' },
+      ];
       break;
     case 'ready_replacing':
       lines = [

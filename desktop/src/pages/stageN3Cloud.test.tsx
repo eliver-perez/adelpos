@@ -378,7 +378,9 @@ function answer(check: CloudAutoCheck) {
 async function renderCloud(canManageLicense = true) {
   render(<CloudPage timezone={timezone} canManageLicense={canManageLicense} />);
   await screen.findByRole('heading', { name: 'Reportes en línea' });
-  await waitFor(() => expect(screen.queryByText('Consultando el estado de Reportes en línea…')).toBeNull());
+  await waitFor(() =>
+    expect(screen.queryByText('Consultando el estado de Reportes en línea…')).toBeNull(),
+  );
   await waitFor(() => expect(screen.queryByText(cloudAutoTexts.checking)).toBeNull());
 }
 
@@ -444,7 +446,9 @@ describe('cada estado de la §3.2', () => {
     expect(connect.getAttribute('aria-describedby')).toBe(note.id);
     // La clave está detrás de su botón, con el aviso sin destino y su casilla «Entendido».
     expect(keyForm()).toBeNull();
-    const useKey = within(autoSection()).getByRole('button', { name: 'Usar una clave de conexión' });
+    const useKey = within(autoSection()).getByRole('button', {
+      name: 'Usar una clave de conexión',
+    });
     expect(useKey.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(useKey);
     expect(useKey.getAttribute('aria-expanded')).toBe('true');
@@ -459,9 +463,7 @@ describe('cada estado de la §3.2', () => {
     await waitFor(() => expect(sent('cloud_auto_link')).toHaveLength(1));
     expect(sent('cloud_auto_link')[0]!.args.body).toEqual(linkBody('connect'));
     await screen.findByText(`Sucursal conectada a ADEL POS Cloud: ${targetName}.`);
-    expect(textOf(await screen.findByTestId('cloud-connected'))).toBe(
-      `Conectado a ${targetName}`,
-    );
+    expect(textOf(await screen.findByTestId('cloud-connected'))).toBe(`Conectado a ${targetName}`);
     expect(screen.queryByRole('region', { name: 'Conexión automática' })).toBeNull();
   });
 
@@ -480,7 +482,9 @@ describe('cada estado de la §3.2', () => {
     await renderCloud();
     expect(lines()).toEqual([`Esta computadora ya está conectada a ${targetName} en la nube.`]);
     expectTargetNotice();
-    expect(within(autoSection()).getByText('Al presionar «Recuperar la conexión» aceptas este aviso.')).toBeTruthy();
+    expect(
+      within(autoSection()).getByText('Al presionar «Recuperar la conexión» aceptas este aviso.'),
+    ).toBeTruthy();
     expect(buttons()).toEqual(['Recuperar la conexión']);
     expect(keyForm()).toBeNull();
   });
@@ -493,7 +497,9 @@ describe('cada estado de la §3.2', () => {
       `Si el administrador lo aprueba, esta computadora reemplazará a la que está conectada a ${targetName}.`,
     ]);
     expectTargetNotice();
-    expect(within(autoSection()).getByText('Al presionar «Pedir el cambio» aceptas este aviso.')).toBeTruthy();
+    expect(
+      within(autoSection()).getByText('Al presionar «Pedir el cambio» aceptas este aviso.'),
+    ).toBeTruthy();
     expect(buttons()).toEqual(['Pedir el cambio', 'Usar una clave de conexión']);
   });
 
@@ -532,7 +538,9 @@ describe('cada estado de la §3.2', () => {
     expect(within(autoSection()).queryByRole('note', { name: 'Aviso' })).toBeNull();
     expect(buttons()).toEqual(['Volver a revisar', 'Usar una clave de conexión']);
     // Apagado mientras Go reutiliza la respuesta, con la hora en que se podrá.
-    expect(disabled(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }))).toBe(true);
+    expect(disabled(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }))).toBe(
+      true,
+    );
     expect(hint()).toBe(recheckAt(replacementPending));
   });
 
@@ -541,7 +549,9 @@ describe('cada estado de la §3.2', () => {
     await renderCloud();
     expect(lines()).toEqual([messages.branchNotReady]);
     expect(buttons()).toEqual(['Volver a revisar', 'Usar una clave de conexión']);
-    expect(disabled(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }))).toBe(false);
+    expect(disabled(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }))).toBe(
+      false,
+    );
     expect(hint()).toBe('');
   });
 
@@ -559,7 +569,9 @@ describe('cada estado de la §3.2', () => {
     await renderCloud();
     expect(lines()).toEqual([messages.autoLinkDisabled]);
     expect(buttons()).toEqual([]);
-    expect(within(keyForm()!).getByRole('heading', { name: 'Conectar esta sucursal' })).toBeTruthy();
+    expect(
+      within(keyForm()!).getByRole('heading', { name: 'Conectar esta sucursal' }),
+    ).toBeTruthy();
   });
 
   it('función inactiva en la nube: «Buscar actualización», «Volver a revisar» y la clave (N3-D2, N3-D19)', async () => {
@@ -567,18 +579,28 @@ describe('cada estado de la §3.2', () => {
     replies.license_refresh = { status: 200, body: licenseStatus() };
     await renderCloud();
     expect(lines()).toEqual([messages.cloudInactive]);
-    expect(buttons()).toEqual(['Buscar actualización', 'Volver a revisar', 'Usar una clave de conexión']);
-    expect(disabled(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }))).toBe(true);
+    expect(buttons()).toEqual([
+      'Buscar actualización',
+      'Volver a revisar',
+      'Usar una clave de conexión',
+    ]);
+    expect(disabled(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }))).toBe(
+      true,
+    );
     fireEvent.click(within(autoSection()).getByRole('button', { name: 'Buscar actualización' }));
     await waitFor(() => expect(sent('license_refresh')).toHaveLength(1));
     expect(sent('license_refresh')[0]!.args.body).toEqual({});
     await screen.findByText('Licencia consultada: tiene la información más reciente.');
     // Buscar la actualización no consulta a la nube por sí misma: «Volver a revisar» queda encendido.
     await waitFor(() =>
-      expect(hint()).toBe('Presiona «Volver a revisar» para consultar otra vez con la licencia actualizada.'),
+      expect(hint()).toBe(
+        'Presiona «Volver a revisar» para consultar otra vez con la licencia actualizada.',
+      ),
     );
     expect(sent('cloud_auto_check')).toHaveLength(1);
-    expect(disabled(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }))).toBe(false);
+    expect(disabled(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }))).toBe(
+      false,
+    );
     // La línea «En tu licencia» se vuelve a leer.
     expect(sent('license_status').length).toBeGreaterThanOrEqual(2);
   });
@@ -624,18 +646,24 @@ describe('cada estado de la §3.2', () => {
       elsewhere: true,
       address: 'https://cloud.sicrat.com/api/v1',
     });
-    await screen.findByText('Esta computadora se desconectó de la otra sucursal en ADEL POS Cloud.');
+    await screen.findByText(
+      'Esta computadora se desconectó de la otra sucursal en ADEL POS Cloud.',
+    );
     // Lo que se mostraba ya no es lo último de la nube: «Volver a revisar», encendido, y nada que vincule.
     expect(hint()).toBe(
       'Esta computadora ya no está conectada a la otra sucursal. Presiona «Volver a revisar» para conectarla aquí.',
     );
     expect(buttons()).toEqual(['Desconectar', 'Volver a revisar']);
     expect(disabled(within(autoSection()).getByRole('button', { name: 'Desconectar' }))).toBe(true);
-    expect(disabled(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }))).toBe(false);
+    expect(disabled(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }))).toBe(
+      false,
+    );
     answer({ ...ready, recheck_wait_seconds: 0 });
     fireEvent.click(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }));
     await waitFor(() => expect(sent('cloud_auto_check')).toHaveLength(2));
-    await waitFor(() => expect(buttons()).toEqual(['Aceptar y conectar', 'Usar una clave de conexión']));
+    await waitFor(() =>
+      expect(buttons()).toEqual(['Aceptar y conectar', 'Usar una clave de conexión']),
+    );
   });
 
   it('conectada a otra sucursal que no respondió: el texto y la confirmación sin nombres', async () => {
@@ -671,7 +699,9 @@ describe('cada estado de la §3.2', () => {
       answer(check);
       await renderCloud();
       expect(screen.queryByRole('region', { name: 'Conexión automática' })).toBeNull();
-      expect(within(keyForm()!).getByRole('heading', { name: 'Conectar esta sucursal' })).toBeTruthy();
+      expect(
+        within(keyForm()!).getByRole('heading', { name: 'Conectar esta sucursal' }),
+      ).toBeTruthy();
       expect(textOf(within(keyForm()!).getByRole('note', { name: 'Aviso' }))).toBe(cloudNoticeText);
       cleanup();
     }
@@ -689,7 +719,9 @@ describe('cada estado de la §3.2', () => {
     answer(failedBusy);
     await renderCloud();
     expect(lines()).toEqual([messages.busy]);
-    expect(disabled(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }))).toBe(true);
+    expect(disabled(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }))).toBe(
+      true,
+    );
     expect(hint()).toBe(recheckAt(failedBusy));
   });
 
@@ -764,31 +796,36 @@ describe('los tres botones mandan la aceptación del aviso (N3-D23, N3-D5)', () 
     ['Aceptar y conectar', 'connect', ready],
     ['Recuperar la conexión', 'recover', alreadyLinked],
     ['Pedir el cambio', 'replace', replacementAvailable],
-  ] as const)('«%s» manda notice_accepted, notice_version 2, el intent (%s) y el destino', async (label, intent, check) => {
-    answer(check);
-    replies.cloud_auto_link = { status: 200, body: linked };
-    await renderCloud();
-    const button = within(autoSection()).getByRole('button', { name: label });
-    fireEvent.click(button);
-    await waitFor(() => expect(sent('cloud_auto_link')).toHaveLength(1));
-    expect(sent('cloud_auto_link')[0]!.args.body).toEqual(linkBody(intent));
-    await screen.findByText(`Sucursal conectada a ADEL POS Cloud: ${targetName}.`);
-  });
+  ] as const)(
+    '«%s» manda notice_accepted, notice_version 2, el intent (%s) y el destino',
+    async (label, intent, check) => {
+      answer(check);
+      replies.cloud_auto_link = { status: 200, body: linked };
+      await renderCloud();
+      const button = within(autoSection()).getByRole('button', { name: label });
+      fireEvent.click(button);
+      await waitFor(() => expect(sent('cloud_auto_link')).toHaveLength(1));
+      expect(sent('cloud_auto_link')[0]!.args.body).toEqual(linkBody(intent));
+      await screen.findByText(`Sucursal conectada a ADEL POS Cloud: ${targetName}.`);
+    },
+  );
 
   it('mientras vincula, el botón se apaga y dice «Conectando…»', async () => {
     let release: (reply: Reply) => void = () => undefined;
-    native.invoke.mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
-      calls.push({ command, args });
-      const key = command === 'api_request' ? String(args.operation) : command;
-      if (key === 'cloud_auto_link') {
-        return new Promise<Reply>((resolve) => {
-          release = resolve;
-        });
-      }
-      const reply = replies[key];
-      if (typeof reply === 'function') return reply(args);
-      return reply ?? { status: 200, body: [] };
-    });
+    native.invoke.mockImplementation(
+      async (command: string, args: Record<string, unknown> = {}) => {
+        calls.push({ command, args });
+        const key = command === 'api_request' ? String(args.operation) : command;
+        if (key === 'cloud_auto_link') {
+          return new Promise<Reply>((resolve) => {
+            release = resolve;
+          });
+        }
+        const reply = replies[key];
+        if (typeof reply === 'function') return reply(args);
+        return reply ?? { status: 200, body: [] };
+      },
+    );
     await renderCloud();
     fireEvent.click(within(autoSection()).getByRole('button', { name: 'Aceptar y conectar' }));
     const busy = await within(autoSection()).findByRole('button', { name: 'Conectando…' });
@@ -806,9 +843,15 @@ describe('los tres botones mandan la aceptación del aviso (N3-D23, N3-D5)', () 
     fireEvent.click(within(autoSection()).getByRole('button', { name: 'Pedir el cambio' }));
     await screen.findByText(messages.replacementRequested);
     await waitFor(() =>
-      expect(disabled(within(autoSection()).getByRole('button', { name: 'Pedir el cambio' }))).toBe(true),
+      expect(disabled(within(autoSection()).getByRole('button', { name: 'Pedir el cambio' }))).toBe(
+        true,
+      ),
     );
-    expect(buttons()).toEqual(['Pedir el cambio', 'Volver a revisar', 'Usar una clave de conexión']);
+    expect(buttons()).toEqual([
+      'Pedir el cambio',
+      'Volver a revisar',
+      'Usar una clave de conexión',
+    ]);
     expect(hint()).toBe(
       'Ya pediste el cambio. Presiona «Volver a revisar» para ver si el administrador lo aprobó.',
     );
@@ -831,10 +874,14 @@ describe('los tres botones mandan la aceptación del aviso (N3-D23, N3-D5)', () 
     fireEvent.click(within(autoSection()).getByRole('button', { name: 'Aceptar y conectar' }));
     await screen.findByText(messages.autoLinkDisabled);
     await waitFor(() =>
-      expect(disabled(within(autoSection()).getByRole('button', { name: 'Aceptar y conectar' }))).toBe(true),
+      expect(
+        disabled(within(autoSection()).getByRole('button', { name: 'Aceptar y conectar' })),
+      ).toBe(true),
     );
     expect(hint()).toBe('Presiona «Volver a revisar» para ver lo que dice ahora ADEL POS Cloud.');
-    expect(disabled(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }))).toBe(false);
+    expect(disabled(within(autoSection()).getByRole('button', { name: 'Volver a revisar' }))).toBe(
+      false,
+    );
   });
 
   it('CLOUD_AUTO_TARGET_CHANGED: lo dice y vuelve a consultar', async () => {
@@ -871,7 +918,9 @@ describe('los tres botones mandan la aceptación del aviso (N3-D23, N3-D5)', () 
     await renderCloud();
     fireEvent.click(within(autoSection()).getByRole('button', { name: 'Aceptar y conectar' }));
     await screen.findByText('Lee el aviso y acéptalo para conectar la sucursal.');
-    expect(disabled(within(autoSection()).getByRole('button', { name: 'Aceptar y conectar' }))).toBe(false);
+    expect(
+      disabled(within(autoSection()).getByRole('button', { name: 'Aceptar y conectar' })),
+    ).toBe(false);
   });
 });
 
@@ -968,7 +1017,9 @@ describe('cuándo se consulta (§2.1, N3-D20)', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Desconectar' }));
     await screen.findByRole('region', { name: 'Conexión automática' });
     await waitFor(() => expect(sent('cloud_auto_check')).toHaveLength(1));
-    await waitFor(() => expect(buttons()).toEqual(['Aceptar y conectar', 'Usar una clave de conexión']));
+    await waitFor(() =>
+      expect(buttons()).toEqual(['Aceptar y conectar', 'Usar una clave de conexión']),
+    );
   });
 
   it('sin respuesta de la nube al desconectar, la explicación también dice que se acepta el aviso otra vez', async () => {
@@ -1049,7 +1100,9 @@ describe('el aviso de la pantalla principal (§3.3, N3-D9)', () => {
     expect(homeNotice()).toBeNull();
     // Otro usuario sí lo ve.
     cleanup();
-    render(<CloudAutoNotice userID="00000000-0000-0000-0000-000000000009" onOpen={() => undefined} />);
+    render(
+      <CloudAutoNotice userID="00000000-0000-0000-0000-000000000009" onOpen={() => undefined} />,
+    );
     expect(await screen.findByRole('status', { name: 'Aviso de Reportes en línea' })).toBeTruthy();
     // La siguiente revisión de la licencia: vuelve.
     cleanup();
@@ -1073,7 +1126,9 @@ describe('el aviso de la pantalla principal (§3.3, N3-D9)', () => {
       expect(homeNotice()).toBeNull();
       cleanup();
       render(<CloudAutoNotice userID={userID} onOpen={() => undefined} />);
-      expect(await screen.findByRole('status', { name: 'Aviso de Reportes en línea' })).toBeTruthy();
+      expect(
+        await screen.findByRole('status', { name: 'Aviso de Reportes en línea' }),
+      ).toBeTruthy();
     } finally {
       getItem.mockRestore();
       setItem.mockRestore();
@@ -1086,7 +1141,10 @@ describe('el aviso de la pantalla principal (§3.3, N3-D9)', () => {
     render(<CloudAutoNotice userID={userID} onOpen={() => undefined} />);
     await flush();
     expect(homeNotice()).toBeTruthy();
-    replies.cloud_auto_status = { status: 200, body: { ...autoStatus, linked: true, notice: null } };
+    replies.cloud_auto_status = {
+      status: 200,
+      body: { ...autoStatus, linked: true, notice: null },
+    };
     await flush(59_000);
     expect(sent('cloud_auto_status')).toHaveLength(1);
     await flush(1_000);

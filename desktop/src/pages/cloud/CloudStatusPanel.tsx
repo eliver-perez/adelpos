@@ -53,9 +53,7 @@ export function CloudStatusPanel({
     if (busy) return;
     const confirmed = await confirm({
       title: cloudTexts.unlinkTitle,
-      message: (
-        <p>{automatic ? cloudTexts.unlinkConfirmAutomatic : cloudTexts.unlinkConfirm}</p>
-      ),
+      message: <p>{automatic ? cloudTexts.unlinkConfirmAutomatic : cloudTexts.unlinkConfirm}</p>,
       confirmLabel: cloudTexts.unlink,
       cancelLabel: cloudTexts.keepLinked,
       tone: 'danger',
@@ -89,9 +87,7 @@ export function CloudStatusPanel({
       message: (
         <>
           <p>{problem.message}</p>
-          <p>
-            {automatic ? cloudTexts.forceExplanationAutomatic : cloudTexts.forceExplanation}
-          </p>
+          <p>{automatic ? cloudTexts.forceExplanationAutomatic : cloudTexts.forceExplanation}</p>
         </>
       ),
       confirmLabel: cloudTexts.forceConfirm,

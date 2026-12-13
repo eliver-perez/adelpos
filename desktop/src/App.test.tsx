@@ -169,7 +169,11 @@ beforeEach(() => {
           body: {
             state: 'ready',
             message: '',
-            target: { account_name: 'Restaurante', branch_name: 'Centro', replaces_installation: false },
+            target: {
+              account_name: 'Restaurante',
+              branch_name: 'Centro',
+              replaces_installation: false,
+            },
             replacement: null,
             elsewhere: null,
             license_reason: null,
@@ -417,7 +421,8 @@ function withPermissions(permissions: string[], home?: Identity['terminal']['hom
 function operationCalls(operation: string) {
   return native.invoke.mock.calls.filter(
     ([command, args]) =>
-      command === 'api_request' && (args as { operation?: string } | undefined)?.operation === operation,
+      command === 'api_request' &&
+      (args as { operation?: string } | undefined)?.operation === operation,
   );
 }
 
@@ -581,7 +586,9 @@ describe('navegación de la etapa 9C', () => {
     await signedIn();
     await screen.findByRole('heading', { name: 'Administración' });
     const notice = await screen.findByRole('status', { name: 'Aviso de Reportes en línea' });
-    expect(within(notice).getByText('Tu sucursal ya puede conectarse a Reportes en línea')).toBeTruthy();
+    expect(
+      within(notice).getByText('Tu sucursal ya puede conectarse a Reportes en línea'),
+    ).toBeTruthy();
     // Solo lo guardado: el aviso no consulta a la nube ni vincula.
     expect(operationCalls('cloud_auto_check')).toHaveLength(0);
     fireEvent.click(within(notice).getByRole('button', { name: 'Abrir Reportes en línea' }));
@@ -603,7 +610,10 @@ describe('navegación de la etapa 9C', () => {
       checked_at: '2026-12-13T16:00:00Z',
     };
     for (const [announced, permissions] of [
-      [['cloud-link-v1', 'cloud-auto-link-v1'], ['settings.read', 'settings.manage']],
+      [
+        ['cloud-link-v1', 'cloud-auto-link-v1'],
+        ['settings.read', 'settings.manage'],
+      ],
       [['cloud-link-v1'], ['settings.read', 'cloud.manage']],
     ]) {
       cleanup();

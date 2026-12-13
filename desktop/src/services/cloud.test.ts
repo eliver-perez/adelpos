@@ -155,9 +155,9 @@ describe('el aviso antes de conectar (§1.2 de la N2, §3.1 de la N3, N2-D2)', (
   });
 
   it('la versión 1 es el texto de la especificación de la N2, tal cual (P1 de la N2)', () => {
-    expect(
-      specificationQuote('ETAPA_N2_NUBE_PANTALLA.md', '### 1.2 Sin vincular', '### 1.3'),
-    ).toBe(publishedNotices['1']!.withoutTarget);
+    expect(specificationQuote('ETAPA_N2_NUBE_PANTALLA.md', '### 1.2 Sin vincular', '### 1.3')).toBe(
+      publishedNotices['1']!.withoutTarget,
+    );
   });
 
   it('la versión 2 es el texto de la §3.1 de la N3; sin destino, sin la primera frase y lo demás igual (P1)', () => {
