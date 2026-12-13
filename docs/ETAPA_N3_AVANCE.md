@@ -1988,3 +1988,176 @@ La Fase D las vio en sus capturas de Playwright (`$SP/defectos-d.md`). O-1 es de
 que `recoverLink` no audite (la regla de la N1: el trabajo del envío solo escribe `app.cloud_*`); queda en
 `docs/nube/ENVIO.md`. La segunda revisión de las correcciones corre en `$SP/wt-rev2` (rama `etapa-n3-rev2`, desde
 `26e08f98`).
+
+---
+
+## Segunda revisión: las correcciones (13/12/2026)
+
+Árbol `$SP/wt-rev2`, rama `etapa-n3-rev2` (= `etapa-n3-merge` `26e08f98`: Go `5b2bf79c`, pantalla `f6d036dc` y
+`d2f21831`, y la Fase D). Mismo alcance (§0) y mismo criterio. Leí el diff de `5b2bf79c` completo, `d2f21831`, el
+cambio de pantalla de `f6d036dc` (solo textos y estilo: no toca la vinculación ni la consulta),
+`$SP/doc-correcciones-go.md` y las decisiones de `$SP/briefs/correcciones-go.md`. Commit de esta revisión (solo
+pruebas): `895247f3` (`backend/internal/cloudsync/review_n3_second_test.go`). La nube local no se tocó (Fase E).
+
+### Las pruebas de la primera revisión no se debilitaron
+
+`git diff 29b164fd 26e08f98` de los tres archivos de Go: `review_n3_cloudsign_test.go` y `review_n3_notice_test.go`
+sin cambios; en `review_n3_test.go`, R-1, R-2 y R-7 sin cambios, y R-3 y R-4 adaptadas a las decisiones **y más
+estrictas**: R-3 ahora exige además que la otra terminal reciba la espera (590 s) sin que la consulta llegue a la nube y
+que al terminar la espera la consulta y el botón vuelvan a funcionar; R-4 exige `unexpected_response` no reintentable y
+sigue exigiendo una sola consulta en un minuto y la reutilización de 120 s. R-9 (Vitest) quedó tal cual. **Mutaciones**
+(cada corrección quitada a mano con `$SP/rev2-scripts/mutar.sh`, que revierte con `git checkout`): sin la comparación
+del 200 fallan `TestRevisionN3R1…` y `TestAutoLinkRefusesAnotherDestinationFromTheCloud`; sin el turno de vinculación
+en `AutoLink`, `TestRevisionN3R7…`; sin mirar la espera en `AutoLink`, `TestRevisionN3R3…`; sin convertir el 200
+ilegible, `TestRevisionN3R4…`; sin quitar `:443`, `TestNormalizeBaseURL`; con «1» en las versiones con destino,
+`TestRevisionN3R5…`. Las seis, detectadas.
+
+### Lo que cierra cada hallazgo
+
+| #   | Estado                             | Cómo quedó (código leído y prueba)                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R-1 | **Cerrado**                        | `AutoLink` (`autolink.go` 819–831): después del 200 compara cuenta y sucursal con las aceptadas; si no coinciden, no escribe el archivo, no toma el turno ni llama a `adoptLink`, cierra en la nube (`closeUnacceptedLink`, `POST /unlink` firmado con 20 s propios y `WithoutCancel`, también si la petición ya se canceló) y responde 409 `CLOUD_AUTO_TARGET_CHANGED` (`target`), auditado con los dos destinos, `link_id` y `cloud_closed`. Sin vigencia de la consulta (decisión). Ver R-11 |
+| R-2 | **Cerrado**                        | `NormalizeBaseURL` quita `:443`/`:80` (el host firmado no cambia: `HostFromBaseURL` ya lo quitaba); lo consultado por llave (hasta 8); un vuelo por host; el `Retry-After` como espera del host que olvidar no quita. Una dirección guardada con `:443` se vuelve a normalizar en el cliente y firma igual. Ver R-10                                                                                                                                                                            |
+| R-3 | **Cerrado**                        | Un `rate_limited` de `POST /links/auto` o de su desafío guarda la espera del host y ya no olvida lo consultado; durante la espera `AutoLink` responde 429 `CLOUD_BUSY` con lo que falta y la consulta un `failed`/`CLOUD_BUSY` con lo que falta, sin llamar a la nube, desde cualquier terminal; la consulta de fondo no la da por respondida (no guarda nada y no llama). `cloud/link` no la mira (decisión). Ver R-12                                                                         |
+| R-4 | **Cerrado**                        | Un 200 ilegible (de la salud, el desafío o la consulta) es `unexpected_response`: 2 min, respondido, `CLOUD_REJECTED` sin «Volver a revisar»                                                                                                                                                                                                                                                                                                                                                    |
+| R-5 | **Cerrado**                        | `cloud/auto-link` exige `notice_version` en `cloudTargetNoticeVersions` (hoy «2») antes de mirar nada; «1» y «3» → `CLOUD_NOTICE_REQUIRED` sin tocar la nube (también por la ruta en `TestCloudAutoLinkRoutes`). `cloud/link` sigue aceptando «1»                                                                                                                                                                                                                                               |
+| R-6 | Documentación pendiente            | Decisión: solo documentación, la agrega el coordinador al unir. En `26e08f98`, `docs/nube/ENVIO.md` todavía no lo dice (tampoco las demás correcciones: lista en `$SP/doc-correcciones-go.md`)                                                                                                                                                                                                                                                                                                  |
+| R-7 | **Cerrado**                        | `linking`, un canal de uno, en `Link`, `AutoLink`, `Unlink` y `UnlinkElsewhere`, siempre **antes** del turno del ciclo y nunca con él; ninguna ruta del ciclo, de `Status`, de la consulta ni de las ventas lo toma (`grep acquireLinking`). Ver abajo                                                                                                                                                                                                                                          |
+| R-8 | **Cerrado** (con la nota aceptada) | `LocalSaveError` lleva la vinculación; las dos rutas auditan `local_saved: false`, `link_id` y los nombres. `recoverLink` no audita (regla de la N1: el envío solo escribe `app.cloud_*`; aceptado por el coordinador)                                                                                                                                                                                                                                                                          |
+| R-9 | **Cerrado**                        | `consult()` usa solo `recheck_wait_seconds`; Go devuelve lo que falta también en la espera del host. Mi prueba pasa sin cambios                                                                                                                                                                                                                                                                                                                                                                 |
+
+**R-7, lo que preguntaste.** El turno de las vinculaciones no puede bloquear el ciclo ni una venta: el ciclo solo toma
+`turn` (nunca `linking`) y las ventas no llaman a `cloudsync` (solo `administration/cloud.go` usa el servicio, y el motor arma la salida en el ciclo). Orden de
+toma siempre `linking` → `turn` (en `completeLink` y `Unlink`); nadie toma `turn` → `linking`, así que no hay espera
+cruzada. **No queda tomado si la red se cuelga**: cada petición tiene su plazo de 75 s y la ruta 150 s; lo que sigue
+con `WithoutCancel` también tiene plazo (el cierre de R-1, 20 s; la parte local de `completeLink`, hasta 3 min
+esperando el turno), y se suelta con `defer`. Peor caso de retención: unos 150 s de red + 20 s del cierre o + 180 s de
+la parte local. Prueba nueva, pasa: `TestRevisionN3R7LinkingTurnIsReleasedAndNeverBlocksTheCycle` (la nube cuelga
+`POST /links/auto` un minuto: con el turno tomado, un ciclo termina en menos de 1 s; la vinculación termina con el
+plazo de su petición sin vincular y suelta el turno; otra lo toma enseguida). Lo que sí cambia: otra operación de
+vinculación que llega mientras tanto espera con su contexto y, si se le acaba, responde `CLOUD_UNREACHABLE` («tardó
+demasiado»), no «hay otra operación en curso»; es raro (dos personas a la vez) y no satura.
+
+**R-1, lo que preguntaste.** No puede vincular: el cierre solo llama a `POST /unlink` (motivo `by_installation`) con el
+par de esta instalación, que en la nube tiene a lo más una vinculación activa (la recién hecha); nunca se escribe el
+archivo de la vinculación, así que `recoverLink` tampoco puede adoptarla después; con la vinculación local cerrada por
+la nube («volver a conectar»), lo local no cambia. Si la petición se cancela después del 200, el cierre corre igual
+(20 s propios). Mientras dura el cierre, otra terminal puede consultar y ver `already_linked` con el destino nuevo; si
+esa persona presiona «Recuperar la conexión», acepta el aviso **con ese destino**, espera el turno de vinculación y
+vincula a lo que aceptó: correcto. Lo que puede quedar «a medias» está en R-11.
+
+### Hallazgos nuevos
+
+| #    | Gravedad | En corto                                                                                                                                                                                                                                                                                                             |
+| ---- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R-10 | aviso    | Olvidar lo consultado con una consulta en curso deja empezar otra contra la misma nube: «una a la vez por host» se rompe por una consulta                                                                                                                                                                            |
+| R-11 | aviso    | La comparación de R-1 es por nombres: un cambio de nombre entre la consulta y el botón cierra en la nube una vinculación **conservada** (`recover`) o deja la sucursal sin computadora después de un reemplazo aprobado (`ready_replacing`); y si el cierre falla, la nube queda vinculada a otro destino sin enviar |
+| R-12 | aviso    | Durante una espera del host que vino de un `Retry-After` que no es `rate_limited` (un 503 `unavailable`), la vinculación responde 503 `CLOUD_UNAVAILABLE`, no 429 `CLOUD_BUSY`, y la pantalla no apaga el botón                                                                                                      |
+
+#### R-10 (aviso): olvidar con una consulta en curso permite dos a la vez por host
+
+- **Escenario.** La terminal A presiona «Volver a revisar» y la nube tarda. Mientras, en la terminal B la nube responde
+  a una vinculación (aquí, una clave rechazada; también `AutoLink` con respuesta, desconectar o desconectar en otra
+  sucursal) y Go olvida lo consultado. La terminal C abre la pantalla: empieza otra consulta contra la misma nube
+  mientras la de A sigue en curso. Prueba `TestRevisionN3R10ForgetDuringAFlightAllowsTwoChecksPerHost` (falla con
+  `26e08f98`): «olvidar lo consultado dejó 2 consultas a la vez contra la misma nube; se esperaba una».
+- **Dónde.** `autolink.go` `forgetAutoCheck` (313–320) vacía `flights`, y `sharedAutoCheck` (543–558) solo espera un
+  vuelo que esté en el mapa. Ya pasaba antes de las correcciones (se vaciaba `flight`); se anota porque la corrección de
+  R-2 promete «una a la vez por host». Una consulta de más por cada olvido; los olvidos ya son peticiones de una persona.
+- **Corrección propuesta.** En `forgetAutoCheck`, subir `generation` y vaciar `answers`, pero **no** quitar los vuelos;
+  en `sharedAutoCheck`, tratar un vuelo de otra generación como el de otra llave (esperar a que termine y volver a ver).
+  Así la respuesta vieja no se guarda (ya lo impide la generación) y la nueva consulta sale cuando termina la anterior.
+
+#### R-11 (aviso): los costos de comparar por nombres (R-1)
+
+- El contrato no da un identificador de la sucursal en la consulta ni en el 200 (solo `account_name` y
+  `branch_name`), así que la comparación de R-1 no distingue un cambio de destino de un **cambio de nombre**. Con un
+  cambio de nombre entre la consulta y el botón:
+  - con `recover` (`already_linked`), la nube **conservó** la vinculación con su época y sus secuencias (5 bis.5) y Go
+    la cierra; al volver a conectar es una vinculación nueva y, si la nube ya tenía esa época, otra época con la carga
+    inicial completa (contrato 5.7). Seguro, pero costoso;
+  - con `ready_replacing` (reemplazo aprobado), la nube **ya cerró** la vinculación de la otra computadora (`replaced`,
+    5 bis.7) antes de que Go cierre la suya: la sucursal queda sin computadora conectada hasta el siguiente botón (la
+    consulta dirá `ready`), y la otra computadora ya recibió `installation_unlinked`.
+- Si el cierre falla, la nube queda con este par vinculado al otro destino sin que se envíe nada (decisión del
+  coordinador: la consulta siguiente dice `already_linked` con el destino real y recuperarla pide el aviso de ese
+  destino; probado en `TestAutoLinkRefusesAnotherDestinationFromTheCloud`). Mientras tanto, el panel muestra esa
+  sucursal conectada a esta computadora, y otra computadora de esa sucursal recibiría `replacement_pending_approval`.
+- Dos cuentas o sucursales **con el mismo nombre** no se distinguen (la comparación pasa).
+- **Propuesta.** Sin cambio de código (no hay identificador en el contrato). Documentarlo en `docs/nube/ENVIO.md` junto
+  a R-1 y, si se quiere, pedir a la nube un identificador de la sucursal en `link` para una 1.x (17.1 permite campos
+  nuevos). Con cambios de nombre poco frecuentes, el costo es aceptable.
+- No comprobado: la nube simulada no puede cambiar el nombre de una sucursal conservando su identidad (cambiarla con
+  `SetAutoBranch` crea otra), así que estos dos casos salen del contrato, no de una prueba.
+
+#### R-12 (aviso): la espera del host que no vino de `rate_limited`
+
+- **Escenario.** La consulta recibe 503 `unavailable` con `Retry-After: 300`. `failedAuto` guarda la espera del host con
+  ese error. Una terminal con la pantalla vieja (todavía «Aceptar y conectar») presiona: `busyError` copia el error
+  `unavailable` y la ruta responde **503 `CLOUD_UNAVAILABLE`** (`retry_after_seconds` con lo que falta), sin llamar a la
+  nube. La pantalla trata `CLOUD_UNAVAILABLE` como un error común (`linkFailed`, caso por omisión): el botón sigue
+  encendido y cada pulsación vuelve a Go (que vuelve a negarse sin llamar a la nube: **no satura**). Comprobado con una
+  prueba temporal que no se guardó: «vincular durante la espera: code=unavailable retryable=true retry=5m0s nube=0».
+- **Por qué se anota.** `$SP/doc-correcciones-go.md` (lista para `docs/API_V1.md`) dice «429 `CLOUD_BUSY` … mientras dure
+  la espera del host (… o un `Retry-After` de la consulta)»: para un 503 no es así.
+- **Corrección propuesta.** O la documentación dice «`CLOUD_BUSY` o `CLOUD_UNAVAILABLE`, con `retry_after_seconds`», o
+  `busyError` responde siempre `rate_limited` (es una espera de Go, no una respuesta nueva de la nube) para que la
+  pantalla apague los botones lo que falta.
+
+### Los tres temas, otra vez
+
+- **La firma:** ninguna corrección la toca. El cierre de R-1 es un `POST /unlink` firmado con el mensaje `REQ` de
+  siempre; quitar `:443` de la dirección base no cambia el host firmado ni la ruta (`HostFromBaseURL` ya lo quitaba).
+  El barrido `TestRevisionN3SignCloudOnlyTheFourShapes` y los vectores pasan.
+- **Ningún camino vincula sin el aviso:** sigue habiendo una sola llamada a `POST /links/auto` (`client.AutoLink` ←
+  `Service.AutoLink` ← `completeCloudAutoLink` ← `cloud/auto-link` con el aviso «2»). Lo nuevo (`closeUnacceptedLink`,
+  `noteLinkBusy`, `linking`) no vincula. R-1 además impide vincular a un destino distinto del aceptado.
+- **La consulta no satura:** la espera del host ahora cubre la consulta y la vinculación para todas las terminales (R-3),
+  la reutilización no se salta con otra forma de la dirección (R-2), un 200 ilegible ya no se repite cada 10 s (R-4),
+  y la consulta de fondo no llama durante la espera. Lo nuevo que llega a la nube: un `POST /unlink` (con su desafío)
+  por cada 200 de otro destino (R-1), acotado por las vinculaciones. El peor caso por hora de la primera revisión queda
+  igual o menor, salvo una consulta de más por olvido con R-10. La consulta de fondo puede retener el turno del ciclo
+  hasta ≈ 120 s (antes ≈ 60 s) si espera la consulta de otra llave del mismo host (por ejemplo, una licencia aceptada
+  durante una consulta de la pantalla): `completeLink` espera el turno hasta 3 min, así que no choca.
+
+### Pruebas de la segunda revisión (resultados reales)
+
+En `$SP/wt-rev2` con `source $SP/env.sh` (`TMPDIR=$SP/tmp-rev2`):
+
+- `go test -race ./internal/cloudsync/ -run '…Auto…|TestRevisionN3|…'`: 18 PASS (las 8 de la Fase B, las 5 nuevas de
+  las correcciones —`TestAutoLinkRefusesAnotherDestinationFromTheCloud`, `TestAutoCheckOneAtATimePerHost`,
+  `TestTwoKeyLinksAtOnce`, `TestAutoLinkLocalSaveErrorCarriesTheCloudLink`, `TestLicenseAcceptedFlagBeforeWake`— y las
+  5 de la revisión).
+- `go test -race ./internal/cloudsync/... ./internal/licensing ./internal/httpapi ./cmd/ad-el-pos-server`: todo ok
+  salvo `TestRevisionN3R10…`, que falla a propósito.
+- `iso.sh $SP/wt-rev2 rev2 ./internal/administration -run 'TestCloudAutoLinkRoutes|TestRevisionN3|TestCloud'`:
+  `TestCloudAutoLinkRoutes`, `TestCloudRoutes`, `TestCloudRoutesWithTheRealEngine`, `TestCloudRoutesWithoutTheEngine`,
+  `TestCloudFaultForSignatureRefusals` y `TestRevisionN3R5…`: PASS.
+- `go test ./internal/licensing -run 'TestRevisionN3|SignCloud'`, `./internal/cloudsync/client`,
+  `./internal/cloudsync/contract`: ok.
+- Mutaciones M1–M6 (arriba): las seis detectadas; el árbol quedó limpio.
+- `TestRevisionN3R7LinkingTurnIsReleasedAndNeverBlocksTheCycle` (nueva, `-race`): PASS (2,1 s).
+  `TestRevisionN3R10…` (nueva, `-race`): FAIL («2 consultas a la vez»).
+- `npm test`: 119 archivos, 1196 pruebas, todas pasan (R-9 incluida).
+- `gofmt -l` vacío en el archivo nuevo, `go vet ./internal/cloudsync/` sin avisos, `./scripts/dev.sh format-check` limpio.
+
+### No comprobado (segunda revisión)
+
+- Nada contra la nube local ni contra `cloud.sicrat.com` (la nube local la usa la Fase E). R-1 con la nube real
+  (que el 200 traiga el destino nuevo y que `POST /unlink` lo cierre) y los dos casos de R-11 (cambio de nombre
+  conservando la sucursal) salen del contrato, no de una prueba.
+- La pantalla con las respuestas nuevas (`CLOUD_BUSY` de la espera del host, `unexpected_response`,
+  `CLOUD_AUTO_TARGET_CHANGED` después de un 200) solo por lectura del código: `linkFailed` y `cloudAutoView` ya tratan
+  esos códigos; no corrí Playwright.
+- No corrí la integración completa con `-tags=integration` de todos los paquetes (la corrió el agente Go sobre
+  `5b2bf79c`); solo `administration` con `iso.sh` y el resto sin la etiqueta.
+
+### Decisiones del coordinador sobre la segunda revisión (13/12/2026)
+
+- **R-10, se corrige en Go**: `forgetAutoCheck` no quita los vuelos en curso, y una consulta nueva espera al vuelo de
+  la generación anterior del mismo host. Así siempre hay una a la vez por host.
+- **R-11, solo documentación** (`docs/nube/ENVIO.md` y los riesgos de `CLAUDE.md`). La comparación del destino es por
+  nombres, porque el contrato 1.1.0 no da un identificador de la sucursal. Se pedirá a la nube en una 1.x.
+- **R-12, se corrige en Go**: durante cualquier espera del host, `cloud/auto-link` responde `429 CLOUD_BUSY` con lo
+  que falta, y la consulta `failed` con `CLOUD_BUSY`, sea cual sea el origen de la espera. Así la pantalla apaga el
+  botón y la documentación dice lo mismo.
