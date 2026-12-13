@@ -1282,3 +1282,26 @@ describe('regla de textos (§3.4)', () => {
     }
   });
 });
+
+// Etapa N3, revisión independiente (R-9 de $SP/doc-rev.md; falla con 858717a8): una terminal que abre la pantalla
+// durante el Retry-After que recibió otra recibe de Go la consulta guardada, con lo que falta de la espera
+// (recheck_wait_seconds) y el Retry-After completo de la nube (error.retry_after_seconds). La pantalla usa el mayor de
+// los dos: deja «Volver a revisar» apagado más de lo que pide la nube, mientras el texto dice la hora correcta.
+describe('revisión N3', () => {
+  it('R-9: con la consulta guardada de un CLOUD_BUSY, «Volver a revisar» se enciende a la hora que dice el texto', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    answer({
+      ...failedBusy,
+      fresh: false,
+      recheck_wait_seconds: 60,
+      recheck_after: '2026-12-13T18:05:00.000000Z',
+    });
+    render(<CloudPage timezone={timezone} canManageLicense />);
+    await flush();
+    await flush();
+    const recheck = () => within(autoSection()).getByRole('button', { name: 'Volver a revisar' });
+    expect(disabled(recheck())).toBe(true);
+    await flush(61_000);
+    expect(disabled(recheck()), 'apagado 240 s más de lo que falta del Retry-After').toBe(false);
+  });
+});

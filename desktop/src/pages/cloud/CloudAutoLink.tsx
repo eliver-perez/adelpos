@@ -111,10 +111,11 @@ export function CloudAutoLink({
       const next = await checkCloudAuto(address.current);
       if (!alive()) return;
       const at = Date.now();
-      const seconds = Math.max(
-        next.recheck_wait_seconds || 0,
-        next.error?.retry_after_seconds || 0,
-      );
+      // Lo que falta de la espera, calculado por Go al responder (la reutilización o el Retry-After, también el de una
+      // consulta guardada de otra terminal). Nunca el Retry-After completo de error.retry_after_seconds: con la consulta
+      // guardada apagaría el botón más de lo que dice «Podrás volver a revisar a las …» (revisión R-9).
+      const wait = next.recheck_wait_seconds;
+      const seconds = typeof wait === 'number' && Number.isFinite(wait) && wait > 0 ? wait : 0;
       setCheck(next);
       setProblem('');
       setAfter(null);
