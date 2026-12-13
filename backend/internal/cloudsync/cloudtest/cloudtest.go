@@ -1,13 +1,15 @@
 // Package cloudtest es una nube simulada para las pruebas automáticas del envío a ADEL POS Cloud (etapa N1, Fase E): un
-// httptest.Server en loopback que habla el contrato v1.0.0 lo suficiente para probar el cliente, el trabajo de envío y
-// las rutas, y que **comprueba cada firma** como la nube (contrato, secciones 4, 5.3, 5.4, 6.2 y 6.3): el desafío de un
-// solo uso, de su propósito y de su par, el mensaje armado con lo que de verdad llegó (host, método, ruta, compresión,
-// hora y el SHA-256 del cuerpo tal como viajó) y la firma Ed25519 con la llave pública que se presentó. Lo que no
-// cuadra responde como la nube y queda contado en Failures: una prueba exige que sea cero.
+// httptest.Server en loopback que habla el contrato v1.1.0 lo suficiente para probar el cliente, el trabajo de envío y
+// las rutas, y que **comprueba cada firma** como la nube (contrato, secciones 4, 5.3, 5.4, 5 bis.4, 5 bis.5, 6.2 y 6.3):
+// el desafío de un solo uso, de su propósito y de su par, el mensaje armado con lo que de verdad llegó (host, método,
+// ruta, compresión, hora y el SHA-256 del cuerpo tal como viajó; en la conexión automática, el prefijo de **esa** ruta)
+// y la firma Ed25519 con la llave pública que se presentó. Lo que no cuadra responde como la nube y queda contado en
+// Failures: una prueba exige que sea cero.
 //
-// Cada ruta responde lo normal (vincular, estado, licencia, lotes en orden y desvincular), y una prueba puede cambiar
-// la respuesta con Hook (un error del contrato, una respuesta sin su forma, una espera…). Solo lo importan archivos de
-// prueba: fuera de una prueba (testing.Testing) no arma nada. Nunca habla con cloud.sicrat.com.
+// Cada ruta responde lo normal (vincular, la conexión automática con su sucursal, estado, licencia, lotes en orden y
+// desvincular), y una prueba puede cambiar la respuesta con Hook (un error del contrato, una respuesta sin su forma,
+// una espera…). Solo lo importan archivos de prueba: fuera de una prueba (testing.Testing) no arma nada. Nunca habla
+// con cloud.sicrat.com.
 package cloudtest
 
 import (
@@ -46,6 +48,9 @@ const (
 	RouteLicense    = "license"
 	RouteBatches    = "batches"
 	RouteUnlink     = "unlink"
+	// Las dos rutas de la conexión automática (versión 1.1.0, etapa N3).
+	RouteAutoCheck = "links/auto/check"
+	RouteAutoLink  = "links/auto"
 )
 
 // Request es lo que llegó a una ruta, ya verificado.
@@ -144,6 +149,26 @@ type Server struct {
 	revisions map[string]int64
 	// checkpoints da «checkpoints» de la respuesta de cada lote aceptado (nil: la lista vacía).
 	checkpoints func(*contract.Batch) []Checkpoint
+	// auto es la sucursal de la conexión automática (nil: no existe, branch_not_ready).
+	auto *autoBranch
+}
+
+// autoBranch es la sucursal registrada con el license_id de la instalación (contrato 5 bis.1), con su bandera
+// «Conexión automática» (5 bis.9) y las solicitudes de reemplazo de cada par (5 bis.8).
+type autoBranch struct {
+	account   string
+	branch    string
+	enabled   bool
+	suspended bool
+	requests  map[string]*replacementRecord
+}
+
+// replacementRecord es la última solicitud de reemplazo de un par: pending, approved (vale para vincular), rejected o
+// expired. La que ya sirvió para vincular se borra (la consulta responde null).
+type replacementRecord struct {
+	status      string
+	requestedAt time.Time
+	decidedAt   *time.Time
 }
 
 // Checkpoint es el resultado de un corte de control en la respuesta de un lote (contrato 8.7 y 12.4).
@@ -283,14 +308,94 @@ func (server *Server) SetLicenseRevision(licenseID string, revision int64) {
 	server.revisions[licenseID] = revision
 }
 
-// Unlink cierra la vinculación de un par desde la nube (por el dueño o el personal).
+// Unlink cierra la vinculación de un par desde la nube (por el dueño o el personal). Con by_admin o by_owner apaga la
+// bandera «Conexión automática» de la sucursal de la conexión automática, si es la suya (contrato 5 bis.9).
 func (server *Server) Unlink(serverID, reason string) {
 	server.mutex.Lock()
 	defer server.mutex.Unlock()
 	if current, found := server.links[serverID]; found {
 		current.unlinked = true
 		current.unlinkReason = reason
+		if server.auto != nil && (reason == "by_admin" || reason == "by_owner") && current.branch == server.auto.branch &&
+			current.account == server.auto.account {
+			server.auto.enabled = false
+		}
 	}
+}
+
+// SetAutoBranch crea la sucursal de la conexión automática con su cuenta y su nombre, con la bandera encendida, sin
+// suspender y sin solicitudes (como la crea el propietario, contrato 5 bis.1 y 5 bis.9).
+func (server *Server) SetAutoBranch(account, branch string) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.auto = &autoBranch{account: account, branch: branch, enabled: true, requests: map[string]*replacementRecord{}}
+}
+
+// SetAutoLinkEnabled enciende o apaga la bandera «Conexión automática» de la sucursal (debe existir).
+func (server *Server) SetAutoLinkEnabled(enabled bool) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.auto.enabled = enabled
+}
+
+// SetBranchSuspended suspende (o reactiva) la sucursal: la conexión automática responde account_suspended.
+func (server *Server) SetBranchSuspended(suspended bool) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.auto.suspended = suspended
+}
+
+// LinkOther vincula otra instalación (otro par) a la sucursal de la conexión automática: «la otra computadora».
+func (server *Server) LinkOther(serverID string) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.links[serverID] = &link{id: newUUID(), branch: server.auto.branch, account: server.auto.account, linkedAt: time.Now()}
+}
+
+// DecideReplacement aprueba o rechaza la solicitud de reemplazo de un par, como el propietario en el panel (5 bis.8).
+func (server *Server) DecideReplacement(serverID string, approve bool) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	record := server.auto.requests[serverID]
+	if record == nil {
+		server.t.Errorf("cloudtest: el par %s no tiene una solicitud de reemplazo", serverID)
+		return
+	}
+	now := time.Now()
+	record.decidedAt = &now
+	record.status = "rejected"
+	if approve {
+		record.status = "approved"
+	}
+}
+
+// ExpireReplacement vence la aprobación de la solicitud de un par sin usarse (decided_at queda en la aprobación).
+func (server *Server) ExpireReplacement(serverID string) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	if record := server.auto.requests[serverID]; record != nil && record.status == "approved" {
+		record.status = "expired"
+	}
+}
+
+// ReplacementStatus es el estado de la última solicitud de reemplazo de un par («» si no hay).
+func (server *Server) ReplacementStatus(serverID string) string {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	if server.auto == nil || server.auto.requests[serverID] == nil {
+		return ""
+	}
+	return server.auto.requests[serverID].status
+}
+
+// UnlinkReason es el motivo con que se cerró la vinculación de un par («» si sigue activa o no existe).
+func (server *Server) UnlinkReason(serverID string) string {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	if current, found := server.links[serverID]; found && current.unlinked {
+		return current.unlinkReason
+	}
+	return ""
 }
 
 // Linked dice si el par tiene una vinculación activa.
@@ -369,6 +474,8 @@ func (server *Server) serve(writer http.ResponseWriter, request *http.Request) {
 		server.serveChallenge(writer, request, raw)
 	case route == RouteLinks && request.Method == http.MethodPost:
 		server.serveLink(writer, request, raw)
+	case (route == RouteAutoCheck || route == RouteAutoLink) && request.Method == http.MethodPost:
+		server.serveAuto(writer, request, route, raw)
 	case route == RouteStatus && request.Method == http.MethodGet,
 		route == RouteLicense && request.Method == http.MethodPut,
 		route == RouteBatches && request.Method == http.MethodPost,
@@ -534,6 +641,179 @@ func (server *Server) serveLink(writer http.ResponseWriter, request *http.Reques
 		body := server.commonLocked(current)
 		return jsonReply(200, body)
 	})
+}
+
+// autoMessages son los textos de la nube para los rechazos de la conexión automática (contrato 7.2 y 5 bis.6).
+var autoMessages = map[string]string{
+	"cloud_inactive":                "Tu licencia no incluye ADEL POS Cloud o ya venció. Los datos se guardan en el restaurante y se enviarán cuando se active.",
+	"account_suspended":             "Tu cuenta de ADEL POS Cloud está suspendida. Los datos se guardan en el restaurante y se enviarán cuando se reactive.",
+	"branch_not_ready":              "Tu servicio está contratado; tu cuenta aún se está preparando. Intenta más tarde o usa una clave de conexión.",
+	"auto_link_disabled":            "Esta sucursal no admite la conexión automática. Pide una clave de conexión.",
+	"installation_linked_elsewhere": "Esta computadora ya está conectada a otra sucursal de ADEL POS Cloud. Desconéctala primero.",
+	"replacement_pending_approval":  "Esta sucursal ya está conectada desde otra computadora. Pedimos la aprobación del administrador para cambiarla; intenta de nuevo cuando la apruebe o usa una clave de conexión.",
+	"check_replacement_none":        "Esta sucursal ya está conectada desde otra computadora. Puedes pedirle al administrador que conecte esta en su lugar, o usar una clave de conexión.",
+	"check_replacement_pending":     "Ya pediste conectar esta computadora en lugar de la otra. Espera la aprobación del administrador o usa una clave de conexión.",
+}
+
+var autoStatus = map[string]int{
+	"cloud_inactive": 403, "account_suspended": 403, "branch_not_ready": 404, "auto_link_disabled": 409,
+	"installation_linked_elsewhere": 409, "replacement_pending_approval": 409,
+}
+
+// serveAuto verifica una petición de la conexión automática (secciones 5 bis.3 a 5 bis.5: el cuerpo de vincular sin
+// la clave, el desafío «link» de ese par y la firma del mensaje de **esa** ruta) y la atiende como la nube: la consulta
+// responde 200 con lo que pasaría; la vinculación vincula o rechaza.
+func (server *Server) serveAuto(writer http.ResponseWriter, request *http.Request, route string, raw []byte) {
+	var input struct {
+		ServerID    string  `json:"server_id"`
+		PublicKey   string  `json:"installation_public_key"`
+		LicenseJWS  string  `json:"license_jws"`
+		AppVersion  string  `json:"app_version"`
+		POSTime     string  `json:"pos_time"`
+		ChallengeID string  `json:"challenge_id"`
+		Proof       string  `json:"proof"`
+		LinkCode    *string `json:"link_code"`
+	}
+	if json.Unmarshal(raw, &input) != nil || request.Header.Get(HeaderSignature) != "" ||
+		request.Header.Get("Content-Type") != "application/json" {
+		server.fail(writer, request, ErrorReply(400, "invalid_request", false, map[string]any{"field": "body"}), route+": cuerpo")
+		return
+	}
+	_, okTime := contract.ParseInstant(input.POSTime)
+	if input.LinkCode != nil || !okTime || !contract.IsUUIDv4(input.ServerID) || !validPublicKey(input.PublicKey) ||
+		strings.Count(input.LicenseJWS, ".") != 2 || !contract.ValidAppVersion(input.AppVersion) {
+		server.fail(writer, request, ErrorReply(400, "invalid_request", false, map[string]any{"field": "body"}), route+": formato")
+		return
+	}
+	record, ok := server.consume(input.ChallengeID, "link", input.ServerID, input.PublicKey)
+	if !ok {
+		server.fail(writer, request, ErrorReply(401, "challenge_invalid", true, nil), route+": desafío")
+		return
+	}
+	build := contract.AutoLinkMessage
+	if route == RouteAutoCheck {
+		build = contract.AutoLinkCheckMessage
+	}
+	message, err := build(contract.AutoLinkProof{
+		Environment: server.environment, Host: server.host(), ChallengeID: input.ChallengeID, Nonce: record.nonce,
+		ServerID: input.ServerID, InstallationPublicKey: input.PublicKey, LicenseJWS: input.LicenseJWS,
+		POSTime: input.POSTime,
+	})
+	if err != nil || !verify(input.PublicKey, message, input.Proof) {
+		server.fail(writer, request, ErrorReply(401, "signature_invalid", false, nil), route+": firma")
+		return
+	}
+	received := Request{Route: route, Method: request.Method, Header: request.Header, Body: raw, ServerID: input.ServerID}
+	server.respond(writer, request, received, func() *Reply {
+		server.mutex.Lock()
+		defer server.mutex.Unlock()
+		if route == RouteAutoCheck {
+			return server.autoCheckLocked(input.ServerID)
+		}
+		return server.autoLinkLocked(input.ServerID, input.LicenseJWS)
+	})
+}
+
+// autoDecisionLocked decide como la nube (comprobaciones 5 a 9 de 5 bis.5): el resultado, el código del rechazo y la
+// vinculación de la otra computadora que se reemplazaría (con un reemplazo aprobado).
+func (server *Server) autoDecisionLocked(serverID string) (result string, code string, other *link) {
+	if !server.cloudOK {
+		return "rejected", "cloud_inactive", nil
+	}
+	branch := server.auto
+	if branch == nil {
+		return "rejected", "branch_not_ready", nil
+	}
+	if branch.suspended {
+		return "rejected", "account_suspended", nil
+	}
+	own, found := server.links[serverID]
+	ownActive := found && !own.unlinked
+	if ownActive && own.branch == branch.branch && own.account == branch.account {
+		return "already_linked", "", nil
+	}
+	if !branch.enabled {
+		return "rejected", "auto_link_disabled", nil
+	}
+	if ownActive {
+		return "rejected", "installation_linked_elsewhere", nil
+	}
+	for id, current := range server.links {
+		if id != serverID && !current.unlinked && current.branch == branch.branch && current.account == branch.account {
+			if request := branch.requests[serverID]; request != nil && request.status == "approved" {
+				return "ready", "", current
+			}
+			return "rejected", "replacement_pending_approval", nil
+		}
+	}
+	return "ready", "", nil
+}
+
+func (server *Server) autoTargetLocked(replaces bool) map[string]any {
+	return map[string]any{"account_name": server.auto.account, "branch_name": server.auto.branch, "replaces_installation": replaces}
+}
+
+// autoCheckLocked es la respuesta 200 de la consulta (5 bis.6).
+func (server *Server) autoCheckLocked(serverID string) *Reply {
+	result, code, other := server.autoDecisionLocked(serverID)
+	body := map[string]any{"result": result, "link": nil, "error": nil, "server_time": contract.FormatInstant(time.Now())}
+	body["cloud"] = server.commonLocked(&link{})["cloud"]
+	switch {
+	case result != "rejected":
+		body["link"] = server.autoTargetLocked(other != nil)
+	case code == "replacement_pending_approval":
+		body["link"] = server.autoTargetLocked(true)
+		message := autoMessages["check_replacement_none"]
+		var replacement any
+		if request := server.auto.requests[serverID]; request != nil {
+			value := map[string]any{"status": request.status, "requested_at": contract.FormatInstant(request.requestedAt), "decided_at": nil}
+			if request.decidedAt != nil {
+				value["decided_at"] = contract.FormatInstant(*request.decidedAt)
+			}
+			if request.status == "pending" {
+				message = autoMessages["check_replacement_pending"]
+			}
+			replacement = value
+		}
+		body["replacement"] = replacement
+		body["error"] = map[string]any{"code": code, "message": message, "retryable": false, "details": map[string]any{}}
+	default:
+		body["error"] = map[string]any{"code": code, "message": autoMessages[code], "retryable": false, "details": map[string]any{}}
+	}
+	return jsonReply(200, body)
+}
+
+// autoLinkLocked vincula como 5 bis.7, o rechaza; con replacement_pending_approval guarda la solicitud (5 bis.8).
+func (server *Server) autoLinkLocked(serverID, licenseJWS string) *Reply {
+	result, code, other := server.autoDecisionLocked(serverID)
+	if result == "rejected" {
+		if code == "replacement_pending_approval" {
+			if request := server.auto.requests[serverID]; request == nil || request.status != "pending" {
+				server.auto.requests[serverID] = &replacementRecord{status: "pending", requestedAt: time.Now()}
+			}
+		}
+		return &Reply{Status: autoStatus[code], Body: mustJSON(map[string]any{
+			"error":       map[string]any{"code": code, "message": autoMessages[code], "retryable": false, "details": map[string]any{}},
+			"server_time": contract.FormatInstant(time.Now()),
+		})}
+	}
+	current := server.links[serverID]
+	if result == "ready" {
+		if other != nil {
+			other.unlinked = true
+			other.unlinkReason = "replaced"
+		}
+		delete(server.auto.requests, serverID)
+		current = &link{id: newUUID(), branch: server.auto.branch, account: server.auto.account, linkedAt: time.Now()}
+		server.links[serverID] = current
+	}
+	server.licenses = append(server.licenses, licenseJWS)
+	return jsonReply(200, server.commonLocked(current))
+}
+
+func mustJSON(value any) string {
+	body, _ := json.Marshal(value)
+	return string(body)
 }
 
 // commonLocked arma link, cloud, data, clock y server_time (con el mutex tomado).
