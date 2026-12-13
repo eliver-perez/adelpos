@@ -225,8 +225,12 @@ func (service *Service) adoptLink(ctx context.Context, baseURL string, link clie
 
 // recoverLink: sin vinculación en la base, pero con el archivo de fuera de ella (un respaldo anterior a la vinculación
 // se restauró), GET /status en esa dirección. Con 200 se adopta la vinculación (época nueva y carga inicial completa,
-// como en cualquier restauración). Si la nube dice que el par ya no está vinculado, el archivo se borra. Cualquier otra
-// falla se reintenta en otro ciclo.
+// como en cualquier restauración), **solo si es la misma del archivo** (su link_id): el archivo solo se escribe con una
+// vinculación que alguien aceptó. Si la nube tiene a este par en otra vinculación (etapa N3.1, revisión R-1: por
+// ejemplo, la de un destino que nadie aceptó y que no se pudo cerrar en la nube), no se adopta y el archivo se borra; la
+// consulta de la conexión automática dirá already_linked con su destino, y recuperarla pide aceptar el aviso. Si la
+// nube dice que el par ya no está vinculado, el archivo también se borra. Cualquier otra falla se reintenta en otro
+// ciclo.
 func (service *Service) recoverLink(ctx context.Context) bool {
 	record, found := readLinkFile(service.options.LinkFile)
 	if !found {
@@ -250,6 +254,11 @@ func (service *Service) recoverLink(ctx context.Context) bool {
 			return false
 		}
 		service.logger.Warn("cloud_link_recovery_failed", "reason", err.Error())
+		return false
+	}
+	if response.Link.LinkID != record.LinkID {
+		service.logger.Warn("cloud_link_not_recovered", "reason", "other_link")
+		_ = removeLinkFile(service.options.LinkFile)
 		return false
 	}
 	if _, err := service.adoptLink(ctx, record.CloudURL, response.Link, response.Data, response.Cloud, response.Clock, ""); err != nil {
