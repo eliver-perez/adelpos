@@ -134,6 +134,7 @@ export function ServerOnlyPage({
   canAdminister,
   onAdministration,
   onMaintenance,
+  cloudNotice,
 }: {
   // settings.manage: ver las terminales conectadas, el servicio y los respaldos (Go vuelve a exigirlo).
   canManage: boolean;
@@ -141,6 +142,8 @@ export function ServerOnlyPage({
   onAdministration: () => void;
   // Abre Sistema › Mantenimiento desde el aviso de respaldos.
   onMaintenance?: () => void;
+  // Etapa N3 (§3.3): el aviso «Tu sucursal ya puede conectarse a Reportes en línea», si App decide mostrarlo.
+  cloudNotice?: ReactNode;
 }) {
   const status = useLiveResource<ServiceStatus>('maintenance_service', {
     enabled: canManage,
@@ -158,6 +161,7 @@ export function ServerOnlyPage({
         description="Esta computadora guarda los datos del restaurante y atiende a las terminales. En ella no se vende."
       />
       {canManage && <BackupAlertBanner onOpen={canAdminister ? onMaintenance : undefined} />}
+      {cloudNotice}
       <div className="server-only-cards">
         <StatusCard
           icon="server"

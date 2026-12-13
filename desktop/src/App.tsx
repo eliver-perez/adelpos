@@ -67,6 +67,8 @@ import { ClockBlockPage } from './pages/license/ClockBlockPage';
 import { LicenseNotices } from './pages/license/LicenseNotices';
 import { LicensePage } from './pages/license/LicensePage';
 import { CloudPage } from './pages/cloud/CloudPage';
+import { CloudAutoNotice } from './pages/cloud/CloudAutoNotice';
+import { cloudAutoLinkCapability } from './services/cloud';
 import {
   licenseCapability,
   licenseChangeEvent,
@@ -697,8 +699,14 @@ function ApplicationContent({
           />
         );
       case 'cloud':
-        // Etapa N2 (§1, N2-D1): Configuración › Reportes en línea.
-        return <CloudPage timezone={identity.establishment.timezone} />;
+        // Etapa N2 (§1, N2-D1): Configuración › Reportes en línea. Etapa N3: «Buscar actualización» de la licencia en
+        // la conexión automática solo con «Administrar la licencia» (N3-D19).
+        return (
+          <CloudPage
+            timezone={identity.establishment.timezone}
+            canManageLicense={can(licenseManagePermission)}
+          />
+        );
       case 'clock':
         // Etapa L1 (Fase E, §6.2): la pantalla de la fecha y hora de la computadora principal.
         return license ? (
@@ -763,6 +771,12 @@ function ApplicationContent({
     />
   );
   const navigation: NavigationValue = { screen, home, requestScreen, setTail };
+  // Etapa N3 (§3.3, N3-D9): «Tu sucursal ya puede conectarse a Reportes en línea», en la pantalla de inicio, para quien
+  // puede abrir Reportes en línea con un servidor que anuncia la conexión automática.
+  const cloudNotice =
+    canOpen('cloud', identity.user.permissions) && serverHas(cloudAutoLinkCapability) ? (
+      <CloudAutoNotice userID={identity.user.id} onOpen={() => void requestScreen('cloud')} />
+    ) : null;
   // Etapa L1 (Fase E): avisos de la licencia y de la hora en todas las pantallas (en la captura, en un renglón).
   const licenseNotices = license ? (
     <LicenseNotices
@@ -804,6 +818,7 @@ function ApplicationContent({
                 canAdminister={canOpen('administration', identity.user.permissions)}
                 onAdministration={() => void requestScreen('administration')}
                 onMaintenance={() => void requestScreen('maintenance')}
+                cloudNotice={cloudNotice}
               />
             ) : (
               content()
@@ -855,6 +870,7 @@ function ApplicationContent({
           {can('settings.manage') && screen === home && !reducedBar && (
             <BackupAlertBanner onOpen={() => void requestScreen('maintenance')} />
           )}
+          {screen === home && !reducedBar && cloudNotice}
           {licenseNotices}
           <Breadcrumb
             screen={screen}

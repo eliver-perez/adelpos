@@ -10235,3 +10235,12 @@ th[aria-sort='descending'] {
 .cloud-support {
   margin-top: 24px;
 }
+/* Etapa N3 (Fase C): la conexión automática (pages/cloud/CloudAutoLink.tsx). El aviso con destino usa .cloud-privacy y
+   el aviso de la pantalla principal, .license-notice-info. */
+.cloud-auto-lines {
+  display: grid;
+  gap: 8px;
+  max-width: 880px;
+  font-size: 14px;
+  line-height: 1.6;
+}
