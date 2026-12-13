@@ -100,6 +100,11 @@ var capabilities = []string{
 	// soporte), con «Administrar Reportes en línea» (cloud.manage). El escritorio (N2) muestra Configuración › Reportes en
 	// línea solo con ella.
 	"cloud-link-v1",
+	// Etapa N3 (Fase B, servidor 0.22.0; N3-D10): la conexión automática con ADEL POS Cloud (contrato 1.1.0): GET y POST
+	// cloud/auto-check (lo guardado y la consulta), POST cloud/auto-link (vincular sin clave, con el aviso aceptado y su
+	// versión, la intención y el destino que vio la persona) y «elsewhere» en POST cloud/unlink, con «Administrar
+	// Reportes en línea». Sin ella, el escritorio muestra solo la clave de conexión, como la N2.
+	"cloud-auto-link-v1",
 }
 
 type ErrorBody struct {

@@ -1,7 +1,7 @@
 package cloudsync
 
-// El estado propio del trabajo de envío (las columnas de la sección «Fase E» de la 0033 y de la sección «Fase A» de la
-// 0034 en app.cloud_state): la última respuesta de la nube, el último error, la pausa con su motivo y la espera
+// El estado propio del trabajo de envío (las columnas de la sección «Fase E» de la 0033, de la sección «Fase A» de la
+// 0034 y, aparte, de la sección «Fase B» de la 0035 en app.cloud_state): la última respuesta de la nube, el último error, la pausa con su motivo y la espera
 // creciente, lo que dejó de enviarse, lo último que dijo la nube, la entrega de la licencia y el último corte de
 // control comparado (etapa N2, N2-D3). El resto de la fila (la vinculación, la época, las secuencias, la carga inicial y
 // la «Última sincronización», last_accepted_at) es del motor. Vive en la base, como el del motor: al restaurar un
@@ -61,10 +61,25 @@ type syncState struct {
 	CheckpointEpoch  string
 }
 
-// stateStore guarda syncState. El de PostgreSQL es pgStore; las pruebas sin base usan uno en memoria.
+// autoCheckState son las columnas de la sección «Fase B» de la 0035 (etapa N3, N3-D8): lo que dijo la última consulta
+// de fondo de la conexión automática. Tiene su propia lectura y escritura: Save (que vincular y desconectar llaman con
+// el estado desde cero) no la toca.
+type autoCheckState struct {
+	// LicenseSHA256 es la licencia que presentó esa consulta (vacío: ninguna todavía). Con la misma licencia no se vuelve
+	// a consultar en el fondo («una vez por revisión»).
+	LicenseSHA256 string
+	// Ready: la nube respondió «ready». Vincular lo apaga.
+	Ready bool
+	// At es cuándo se hizo (nil sin LicenseSHA256).
+	At *time.Time
+}
+
+// stateStore guarda syncState y autoCheckState. El de PostgreSQL es pgStore; las pruebas sin base usan uno en memoria.
 type stateStore interface {
 	Load(ctx context.Context) (syncState, error)
 	Save(ctx context.Context, state syncState) error
+	LoadAutoCheck(ctx context.Context) (autoCheckState, error)
+	SaveAutoCheck(ctx context.Context, state autoCheckState) error
 }
 
 // pgStore lee y escribe las columnas de la «Fase E» (0033) y de la «Fase A» (0034) en la única fila de app.cloud_state,
@@ -138,6 +153,39 @@ func (store pgStore) Save(ctx context.Context, state syncState) error {
 		state.QuarantinedRecords, state.LicenseDeliveredSHA256, state.LicenseRejectedSHA256, state.LicenseRejectedReason,
 		state.CheckpointID, state.CheckpointResult, state.CheckpointAt, state.CheckpointEpoch)
 	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// LoadAutoCheck lee las columnas de la consulta de fondo (sección «Fase B» de la 0035).
+func (store pgStore) LoadAutoCheck(ctx context.Context) (autoCheckState, error) {
+	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
+	var state autoCheckState
+	err := store.pool.QueryRow(ctx, `SELECT coalesce(auto_check_license_sha256,''), auto_check_ready, auto_check_at
+        FROM app.cloud_state`).Scan(&state.LicenseSHA256, &state.Ready, &state.At)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return state, errors.New("falta la fila del estado de la nube")
+	}
+	return state, err
+}
+
+// SaveAutoCheck escribe solo las columnas de la consulta de fondo, como Save: una transacción corta del pool propio, con
+// lock_timeout y sin ningún candado consultivo.
+func (store pgStore) SaveAutoCheck(ctx context.Context, state autoCheckState) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	tx, err := store.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '"+storeLockTimeout+"'"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app.cloud_state SET auto_check_license_sha256=NULLIF($1,''), auto_check_ready=$2,
+            auto_check_at=$3, updated_at=now()`, state.LicenseSHA256, state.Ready, state.At); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

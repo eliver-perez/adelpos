@@ -1,9 +1,13 @@
 package client
 
-// Las respuestas 200 de la nube (contrato, secciones 4, 5.6, 6.4, 8.7, 13, 14 y 15). Los campos que el punto de venta
-// no conoce se ignoran (sección 2.1): así una versión 1.x posterior puede agregar campos sin romper nada.
+// Las respuestas 200 de la nube (contrato, secciones 4, 5.6, 5 bis.6, 6.4, 8.7, 13, 14 y 15). Los campos que el punto
+// de venta no conoce se ignoran (sección 2.1): así una versión 1.x posterior puede agregar campos sin romper nada.
 
-import "local/ad-el-pos/server/internal/cloudsync/contract"
+import (
+	"encoding/json"
+
+	"local/ad-el-pos/server/internal/cloudsync/contract"
+)
 
 // Health es la respuesta de GET /api/health: si la nube está viva y de qué entorno es (sección 6.4).
 type Health struct {
@@ -61,7 +65,99 @@ type Data struct {
 	MissingAfterRestore   int64    `json:"missing_after_restore"`
 }
 
-// LinkResponse es la respuesta de POST /links (sección 5.6).
+// Resultados de la consulta de la conexión automática (sección 5 bis.6).
+const (
+	AutoLinkReady         = "ready"
+	AutoLinkAlreadyLinked = "already_linked"
+	AutoLinkRejected      = "rejected"
+)
+
+// Estados de una solicitud de reemplazo en la consulta (sección 5 bis.6, «replacement.status»).
+const (
+	ReplacementPending  = "pending"
+	ReplacementRejected = "rejected"
+	ReplacementExpired  = "expired"
+)
+
+// AutoLinkTarget es el objeto «link» de la consulta: la sucursal a la que quedaría (o ya está) vinculada la instalación
+// (sección 5 bis.6). Viene con «ready», con «already_linked» y con «rejected» por «replacement_pending_approval»; en ese
+// último caso ReplacesInstallation es true. Con «ready», es true solo con un reemplazo aprobado para este par.
+type AutoLinkTarget struct {
+	AccountName          string `json:"account_name"`
+	BranchName           string `json:"branch_name"`
+	ReplacesInstallation bool   `json:"replaces_installation"`
+}
+
+// AutoLinkReplacement es el objeto «replacement» de la consulta con «replacement_pending_approval»: la última solicitud
+// de reemplazo de este par en esa sucursal (sección 5 bis.6; desde la versión 1.1.0). La que ya sirvió para vincular
+// no cuenta: entonces la nube manda null.
+type AutoLinkReplacement struct {
+	// Status es ReplacementPending, ReplacementRejected o ReplacementExpired.
+	Status string `json:"status"`
+	// RequestedAt es cuándo la pidió (la vinculación que guardó la solicitud).
+	RequestedAt string `json:"requested_at"`
+	// DecidedAt es cuándo la aprobó o la rechazó el propietario; null con «pending».
+	DecidedAt *string `json:"decided_at"`
+}
+
+// AutoLinkError es el objeto «error» de la consulta con «rejected»: el mismo que respondería la vinculación (sección
+// 7.1), salvo el «message» de «replacement_pending_approval», que en la consulta es otro (sección 5 bis.6).
+type AutoLinkError struct {
+	Code      string                     `json:"code"`
+	Message   string                     `json:"message"`
+	Retryable bool                       `json:"retryable"`
+	Details   map[string]json.RawMessage `json:"details"`
+}
+
+// DetailString es details.<name> como texto (falso si no viene o no es texto).
+func (autoError *AutoLinkError) DetailString(name string) (string, bool) {
+	raw, found := autoError.Details[name]
+	if !found {
+		return "", false
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", false
+	}
+	return value, true
+}
+
+// AutoLinkCheckResponse es la respuesta 200 de POST /links/auto/check (sección 5 bis.6): qué pasaría al vincular. La
+// consulta no escribe nada en la nube; solo consume su desafío.
+type AutoLinkCheckResponse struct {
+	// Result es AutoLinkReady, AutoLinkAlreadyLinked o AutoLinkRejected.
+	Result string `json:"result"`
+	// Link es la sucursal (ver AutoLinkTarget), o nil.
+	Link *AutoLinkTarget `json:"link"`
+	// Error es el rechazo con AutoLinkRejected, o nil.
+	Error *AutoLinkError `json:"error"`
+	// Cloud es el estado de la función cloud con la licencia presentada, o nil si la licencia no es válida para el par.
+	Cloud *Cloud `json:"cloud"`
+	// Replacement solo viene con «replacement_pending_approval» (nil también si nunca la pidió).
+	Replacement *AutoLinkReplacement `json:"replacement"`
+	// ServerTime es la hora de la nube.
+	ServerTime string `json:"server_time"`
+}
+
+// valid dice si la respuesta tiene lo que el contrato garantiza y lo que el punto de venta necesita para decidir: un
+// «result» conocido; con «ready» y «already_linked», «link» con sus dos nombres; con «rejected», «error.code»; y con
+// «replacement_pending_approval», también «link» con sus dos nombres (el destino que se muestra antes de pedir el
+// cambio). Lo demás se tolera (sección 17.1).
+func (response *AutoLinkCheckResponse) valid() bool {
+	hasTarget := response.Link != nil && response.Link.AccountName != "" && response.Link.BranchName != ""
+	switch response.Result {
+	case AutoLinkReady, AutoLinkAlreadyLinked:
+		return hasTarget
+	case AutoLinkRejected:
+		if response.Error == nil || response.Error.Code == "" {
+			return false
+		}
+		return response.Error.Code != CodeReplacementPendingApproval || hasTarget
+	}
+	return false
+}
+
+// LinkResponse es la respuesta de POST /links (sección 5.6) y de POST /links/auto (sección 5 bis.7): es la misma.
 type LinkResponse struct {
 	Link       Link           `json:"link"`
 	Cloud      Cloud          `json:"cloud"`

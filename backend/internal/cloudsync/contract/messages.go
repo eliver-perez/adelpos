@@ -1,8 +1,9 @@
 package contract
 
-// Los dos mensajes que firma la instalación para la nube (contrato, secciones 3.4, 5.3 y 6.2), el host que va dentro
-// de ellos (sección 3.3) y la dirección de salud (sección 6.4). La firma la hace licensing.(*Manager).SignCloud, que
-// solo acepta estos dos mensajes.
+// Los mensajes que firma la instalación para la nube (contrato, secciones 3.4, 5.3, 5 bis.4 y 6.2), el host que va
+// dentro de ellos (sección 3.3) y la dirección de salud (sección 6.4). La firma la hace
+// licensing.(*Manager).SignCloud, que solo acepta estos cuatro mensajes: vincular con clave, las dos rutas de la
+// conexión automática (desde la versión 1.1.0, etapa N3) y las peticiones firmadas.
 
 import (
 	"errors"
@@ -18,12 +19,21 @@ const (
 	LinkMessagePrefix = "ADELPOS-CLOUD-V1-LINK"
 	// RequestMessagePrefix es el primer renglón de toda petición firmada (sección 6.2).
 	RequestMessagePrefix = "ADELPOS-CLOUD-V1-REQ"
+	// AutoLinkCheckMessagePrefix es el primer renglón de la prueba de posesión de la consulta de la conexión
+	// automática, POST /api/v1/links/auto/check (sección 5 bis.4; desde la versión 1.1.0).
+	AutoLinkCheckMessagePrefix = "ADELPOS-CLOUD-V1-AUTOLINK-CHECK"
+	// AutoLinkMessagePrefix es el primer renglón de la prueba de posesión de la conexión automática,
+	// POST /api/v1/links/auto (sección 5 bis.4; desde la versión 1.1.0).
+	AutoLinkMessagePrefix = "ADELPOS-CLOUD-V1-AUTOLINK"
 )
 
 // Número de renglones de cada mensaje firmado. Se unen con «\n», sin «\n» al final.
 const (
 	LinkMessageLines    = 10
 	RequestMessageLines = 12
+	// AutoLinkMessageLines vale para los dos mensajes de la conexión automática (la consulta y la vinculación): los
+	// de LinkMessage sin el renglón de la clave.
+	AutoLinkMessageLines = 9
 )
 
 // Entornos de la nube (sección 3.2). El entorno va dentro de cada mensaje firmado, y es el de la licencia.
@@ -73,6 +83,57 @@ func LinkMessage(proof LinkProof) ([]byte, error) {
 		proof.ServerID,
 		proof.InstallationPublicKey,
 		LinkCodeHash(proof.LinkCode),
+		SHA256Hex([]byte(proof.LicenseJWS)),
+		proof.POSTime,
+	})
+}
+
+// AutoLinkProof reúne los datos del mensaje que se firma en las dos rutas de la conexión automática (sección 5 bis.4):
+// los de LinkProof sin la clave de conexión. Cada ruta usa su propio desafío con propósito «link».
+type AutoLinkProof struct {
+	// Environment es el de la licencia: EnvironmentTest o EnvironmentProduction.
+	Environment string
+	// Host es el de la dirección base (HostFromBaseURL).
+	Host string
+	// ChallengeID y Nonce son los del desafío con propósito «link» que se pidió para esa ruta.
+	ChallengeID string
+	Nonce       string
+	// ServerID e InstallationPublicKey son el par de la instalación (licensing.(*Manager).CloudIdentity).
+	ServerID              string
+	InstallationPublicKey string
+	// LicenseJWS es la licencia tal como viaja en «license_jws»: en el mensaje va su SHA-256.
+	LicenseJWS string
+	// POSTime es la hora del punto de venta tal como viaja en «pos_time» (FormatInstant).
+	POSTime string
+}
+
+// AutoLinkCheckMessage arma el mensaje exacto de la consulta de la conexión automática: nueve renglones unidos con
+// «\n», sin «\n» al final, con AutoLinkCheckMessagePrefix en el primero. Una firma de la consulta nunca sirve para
+// vincular, ni al revés. Devuelve un error si algún valor está vacío o trae un salto de línea.
+func AutoLinkCheckMessage(proof AutoLinkProof) ([]byte, error) {
+	return autoLinkMessage(AutoLinkCheckMessagePrefix, proof)
+}
+
+// AutoLinkMessage arma el mensaje exacto de la vinculación automática: como AutoLinkCheckMessage, con
+// AutoLinkMessagePrefix en el primer renglón.
+func AutoLinkMessage(proof AutoLinkProof) ([]byte, error) {
+	return autoLinkMessage(AutoLinkMessagePrefix, proof)
+}
+
+// autoLinkMessage arma el mensaje de una de las dos rutas de la conexión automática: el de LinkMessage sin el renglón
+// de la clave y con el prefijo de la ruta.
+func autoLinkMessage(prefix string, proof AutoLinkProof) ([]byte, error) {
+	if proof.LicenseJWS == "" {
+		return nil, errors.New("falta la licencia del mensaje de la conexión automática")
+	}
+	return joinMessageLines([]string{
+		prefix,
+		proof.Environment,
+		proof.Host,
+		proof.ChallengeID,
+		proof.Nonce,
+		proof.ServerID,
+		proof.InstallationPublicKey,
 		SHA256Hex([]byte(proof.LicenseJWS)),
 		proof.POSTime,
 	})

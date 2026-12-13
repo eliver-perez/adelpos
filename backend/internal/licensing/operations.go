@@ -165,8 +165,10 @@ func ClassifyOperation(method, route string) Operation {
 		// Etapa N1, Fase E: «Reportes en línea». Ver el estado es una lectura (F6); vincular, desconectar y empezar una
 		// época nueva por indicación de soporte (cloud/new-epoch) son administración (F7), y registran con fecha: no se
 		// permiten sin activar ni con la hora no confiable. El envío en segundo plano no pasa por esta tabla: es un trabajo
-		// del servidor, no una operación de una terminal.
-		if read {
+		// del servidor, no una operación de una terminal. Etapa N3: la consulta de la conexión automática (POST
+		// cloud/auto-check) también es una lectura, como el estado: no cambia nada aquí ni en la nube; vincular sin clave
+		// (cloud/auto-link) es administración, como con la clave.
+		if read || route == "cloud/auto-check" {
 			return known(RowRecords, false)
 		}
 		return known(RowAdministration, true)

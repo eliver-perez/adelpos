@@ -46,6 +46,10 @@ const (
 	CodeRateLimited                 = "rate_limited"
 	CodeInternalError               = "internal_error"
 	CodeUnavailable                 = "unavailable"
+	// Solo los responde la conexión automática (versión 1.1.0, secciones 5 bis.5 y 7.2), con «details» vacío.
+	CodeBranchNotReady             = "branch_not_ready"
+	CodeAutoLinkDisabled           = "auto_link_disabled"
+	CodeReplacementPendingApproval = "replacement_pending_approval"
 )
 
 // CodeUnexpectedResponse es el código propio de una respuesta sin la forma del contrato que no es 5xx ni 413: se
@@ -145,6 +149,14 @@ func (signature *SignatureError) Error() string {
 // Unwrap da el error del gestor (licensing.ErrCopiedInstallation, ErrMachineUnverified, ErrIdentityUnavailable…).
 func (signature *SignatureError) Unwrap() error {
 	return signature.Err
+}
+
+// UnexpectedResponse es un 200 que no se pudo leer, presentado como lo que es: la nube contestó algo que esta versión
+// no entiende (unexpected_response, que no se reintenta; guía 9). Lo usa la consulta de la conexión automática (etapa
+// N3, revisión R-4) para reutilizarlo como una respuesta en lugar de tratarlo como «sin conexión».
+func UnexpectedResponse() *APIError {
+	return &APIError{HTTPStatus: 200, Code: CodeUnexpectedResponse, Message: messageUnexpected,
+		Details: map[string]json.RawMessage{}}
 }
 
 // AsAPIError es el *APIError de err, o nil.

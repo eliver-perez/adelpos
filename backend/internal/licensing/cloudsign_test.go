@@ -29,6 +29,15 @@ type cloudVectors struct {
 		Proof                 string `json:"proof"`
 		Valid                 bool   `json:"valid"`
 	} `json:"link_proofs"`
+	AutoLinkProofs []struct {
+		Name                  string `json:"name"`
+		Route                 string `json:"route"`
+		Installation          string `json:"installation"`
+		InstallationPublicKey string `json:"installation_public_key"`
+		Message               string `json:"message"`
+		Proof                 string `json:"proof"`
+		Valid                 bool   `json:"valid"`
+	} `json:"auto_link_proofs"`
 	RequestSignatures []struct {
 		Name         string `json:"name"`
 		Installation string `json:"installation"`
@@ -128,8 +137,9 @@ func TestSignCloudReproducesTheContractVectors(t *testing.T) {
 	}
 }
 
-// Solo se firman los dos mensajes de la nube, con su primer renglón exacto y su número de renglones, sin salto final
-// ni renglones vacíos. Nunca un mensaje del contrato de licencias.
+// Solo se firman los mensajes de la nube, con su primer renglón exacto y su número de renglones, sin salto final ni
+// renglones vacíos. Nunca un mensaje del contrato de licencias. (Los de la conexión automática, etapa N3, en
+// TestSignCloudRejectsTheAutoLinkVariants.)
 func TestSignCloudRejectsAnythingElse(t *testing.T) {
 	h := newHarness(t)
 	vectors := loadCloudVectors(t)
@@ -206,6 +216,125 @@ func TestSignCloudRejectsAnythingElse(t *testing.T) {
 	otherKey := strings.Replace(link, h.fixtures.installations["installation-fixture-a"].PublicKey, h.fixtures.installations["installation-fixture-b"].PublicKey, 1)
 	if _, err := manager.SignCloud([]byte(otherKey)); !errors.Is(err, ErrCloudPairMismatch) {
 		t.Errorf("llave de otra instalación: %v", err)
+	}
+}
+
+// Etapa N3 (contrato 1.1.0, sección 5 bis.4): SignCloud firma los mensajes de la conexión automática de los vectores
+// (auto_link_proofs) y da, byte por byte, las 3 firmas válidas (la consulta y la vinculación de installation-fixture-a
+// y la vinculación de installation-fixture-b), con el par de la identidad que firmó. Una identidad no firma el mensaje
+// de la otra (ErrCloudPairMismatch), y sin la huella comprobada no firma (ErrMachineUnverified). Las 5 firmas inválidas
+// del vector no salen de SignCloud: lo que SignCloud firma para el mensaje presentado es otra firma, la que sí verifica.
+func TestSignCloudSignsTheAutoLinkVectors(t *testing.T) {
+	h := newHarness(t)
+	vectors := loadCloudVectors(t)
+	signers := map[string]*Manager{
+		"installation-fixture-a": cloudSigner(t, h, "installation-fixture-a", machineOriginal),
+		"installation-fixture-b": cloudSigner(t, h, "installation-fixture-b", machineOriginal),
+	}
+	other := map[string]string{"installation-fixture-a": "installation-fixture-b", "installation-fixture-b": "installation-fixture-a"}
+	unverified := cloudSigner(t, h, "installation-fixture-a", "")
+	valid, invalid := 0, 0
+	for _, proof := range vectors.AutoLinkProofs {
+		signer := signers[proof.Installation]
+		if signer == nil {
+			t.Fatalf("%s: instalación desconocida %s", proof.Name, proof.Installation)
+		}
+		signature, err := signer.SignCloud([]byte(proof.Message))
+		if err != nil {
+			t.Fatalf("%s: %v", proof.Name, err)
+		}
+		pair := h.fixtures.installations[proof.Installation]
+		if signature.ServerID != pair.ServerID || signature.PublicKey != pair.PublicKey {
+			t.Errorf("%s: el par devuelto no es el de la identidad que firmó", proof.Name)
+		}
+		if !VerifyProof(proof.Message, signature.Signature, signature.PublicKey) {
+			t.Errorf("%s: la firma no verifica con la llave pública devuelta", proof.Name)
+		}
+		if (signature.Signature == proof.Proof) != proof.Valid {
+			t.Errorf("%s: firma igual al vector=%t; el vector dice valid=%t", proof.Name, signature.Signature == proof.Proof, proof.Valid)
+		}
+		if proof.Valid {
+			valid++
+		} else {
+			invalid++
+		}
+		if _, err := signers[other[proof.Installation]].SignCloud([]byte(proof.Message)); !errors.Is(err, ErrCloudPairMismatch) {
+			t.Errorf("%s: la otra identidad debía negarse con ErrCloudPairMismatch y resultó %v", proof.Name, err)
+		}
+		if proof.Installation == "installation-fixture-a" {
+			if _, err := unverified.SignCloud([]byte(proof.Message)); !errors.Is(err, ErrMachineUnverified) {
+				t.Errorf("%s: sin la huella debía negarse y resultó %v", proof.Name, err)
+			}
+		}
+	}
+	if valid != 3 || invalid != 5 {
+		t.Fatalf("auto_link_proofs: %d válidas y %d inválidas; se esperaban 3 y 5", valid, invalid)
+	}
+}
+
+// Etapa N3: las 19 variantes de los mensajes de la conexión automática que deben rechazarse (las de la revisión de la
+// candidata, docs/ETAPA_N3_AVANCE.md, Fase 0 §3), armadas sobre la consulta (checkMessage) y la vinculación
+// (linkMessage) de installation-fixture-a de los vectores. Todas dan ErrNotCloudMessage: los prefijos se comparan
+// completos y cada uno con su número exacto de renglones, sin salto final, sin renglones vacíos y sin «\r».
+func TestSignCloudRejectsTheAutoLinkVariants(t *testing.T) {
+	h := newHarness(t)
+	vectors := loadCloudVectors(t)
+	manager := cloudSigner(t, h, "installation-fixture-a", machineOriginal)
+	var checkMessage, linkMessage string
+	for _, proof := range vectors.AutoLinkProofs {
+		switch proof.Name {
+		case "check_installation_a":
+			checkMessage = proof.Message
+		case "link_installation_a":
+			linkMessage = proof.Message
+		}
+	}
+	if checkMessage == "" || linkMessage == "" || !strings.Contains(linkMessage, "\ntest\n") {
+		t.Fatal("faltan los mensajes de la conexión automática de los vectores")
+	}
+	withoutLast := func(message string) string { return message[:strings.LastIndex(message, "\n")] }
+	variants := []struct {
+		name    string
+		message string
+	}{
+		{"1 autolink con 8 renglones", withoutLast(linkMessage)},
+		{"2 autolink con 10 renglones", linkMessage + "\nx"},
+		{"3 check con 8 renglones", withoutLast(checkMessage)},
+		{"4 check con 10 renglones", checkMessage + "\nx"},
+		{"5 autolink con salto final", linkMessage + "\n"},
+		{"6 check con salto final", checkMessage + "\n"},
+		{"7 ADELPOS-CLOUD-V1-AUTOLINK-CHECKX", strings.Replace(checkMessage, "ADELPOS-CLOUD-V1-AUTOLINK-CHECK", "ADELPOS-CLOUD-V1-AUTOLINK-CHECKX", 1)},
+		{"8 ADELPOS-CLOUD-V1-AUTOLINKX", strings.Replace(linkMessage, "ADELPOS-CLOUD-V1-AUTOLINK", "ADELPOS-CLOUD-V1-AUTOLINKX", 1)},
+		{"9 ADELPOS-CLOUD-V1-AUTO", strings.Replace(linkMessage, "ADELPOS-CLOUD-V1-AUTOLINK", "ADELPOS-CLOUD-V1-AUTO", 1)},
+		{"10 adelpos-cloud-v1-autolink (minúsculas)", strings.Replace(linkMessage, "ADELPOS-CLOUD-V1-AUTOLINK", "adelpos-cloud-v1-autolink", 1)},
+		{"11 ADELPOS-CLOUD-V2-AUTOLINK", strings.Replace(linkMessage, "ADELPOS-CLOUD-V1-AUTOLINK", "ADELPOS-CLOUD-V2-AUTOLINK", 1)},
+		{"12 ADELPOS-CLOUD-V1-LINK con 9 renglones (sin la clave)", strings.Replace(linkMessage, "ADELPOS-CLOUD-V1-AUTOLINK", "ADELPOS-CLOUD-V1-LINK", 1)},
+		{"13 ADELPOS-CLOUD-V1-REQ con 9 renglones", strings.Replace(linkMessage, "ADELPOS-CLOUD-V1-AUTOLINK", "ADELPOS-CLOUD-V1-REQ", 1)},
+		{"14 ADELPOS-LIC-V1 con 9 renglones", strings.Replace(linkMessage, "ADELPOS-CLOUD-V1-AUTOLINK", "ADELPOS-LIC-V1", 1)},
+		{"15 ADELPOS-LICREQ-V1 con 9 renglones", strings.Replace(linkMessage, "ADELPOS-CLOUD-V1-AUTOLINK", "ADELPOS-LICREQ-V1", 1)},
+		{"16 autolink con un renglón vacío", strings.Replace(linkMessage, "\ntest\n", "\n\n", 1)},
+		{"17 autolink con retorno de carro", strings.Replace(linkMessage, "\ntest\n", "\ntest\r\n", 1)},
+		{"18 autolink con un espacio antes del prefijo", " " + linkMessage},
+		{"19 check con ADELPOS-CLOUD-V1-AUTOLINK- (guion final)", strings.Replace(checkMessage, "ADELPOS-CLOUD-V1-AUTOLINK-CHECK", "ADELPOS-CLOUD-V1-AUTOLINK-", 1)},
+	}
+	if len(variants) != 19 {
+		t.Fatalf("se esperaban 19 variantes y hay %d", len(variants))
+	}
+	seen := map[string]bool{checkMessage: true, linkMessage: true}
+	for _, variant := range variants {
+		if seen[variant.message] {
+			t.Fatalf("%s: la variante no cambió el mensaje o repite otra", variant.name)
+		}
+		seen[variant.message] = true
+		if _, err := manager.SignCloud([]byte(variant.message)); !errors.Is(err, ErrNotCloudMessage) {
+			t.Errorf("%s: se esperaba ErrNotCloudMessage y resultó %v", variant.name, err)
+		}
+	}
+	// Los dos mensajes sin alterar sí se firman con el mismo gestor.
+	for _, message := range []string{checkMessage, linkMessage} {
+		if _, err := manager.SignCloud([]byte(message)); err != nil {
+			t.Fatalf("un mensaje válido de la conexión automática no se firmó: %v", err)
+		}
 	}
 }
 
