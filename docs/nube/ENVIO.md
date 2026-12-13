@@ -696,7 +696,9 @@ la conexión automática (etapa N3)».
   **por llave** (la dirección base, el SHA-256 de la licencia y el `server_id`; un mapa pequeño de hasta 8, que descarta
   la más vieja y no vence para la comparación de `cloud/auto-link`). Hay **una consulta a la vez por host**: las
   llamadas de la misma llave que llegan mientras está en curso esperan esa respuesta, y las de otra llave del mismo host
-  esperan a que termine y vuelven a ver. La consulta tiene su propio plazo de 60 s, independiente de la petición que la
+  esperan a que termine y vuelven a ver. Olvidar lo consultado (vincular, desconectar, otra licencia) no corta una
+  consulta en curso: la siguiente espera a que termine y vuelve a consultar, y la respuesta de antes de olvidar no se
+  guarda ni se entrega (revisión R-10). La consulta tiene su propio plazo de 60 s, independiente de la petición que la
   empezó (si esa se cancela, la respuesta sirve a las demás y queda guardada). Se reutiliza: un `200` de la nube o un
   error que la nube respondió, **2 minutos** (`AutoCheckReuse`) o lo que pida su `Retry-After` si es mayor (hasta una
   hora); sin respuesta (red, plazo, TLS), 10 s. Un `200` que no se pudo leer es una respuesta (`unexpected_response`,
