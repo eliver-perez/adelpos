@@ -2161,3 +2161,77 @@ En `$SP/wt-rev2` con `source $SP/env.sh` (`TMPDIR=$SP/tmp-rev2`):
 - **R-12, se corrige en Go**: durante cualquier espera del host, `cloud/auto-link` responde `429 CLOUD_BUSY` con lo
   que falta, y la consulta `failed` con `CLOUD_BUSY`, sea cual sea el origen de la espera. Así la pantalla apaga el
   botón y la documentación dice lo mismo.
+
+---
+
+## Segunda revisión: R-10 y R-12 (13/12/2026)
+
+Commit **`2c7a07d4`** (sobre `5b2bf79c`). R-11 no lleva código (lo documenta la Fase D). La nube local no se usó.
+
+- **R-10.** `forgetAutoCheck` sube la generación y vacía lo consultado, pero **ya no quita los vuelos en curso**; en
+  `sharedAutoCheck`, un vuelo del mismo host de otra llave **o de otra generación** se espera y después se vuelve a ver
+  (la respuesta de antes de olvidar no se guarda ni se entrega a la llamada nueva, que consulta otra vez). Una a la vez
+  por host, siempre.
+- **R-12.** Nuevo `cloudsync.HostBusyError` (lo que falta y el error con que la nube pidió esperar; `Unwrap` da ese
+  error). `cloudFault` lo responde siempre como **429 `CLOUD_BUSY`** con `details.retry_after_seconds` (lo que falta) y
+  `details.cloud_code` (el código original: `rate_limited`, `unavailable`…), con el texto de la nube. La consulta lo da
+  como `failed` con `error.code: "CLOUD_BUSY"`. Vale para cualquier espera del host, venga de donde venga.
+- **Pruebas** (reales): `TestRevisionN3R10ForgetDuringAFlightAllowsTwoChecksPerHost` y
+  `TestRevisionN3R7LinkingTurnIsReleasedAndNeverBlocksTheCycle` (del commit `895247f3` del revisor, sin cambios) pasan;
+  nuevas `TestAutoCheckAfterForgetWaitsAndAsksAgain` (con la consulta de antes de olvidar en curso no empieza otra, y al
+  terminar se consulta otra vez: `branch_not_ready` y después `ready`, 2 consultas, 1 a la vez),
+  `TestHostWaitFromAnUnavailableAnswer` (un 503 con `Retry-After` 300: 60 s después, vincular y consultar dan la espera
+  con 240 s sin llamar a la nube; al terminar, `ready`) y `administration/TestCloudFaultForAHostBusyWait` (429
+  `CLOUD_BUSY` con `rate_limited`, `unavailable` e `internal_error`; un 503 sin espera sigue `CLOUD_UNAVAILABLE`).
+  **Mutaciones** (revertidas): sin mirar la generación, falla `TestAutoCheckAfterForgetWaitsAndAsksAgain` (entrega la
+  respuesta vieja); vaciando los vuelos al olvidar, fallan esa y la R-10 del revisor. `gofmt`, `vet`, Windows y
+  `format-check` OK. Integración (`cloudsync/...`, `administration`, `cmd`; `-race -tags=integration`, 00:46–00:55, sobre `2c7a07d4`):
+  **ninguna falla**: `cloudsync` 66 PASS, `client` 11, `contract` 29, `engine` 19 y 1 SKIP (el de siempre), `records` 5,
+  `administration` 52 y `cmd/ad-el-pos-server` 13.
+- **Para la documentación** (además de la lista de arriba): durante **cualquier** espera del host, `POST cloud/auto-link`
+  → 429 `CLOUD_BUSY` (`retry_after_seconds` = lo que falta, `cloud_code` = el código con que la nube pidió esperar) y
+  `POST cloud/auto-check` → `failed` con `error.code: "CLOUD_BUSY"`; lo que dice el punto 1 de la lista ya es exacto.
+  En `ENVIO.md`: olvidar lo consultado no corta una consulta en curso; la siguiente la espera.
+
+### Documentación de las correcciones (13/12/2026)
+
+Encargo corto del coordinador sobre `etapa-n3-merge` `26e08f98` (Go `5b2bf79c`, pantalla `f6d036dc` y `d2f21831`), con
+los agregados de la segunda revisión (R-11 y R-12). Commit **`03c6916b`** (solo documentación; ningún archivo de
+código). Lo dicho sale del código de ese árbol (`cloudsync/autolink.go`, `service.go`, `operations.go`,
+`client/address.go` y `errors.go`, `administration/cloud.go`) y de `$SP/doc-correcciones-go.md`.
+
+- **`docs/API_V1.md`**: `cloud/auto-link` exige `notice_version` «2» (una versión con destino; «1» u otra bien formada →
+  400 `CLOUD_NOTICE_REQUIRED`), y `cloud/link` sigue aceptando «1» (escritorio 0.21.0); una vinculación a la vez (R-7);
+  la espera del host (el `Retry-After` de la consulta y el `rate_limited` de la vinculación): la consulta responde
+  `failed` con `CLOUD_BUSY` y la vinculación 429 `CLOUD_BUSY`, con lo que falta y sin llamar a la nube, **sea cual sea el
+  origen de la espera** (decisión R-12); el 409 `CLOUD_AUTO_TARGET_CHANGED` `target` después del 200 con el cierre en la
+  nube (R-1); `unexpected_response` (R-4); la auditoría de R-1 y de `CLOUD_LOCAL_SAVE_FAILED` (R-8, también en
+  `cloud/link`); las direcciones sin el puerto normal (R-2, también en `cloud_url`); lo consultado por llave y una a la
+  vez por host.
+- **`docs/nube/ENVIO.md`**: lo mismo en §15 (por llave, una a la vez por host, la espera del host, `unexpected_response`,
+  la comparación del destino con su **limitación conocida** de comparar por nombres, R-11), el orden de los oyentes en
+  §8 y §15 (primero la bandera, después despertar; O-1), la dirección sin el puerto normal en §9, las vinculaciones de
+  una en una y la auditoría de R-8 en §10, las pruebas de la revisión en §15 y **R-6** en §9: `recoverLink` recupera sin
+  aviso una vinculación ya aceptada, nunca llama a `POST /links/auto` y no audita (la regla de la N1: el trabajo del
+  envío solo escribe `app.cloud_*`; queda `cloud_link_recovered` en la bitácora).
+- **`docs/REPORTES_EN_LINEA.md`**: en §3.1, que solo se conecta al destino aceptado y el texto «Lo que dice ADEL POS
+  Cloud cambió. Revisa otra vez antes de conectar.» (R-1 cambió lo que ve el dueño); en §3.3, la fila de «ADEL POS Cloud
+  respondió algo inesperado…» (R-4). D-1 y R-9 no cambiaron ningún texto de la guía (cita las frases con fecha sin la
+  fecha, y «Volver a revisar» sigue diciendo «Podrás volver a revisar a las …»).
+- **`CLAUDE.md`**: las dos reglas permanentes de la N3 (la versión «2» y el destino aceptado; la espera del host y las
+  vinculaciones de una en una) y la limitación R-11 en §19, en un renglón.
+- `./scripts/dev.sh format` (sin cambios de más) y `format-check`: salida 0; `sync-metadata --check`: coherentes; md5 de
+  `docs/etapas/*.md` antes y después: iguales.
+- **No comprobado**: R-12 está documentado según la decisión del coordinador; en `26e08f98` una espera que vino de un
+  `503 unavailable` todavía hace responder a la vinculación 503 `CLOUD_UNAVAILABLE` (`busyError` copia el error); el
+  cambio de Go que estaba en curso lo alinea con la documentación. R-10 (un olvido con una consulta en curso deja empezar
+  otra contra el mismo host) no se documentó: no lo pidió el encargo.
+
+### Unión final antes de la Fase E (coordinador, 13/12/2026)
+
+`etapa-n3-merge` = `etapa-n3-ab` `2c7a07d4` (R-10, R-12) + la documentación de la Fase D `03c6916b` + una frase de R-10
+en `docs/nube/ENVIO.md` (`4363b97e`). Comprobación rápida sobre ese árbol: `go build`, `go vet` y la compilación de
+Windows bien; `tsc` bien; Vitest **1196 de 1196** (119 archivos); `sync-metadata --check` coherente; `format-check`
+bien. La regresión completa es de la Fase F.
+
+**La Fase E, Parte 2 (con el propietario), queda para más tarde** por decisión del propietario (13/12/2026, 01:15).
