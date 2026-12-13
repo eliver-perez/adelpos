@@ -872,3 +872,114 @@ func TestLicenseAcceptedFlagBeforeWake(t *testing.T) {
 		t.Fatal("el segundo oyente debía despertar al trabajo")
 	}
 }
+
+// Revisión R-12: una espera del host que vino de un 503 unavailable con Retry-After (no de rate_limited) también hace
+// que la vinculación y la consulta respondan la espera (CLOUD_BUSY en las rutas) sin llamar a la nube.
+func TestHostWaitFromAnUnavailableAnswer(t *testing.T) {
+	h := newAutoHarness(t)
+	h.cloud.SetAutoBranch(autoAccount, autoBranch)
+	ctx := context.Background()
+	input := AutoLinkInput{Intent: AutoIntentConnect, AccountName: autoAccount, BranchName: autoBranch}
+	h.autoCheck()
+	h.clock.Advance(AutoCheckReuse)
+	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+		if request.Route == cloudtest.RouteAutoCheck {
+			unavailable := cloudtest.ErrorReply(503, client.CodeUnavailable, true, nil)
+			unavailable.Header = cloudtest.RetryAfter(300)
+			return unavailable
+		}
+		return nil
+	})
+	if view := h.autoCheck(); view.State != AutoStateFailed || view.RecheckWaitSeconds != 300 {
+		t.Fatalf("503 con Retry-After: %+v", view)
+	}
+	h.cloud.SetHook(nil)
+	h.clock.Advance(60 * time.Second)
+	before := h.autoCounts()
+	_, _, err := h.service.AutoLink(ctx, input)
+	var busy *HostBusyError
+	if !errors.As(err, &busy) || busy.RetryAfter != 240*time.Second || busy.Cloud.Code != client.CodeUnavailable {
+		t.Fatalf("vincular durante la espera de un 503: %v", err)
+	}
+	view := h.autoCheck()
+	if !errors.As(view.Problem, &busy) || busy.RetryAfter != 240*time.Second || view.RecheckWaitSeconds != 240 || view.Fresh {
+		t.Fatalf("consultar durante la espera de un 503: %+v", view)
+	}
+	if h.autoCounts() != before {
+		t.Fatalf("durante la espera se llamó a la nube: %v → %v", before, h.autoCounts())
+	}
+	h.clock.Advance(240 * time.Second)
+	if view := h.autoCheck(); !view.Fresh || view.State != AutoStateReady {
+		t.Fatalf("después de la espera: %+v", view)
+	}
+	h.noFailures()
+}
+
+// Revisión R-10: después de olvidar lo consultado con una consulta en curso, la llamada siguiente no se queda con la
+// respuesta de antes de olvidar: espera a que termine la consulta en curso (nunca dos a la vez contra la misma nube) y
+// después consulta otra vez.
+func TestAutoCheckAfterForgetWaitsAndAsksAgain(t *testing.T) {
+	h := newAutoHarness(t)
+	var mutex sync.Mutex
+	inFlight, most := 0, 0
+	release := make(chan struct{})
+	var once sync.Once
+	opened := func() { once.Do(func() { close(release) }) }
+	// Si la prueba falla antes de soltar la primera consulta, se suelta igual (la nube simulada espera sus peticiones
+	// al cerrarse).
+	t.Cleanup(opened)
+	firstSeen := false
+	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+		if request.Route != cloudtest.RouteAutoCheck {
+			return nil
+		}
+		mutex.Lock()
+		inFlight++
+		most = max(most, inFlight)
+		first := !firstSeen
+		firstSeen = true
+		mutex.Unlock()
+		defer func() {
+			mutex.Lock()
+			inFlight--
+			mutex.Unlock()
+		}()
+		if first {
+			// La primera consulta ve la nube de antes (sin la sucursal) y tarda.
+			<-release
+			return &cloudtest.Reply{Status: 200, Body: `{"result":"rejected","link":null,"error":{"code":"branch_not_ready",` +
+				`"message":"Aún no.","retryable":false,"details":{}},"cloud":null,"server_time":"2026-12-07T18:00:00.000000Z"}`}
+		}
+		return nil
+	})
+	before := make(chan AutoCheckView, 1)
+	go func() {
+		view, _ := h.service.AutoCheck(context.Background(), "")
+		before <- view
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for h.cloud.Count(cloudtest.RouteAutoCheck) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Mientras la primera consulta (sin sucursal) sigue en curso, el propietario crea la sucursal y algo olvida lo
+	// consultado.
+	h.cloud.SetAutoBranch(autoAccount, autoBranch)
+	h.service.forgetAutoCheck()
+	after := make(chan AutoCheckView, 1)
+	go func() {
+		view, _ := h.service.AutoCheck(context.Background(), "")
+		after <- view
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if h.cloud.Count(cloudtest.RouteAutoCheck) != 1 {
+		t.Fatal("con la consulta de antes de olvidar en curso, empezó otra")
+	}
+	opened()
+	first, second := <-before, <-after
+	if first.State != AutoStateBranchNotReady || second.State != AutoStateReady || !second.Fresh ||
+		h.cloud.Count(cloudtest.RouteAutoCheck) != 2 || most != 1 {
+		t.Fatalf("después de olvidar: %s, %s (fresh %t), %d consultas, %d a la vez", first.State, second.State, second.Fresh,
+			h.cloud.Count(cloudtest.RouteAutoCheck), most)
+	}
+	h.noFailures()
+}

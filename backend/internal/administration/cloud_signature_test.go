@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
+	"local/ad-el-pos/server/internal/cloudsync"
 	"local/ad-el-pos/server/internal/cloudsync/client"
 	"local/ad-el-pos/server/internal/licensing"
 )
@@ -48,5 +50,24 @@ func TestCloudFaultForSignatureRefusals(t *testing.T) {
 				t.Errorf("%v: details.reason %q, se esperaba %q", testCase.err, reason, testCase.reason)
 			}
 		}
+	}
+}
+
+// Etapa N3, revisión R-12: durante una espera del host (la nube pidió esperar con Retry-After), la ruta responde
+// siempre 429 CLOUD_BUSY con lo que falta, también si la espera vino de un 503 unavailable (cloud_code lo dice).
+func TestCloudFaultForAHostBusyWait(t *testing.T) {
+	for _, code := range []string{client.CodeRateLimited, client.CodeUnavailable, client.CodeInternalError} {
+		cloud := &client.APIError{HTTPStatus: 503, Code: code, Message: "Texto de la nube.", Retryable: true,
+			RetryAfter: 42 * time.Second}
+		fault := cloudFault(fmt.Errorf("envuelto: %w", &cloudsync.HostBusyError{RetryAfter: 42 * time.Second, Cloud: cloud}))
+		details, _ := fault.Details.(map[string]any)
+		if fault.Status != 429 || fault.Code != "CLOUD_BUSY" || fault.Message != "Texto de la nube." ||
+			details["retry_after_seconds"] != 42 || details["cloud_code"] != code {
+			t.Errorf("%s: %+v", code, fault)
+		}
+	}
+	// Sin la espera, un 503 sigue siendo CLOUD_UNAVAILABLE.
+	if fault := cloudFault(&client.APIError{HTTPStatus: 503, Code: client.CodeUnavailable, Retryable: true}); fault.Code != "CLOUD_UNAVAILABLE" {
+		t.Errorf("503 sin espera: %+v", fault)
 	}
 }

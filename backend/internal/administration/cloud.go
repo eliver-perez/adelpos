@@ -521,6 +521,7 @@ func cloudFault(err error) *Fault {
 	var environment *cloudsync.OtherEnvironmentError
 	var local *cloudsync.LocalSaveError
 	var changed *cloudsync.AutoTargetChangedError
+	var busy *cloudsync.HostBusyError
 	var signature *client.SignatureError
 	var transport *client.TransportError
 	switch {
@@ -538,6 +539,15 @@ func cloudFault(err error) *Fault {
 		return &Fault{Status: 409, Code: "CLOUD_ALREADY_LINKED", Message: "Esta sucursal ya está conectada a Reportes en línea. Para conectarla a otra, desconéctala primero."}
 	case errors.Is(err, cloudsync.ErrNotLinked):
 		return &Fault{Status: 409, Code: "CLOUD_NOT_LINKED", Message: "Esta sucursal no está conectada a Reportes en línea."}
+	case errors.As(err, &busy):
+		// Etapa N3 (revisiones R-3 y R-12): la nube pidió esperar a este host y la espera sigue; no se le llamó. Siempre
+		// CLOUD_BUSY con lo que falta, venga de un rate_limited o de un Retry-After de otro código (cloud_code lo dice).
+		message := busy.Cloud.Message
+		if message == "" {
+			message = "Se hicieron demasiados intentos. Espera un momento."
+		}
+		return &Fault{Status: 429, Code: "CLOUD_BUSY", Message: message, Details: map[string]any{
+			"cloud_code": busy.Cloud.Code, "retry_after_seconds": int(busy.RetryAfter / time.Second)}}
 	case errors.As(err, &changed):
 		// Etapa N3 (N3-D5): lo que se pide no coincide con la última consulta; la pantalla vuelve a consultar.
 		return &Fault{Status: 409, Code: "CLOUD_AUTO_TARGET_CHANGED", Message: "Lo que dice ADEL POS Cloud cambió. Revisa otra vez antes de conectar.",
