@@ -24,7 +24,8 @@ Uso (todo en un directorio temporal; el servidor y su base se borran al terminar
     Etapa N3: «automatica» (la conexión automática del contrato 1.1.0 por las rutas de Go, con otro servidor de prueba
     en --puerto + 2, ADEL_TEST_CLOUD_ADDRESS y ADEL_TEST_CLOUD_AUTO_REUSE; el simulador de la nube hace de la otra
     computadora) no corre por omisión: --escenarios automatica, sola o después de las demás. Necesita la nube local
-    1.1.0 (con su panel, «reemplazo-aprobar» y «sim»).
+    1.1.0 (con su panel, «reemplazo-aprobar» y «sim»). Desde la etapa N3.1, la 1.1.1: la consulta trae el branch_id, el
+    destino se manda con él y la auditoría lo guarda.
 
     # La carga inicial con un paquete del sistema anterior (la frase de paso por la entrada estándar):
     python3 scripts/nube-local-e2e.py --nube … --trabajo … --pg-port 55497 --historial-paquete <x.adelmig> \
@@ -1427,9 +1428,12 @@ class Prueba:
         return view
 
     def auto_link(self, pos, intent, target, status=200, code=None):
-        """POST cloud/auto-link con el aviso aceptado (versión 2), la intención y el destino que mostró la consulta."""
-        body = {"intent": intent, "notice_accepted": True, "notice_version": AUTO_NOTICE_VERSION,
-                "target": {"account_name": target["account_name"], "branch_name": target["branch_name"]}}
+        """POST cloud/auto-link con el aviso aceptado (versión 2), la intención y el destino que mostró la consulta, con
+        su branch_id (etapa N3.1, contrato 1.1.1: Go lo manda como expected_branch_id)."""
+        shown = {"account_name": target["account_name"], "branch_name": target["branch_name"]}
+        if target.get("branch_id"):
+            shown["branch_id"] = target["branch_id"]
+        body = {"intent": intent, "notice_accepted": True, "notice_version": AUTO_NOTICE_VERSION, "target": shown}
         result_status, result = pos.request("POST", "cloud/auto-link", body, timeout=180)
         error = result.get("error", {}) if isinstance(result, dict) else {}
         check(result_status == status and (code is None or error.get("code") == code),
@@ -1491,6 +1495,8 @@ class Prueba:
             target = ready["target"]
             check(target["branch_name"] == "Sucursal automática" and target["replaces_installation"] is False and
                   ready["intent"] == "connect" and ready["link_code"], f"ready: {ready}")
+            # Etapa N3.1 (contrato 1.1.1): la consulta trae el branch_id de la sucursal.
+            check(target.get("branch_id") == branch_id, f"ready sin el branch_id de la sucursal: {target}")
             # Ningún camino vincula sin el aviso: sin notice_accepted, CLOUD_NOTICE_REQUIRED en los tres intent.
             for intent in ("connect", "recover", "replace"):
                 names = {"account_name": target["account_name"], "branch_name": target["branch_name"]}
@@ -1506,6 +1512,9 @@ class Prueba:
             method = pos.scalar("SELECT after_state->>'method' FROM app.audit_events WHERE action='cloud.linked' "
                                 "ORDER BY occurred_at DESC LIMIT 1")
             check(method == "auto", f"La auditoría no dice el método automático: {method!r}")
+            accepted = pos.scalar("SELECT after_state->'target'->>'branch_id' FROM app.audit_events "
+                                  "WHERE action='cloud.linked' ORDER BY occurred_at DESC LIMIT 1")
+            check(accepted == branch_id, f"La auditoría no guarda el branch_id aceptado: {accepted!r}")
             elapsed = pos.wait_synced(timeout=300, label="después de conectar sin clave")
             self.note("automatica", "ready_conectar", {"link_id_de_la_nube": bool(link_id), "vinculaciones_activas": cloud_link,
                                                        "metodo": method, "segundos_al_dia": round(elapsed, 1)})

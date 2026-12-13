@@ -440,7 +440,11 @@ const linkBody = (intent: string) => ({
   intent,
   notice_accepted: true,
   notice_version: '2',
-  target: { branch_id: branchID, account_name: 'Restaurante de Pruebas', branch_name: 'Sucursal Norte' },
+  target: {
+    branch_id: branchID,
+    account_name: 'Restaurante de Pruebas',
+    branch_name: 'Sucursal Norte',
+  },
 });
 
 describe('cada estado de la §3.2', () => {
@@ -1368,7 +1372,11 @@ describe('etapa N3.1: el identificador de la sucursal', () => {
     await waitFor(() => expect(sent('cloud_auto_link')).toHaveLength(2));
     expect(sent('cloud_auto_link')[1]!.args.body).toEqual({
       ...linkBody('connect'),
-      target: { branch_id: southID, account_name: 'Restaurante de Pruebas', branch_name: 'Sucursal Sur' },
+      target: {
+        branch_id: southID,
+        account_name: 'Restaurante de Pruebas',
+        branch_name: 'Sucursal Sur',
+      },
     });
     await screen.findByText(`Sucursal conectada a ADEL POS Cloud: ${southName}.`);
   });
