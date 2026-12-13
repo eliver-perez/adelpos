@@ -19,7 +19,7 @@
 package contract
 
 // ContractVersion es la versión del contrato que implementa este paquete (contracts/nube/ORIGEN.md).
-const ContractVersion = "1.1.0"
+const ContractVersion = "1.1.1"
 
 // SchemaVersion es el valor de «schema_version» en cada lote (contrato, sección 8.1).
 const SchemaVersion = "1.0"
