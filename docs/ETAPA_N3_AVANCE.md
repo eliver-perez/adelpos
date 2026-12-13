@@ -1275,3 +1275,238 @@ dejará de estar conectada a ‹Cuenta — Sucursal› en ADEL POS Cloud. Los da
 **El aviso de la pantalla principal** («Aviso de Reportes en línea»): el título es «Tu sucursal ya puede conectarse a
 Reportes en línea», el texto es «Abre Reportes en línea para ver a qué cuenta y sucursal se conectaría. No se conecta
 hasta que aceptes el aviso.» y los botones son «Abrir Reportes en línea» y «Cerrar».
+
+---
+
+## Fase D · Playwright contra la nube local, capturas, guía del dueño y documentación (12/12/2026)
+
+Un agente, en el árbol `$SP/wt-d` (rama `etapa-n3-d`), que empezó sobre la Fase C completa y las fases A y B a medias
+(`d57fe6fb`); el coordinador unió la rama final de Go (`a91a3f12`) en `10ad0574` a las 23:40, y las corridas finales y
+la revisión de los documentos son sobre ese árbol. No se tocaron archivos de Go, Rust ni de la pantalla (`backend/**`,
+`contracts/**`, `desktop/src-tauri/**`, `desktop/src/**`, `scripts/nube-local-e2e.py`): los defectos van en
+`$SP/defectos-d.md`. No se llamó a `cloud.sicrat.com` ni a `licensing.sicrat.com`, no se tocaron la instalación real ni
+el clúster 55710 y no se abrió el archivo de códigos de licencia. Ninguna clave `CLD-…` en los registros de las corridas
+(0 coincidencias en `$SP/logs-d/`).
+
+### Qué se hizo (archivos)
+
+| Archivo                                           | Qué                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `desktop/e2e/workflow-stagez-n3-autolink.spec.ts` | Nuevo. Seis pruebas contra la nube local 1.1.0, en el Go compartido (abajo). Se ordena después de `workflow-stagez-n2-cloud` y antes de `workflow-zz-test-data`. Sin `ADEL_BROWSER_CLOUD_DIR` se omite («Sin la nube local (ADEL_BROWSER_CLOUD_DIR): se omite la prueba de la conexión automática contra la nube.»); con la nube y un Go compartido sin `ADEL_TEST_CLOUD_ADDRESS`, falla con un mensaje claro. `screenshot: 'off'`; captura del fallo con `mask` (como la N2)                                                                                                       |
+| `desktop/e2e/cloud-flow.ts`                       | Ayudantes de la 1.1.0: `restartAPI` (`api-reiniciar`), `setAutoLink` (la bandera), `replacements` (las solicitudes abiertas como las lista el panel: estado, `server_id` y veces), `approveReplacement`/`rejectReplacement` (por la API del panel), `suspendBranch`/`reactivateBranch` (SQL) y `suspendAccount`/`reactivateAccount`, y `simulator(licenseID, revision)` → `CloudSimulator` (la otra computadora: identidad, licencia de desarrollo, `vincular-auto`, `estado`, borrar su carpeta). `screenDate` y `unlinkIfLinked` se mudaron aquí desde la especificación de la N2 |
+| `desktop/e2e/native-driver.ts`                    | Las tres operaciones ya las toma de `api.rs` (comprobado: `cloud_auto_status` GET, `cloud_auto_check` y `cloud_auto_link` POST); el plazo ahora es como `cloud_online`: `GET cloud/auto-check` 12 s y las demás `cloud/*` 155 s                                                                                                                                                                                                                                                                                                                                                     |
+| `desktop/e2e/workflow-stagez-n2-cloud.spec.ts`    | Con la capacidad anunciada: espera la consulta de la sección «Conexión automática» (acepta `ready`, `branch_not_ready` o, sin dirección de prueba, la clave a la vista) y abre la clave con «Usar una clave de conexión»; el aviso versión 2 sin destino («Al conectarla, …»), `notice_version` `"2"` y `method: "link_code"` en la auditoría; el texto nuevo de «Desconectar»; después de desconectar, la sección vuelve a consultar y la clave queda detrás de su botón. Lo demás no cambió                                                                                       |
+| `scripts/browser-tests.py`                        | Con `ADEL_NUBE_LOCAL`, el servidor compartido (solo ese) arranca con `ADEL_TEST_CLOUD_ADDRESS=http://127.0.0.1:8720` y `ADEL_TEST_CLOUD_AUTO_REUSE=5s`; ningún otro las hereda (se quitan del entorno); revisa también el puerto 8722 (el panel)                                                                                                                                                                                                                                                                                                                                    |
+| `docs/REPORTES_EN_LINEA.md`                       | La guía del dueño: el aviso versión 2 (con y sin destino), §2 (la sucursal dada de alta, la clave sigue), §3.1 «Se conecta sola» (con el aviso de la pantalla principal), §3.2 la clave, §3.3 la tabla de lo que puede decir la conexión automática, §6 «Cambias de computadora» pidiendo el cambio, §7 «Desconectar» con los textos nuevos y «Recuperar la conexión», y lo comprobado. Las mismas palabras que la pantalla (de `doc-c.md` y de las capturas)                                                                                                                       |
+| `docs/API_V1.md`                                  | Sección nueva «"Reportes en línea": la conexión automática (etapa N3)» (las tres rutas, la capacidad, las operaciones de Rust, la clase de la licencia, la forma de `GET`/`POST cloud/auto-check` con sus tablas, el orden de `cloud/auto-link`, los rechazos, la auditoría, `cloud/unlink` con `elsewhere`, la consulta de fondo, los códigos nuevos), y en la de la N1 `notice_version` `"2"`, `method: "link_code"`, `default_address` con la variable de prueba y `elsewhere`                                                                                                   |
+| `docs/nube/ENVIO.md`                              | El contrato 1.1.0, las piezas (0035, `autolink.go`, el cliente), lo guardado, los prefijos nuevos de `SignCloud`, el segundo oyente de `OnLicenseAccepted`, `ADEL_TEST_CLOUD_ADDRESS` en §9, las rutas nuevas en §10, las pruebas en §11, la N3 en §14 y la sección nueva **§15 «La conexión automática (etapa N3)»**                                                                                                                                                                                                                                                               |
+| `CLAUDE.md`                                       | La «Última revisión» con la N3 en curso (la N2 pasa a «La etapa anterior» y la N1 a «Antes»; se quitó el resumen de la L2), el contrato 1.1.0 en las reglas de la N1 (y la nota en §15), las pruebas de la N3 en §6, «Reportes en línea en la interfaz (etapa N3)», «Reglas permanentes desde la etapa N3» y la fila N3 de §13–14 («En curso»)                                                                                                                                                                                                                                      |
+| `$SP/pw-iso.py` (fuera del repositorio)           | El arnés aislado desde el modelo de la N2: árbol `$SP/wt-d`, registros `$SP/logs-d`, carpetas `$SP/tmp-d-pw`, bases `adel_pos_test_n3d_*` en 55499 (`adel_app`/`iso-n3-app`), puertos 8611–8615; con `--nube`, revisa 8720–8722 y 55720, arranca la nube vacía, `api-reiniciar`, da las dos variables solo al Go compartido y al final la deja vacía y detenida (también si falla). `$SP/d-scripts/corrida.sh`: una corrida por motor (`CAPTURAS=1` para Chromium)                                                                                                                  |
+
+Commits en `etapa-n3-d`: `c7e10d7e`, `422e5078`, `89d8d56a` y `6258f1c7` (Playwright y ayudantes), `7215f4de` y
+`547dae27` (API_V1 y ENVIO, el segundo contra el código final de Go), `07cc79bb` (la guía) y `f4226061` (CLAUDE.md).
+
+### Los seis escenarios (lo que comprueba cada prueba)
+
+Cada prueba crea su cuenta («Restaurante La Esquina») y su sucursal (Centro, Norte, Sur, Poniente, Oriente o Aeropuerto)
+con un `license_id` nuevo, instala desde otra terminal de administración la licencia con `--cloud plan --license-id …
+--revision …` y, al final (también si falla), desconecta por la API si quedó vinculada y deja la licencia de las demás
+especificaciones. Antes de todas, `nube.sh api-reiniciar` (N3-D15).
+
+1. **Conectar automáticamente**: la sucursal existe antes de la licencia → la consulta de fondo dice `ready` y `notice`
+   trae el `license_id` y la revisión; la nube recibió **una** consulta y **ninguna** vinculación; un mesero sin
+   `cloud.manage` no ve el aviso de inicio y `GET cloud/auto-check` le responde 403 `PERMISSION_DENIED`; el
+   administrador lo ve («Tu sucursal ya puede conectarse a Reportes en línea» y su texto) → «Abrir Reportes en línea» →
+   «Tu sucursal está lista…» con el destino en negritas, el aviso v2 con el destino en negritas y cursivas, sin la línea
+   «aceptas este aviso», «Aceptar y conectar», la clave detrás de «Usar una clave de conexión» (`aria-expanded`);
+   abierta, el aviso sin destino y «Entendido» sin marcar; abrir la pantalla consultó a lo más una vez y no vinculó →
+   «Aceptar y conectar» → «Sucursal conectada…», «Conectado a …», un `POST /links/auto` 200, `cloud.linked` con
+   `method: auto`, `intent: connect`, `notice_version: 2`, el destino y `replaced_installation: false`; la nube lo lista
+   vinculado; `linked: true` y `notice: null` → «Desconectar» con «…tendrás que aceptar otra vez el aviso.» → la sección
+   vuelve a decir «Lista para conectar» y la nube «Vinculación: ninguna».
+2. **Recuperar la conexión**: vinculada por la API (`cloud/auto-check` y `cloud/auto-link` con el aviso) → con la API de
+   la nube detenida, «Desconectar» → «ADEL POS Cloud no respondió» con el texto nuevo → «Desconectar solo en esta
+   computadora» → la consulta sin respuesta (`failed`, «No se pudo conectar con ADEL POS Cloud…», «Volver a revisar») →
+   la nube sigue vinculada → con la API encendida, «Volver a revisar» (después de los 10 s sin respuesta) →
+   `already_linked`: «Esta computadora ya está conectada a … en la nube.», el aviso, «Al presionar «Recuperar la
+   conexión» aceptas este aviso.», sin la clave → «Recuperar la conexión» → conectada, `intent: recover`.
+3. **Pedir el cambio** (rechazo y aprobación): el simulador conectado con la revisión 1; el Go con la revisión 2 →
+   fondo `replacement_available` (sin aviso de inicio) → los dos textos, el aviso, «Al presionar «Pedir el cambio»
+   aceptas este aviso.», la clave detrás → «Pedir el cambio» → el aviso de la nube «…Pedimos la aprobación…», el botón
+   apagado, «Ya pediste el cambio. Presiona «Volver a revisar»…» y «Volver a revisar» encendido;
+   `cloud.replacement_requested` con el `server_id`; el panel lista una solicitud pendiente de esta computadora →
+   «Volver a revisar» → «Ya pediste conectar…», «Pediste el cambio el ‹fecha de `requested_at`›.», «Código de esta
+   computadora» = el `server_id` y su explicación, sin aviso ni botón que vincule → `reemplazo-rechazar` (el panel ya no
+   la lista) → «Volver a revisar» → «El administrador rechazó el cambio el ‹fecha de `decided_at`›.» y «Pedir el
+   cambio» → otra vez (la nube abre una solicitud nueva, con 1 vez) → `reemplazo-aprobar` (aprobada) → «Volver a
+   revisar» → «El administrador aprobó conectar…» → «Aceptar y conectar» → conectada con `replaced_installation: true`;
+   el simulador dice `installation_unlinked` y `replaced`.
+4. **La bandera apagada**: `sucursal-auto --estado apagada` antes de la licencia → «Esta sucursal no admite la conexión
+   automática. Pide una clave de conexión.», ningún botón en la sección, la clave a la vista con el aviso sin destino.
+5. **Suspendida**: la sucursal suspendida (SQL) → «Tu cuenta de ADEL POS Cloud está suspendida…», sin botones ni clave;
+   reactivada la sucursal y suspendida la cuenta → al volver a abrir la pantalla (otra consulta, `checked_at` distinto)
+   lo mismo.
+6. **La sucursal que no existe**: sin sucursal → `branch_not_ready` (sin aviso de inicio), «Tu servicio está
+   contratado…», «Volver a revisar», «Usar una clave de conexión», sin aviso ni botón que vincule → se crea la sucursal
+   → «Volver a revisar» → «Lista para conectar» (sin conectar).
+
+### Decisiones
+
+- **N3-D-D1. Seis pruebas independientes**, cada una con su sucursal y un `license_id` nuevo (no una sola prueba
+  encadenada). Motivo: un fallo no arrastra a las demás, y con un `license_id` por prueba la regla de la revisión de la
+  nube (`stale_revision`) nunca cruza escenarios.
+- **N3-D-D2. «Recuperar la conexión» se prueba como en la guía 1 bis.6**: «Desconectar solo en esta computadora» con la
+  API detenida deja la vinculación en la nube; de paso se comprueba el `failed` con «Volver a revisar» y su espera de
+  10 s. Motivo: es la forma real de llegar a `already_linked` sin restaurar un respaldo (P2 lo deja para la Fase E).
+- **N3-D-D3. La suspendida es la sucursal** (lo que dice la §5 de la especificación) **y después la cuenta**. Como
+  `account_suspended` no tiene «Volver a revisar», la segunda consulta se hace volviendo a abrir la pantalla cuando Go
+  ya no reutiliza la primera (6 s con `ADEL_TEST_CLOUD_AUTO_REUSE=5s`).
+- **N3-D-D4. Con la nube dada y un Go sin `ADEL_TEST_CLOUD_ADDRESS`, la especificación falla** con un mensaje que dice
+  cómo arrancarlo, en lugar de omitirse. Motivo: es un error del arnés, no una nube ausente.
+- **N3-D-D5. La especificación de la N2 acepta tres estados al abrir** (`ready`, `branch_not_ready` o la clave a la
+  vista). Motivo: la consulta de fondo de la licencia recién instalada (antes de crear la sucursal) dice
+  `branch_not_ready` y Go la reutiliza 5 s; en las corridas finales se vio `branch_not_ready`. En los dos, la clave va
+  detrás de «Usar una clave de conexión».
+- **N3-D-D6. Las solicitudes de reemplazo se comprueban como las lista el panel**: solo las abiertas (pendientes o
+  aprobadas sin vencer); una rechazada desaparece y pedirla otra vez abre una nueva (1 vez). Lo aprendido en las
+  corridas 1 a 3 (`admin/reports.go` de la nube, `Replacements`).
+- **N3-D-D7. Nombres legibles** («Restaurante La Esquina — Sucursal …», no sufijos hexadecimales): salen en las
+  capturas de la guía. La nube no exige nombres de cuenta únicos.
+- **N3-D-D8. Solo el Go compartido recibe las dos variables de N3-D14** (en `browser-tests.py` y en el arnés), y se
+  quitan del entorno de los demás y de los Go que arrancan las especificaciones.
+- **N3-D-D9. En la guía, la conexión automática entra como §3.1–§3.3** sin renumerar las secciones; en `ENVIO.md`, como
+  **§15**, después de «Lo que falta» (§14), porque `CLAUDE.md` cita «§14».
+- **N3-D-D10. El plazo del puente se decide por método y ruta** (`GET cloud/auto-check` → 12 s), como `cloud_online`
+  de `api.rs` decide por operación: el puente recibe la ruta, no el nombre de la operación.
+
+### Pruebas (resultados reales)
+
+Todas con `$SP/pw-iso.py --nube` dentro de `caffeinate -di`, la pantalla sin bloquear (`ioreg` sin
+`CGSSessionScreenIsLocked`), una corrida por motor (cada una arranca la nube vacía y la deja vacía y detenida):
+
+| Corrida (hora de Monterrey)                                 | Árbol                      | Resultado                                                                                                                                                        |
+| ----------------------------------------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| N3 sola, Chromium (23:29)                                   | antes de la fusión de Go   | 5 de 6: la 3 esperaba la solicitud rechazada en la lista del panel (supuesto de la prueba; corregido)                                                            |
+| N3 sola, Chromium y WebKit (23:31–23:34)                    | ídem                       | 5 de 6 en cada motor: la misma expectativa (el panel solo lista las abiertas; corregido)                                                                         |
+| N3 sola, Chromium y WebKit (23:35–23:38)                    | ídem                       | 5 de 6 en cada motor: la solicitud nueva tiene 1 vez, no 2 (corregido)                                                                                           |
+| N3 sola, Chromium y WebKit (23:38–23:41)                    | ídem (la fusión fue 23:40) | **6 de 6** en Chromium (1,2 min) y en WebKit (1,1 min)                                                                                                           |
+| **N3 sola, Chromium (con capturas) y WebKit** (23:41–23:44) | **unido** (`10ad0574`)     | **Chromium 6 de 6** (1,2 min) y **WebKit 6 de 6** (1,1 min)                                                                                                      |
+| **N2 + N3, Chromium y WebKit** (23:44–23:48)                | **unido**                  | **Chromium 7 de 7** (1,9 min) y **WebKit 7 de 7** (1,9 min); la de la N2 vio `branch_not_ready` al abrir, 46 registros en la carga inicial y el corte en `match` |
+| **Sin la nube** (N2 + N3, Chromium, sin `--nube`)           | **unido**                  | **7 omitidas**, salida 0; el Go compartido sin `cloud_test_address_enabled` en su bitácora                                                                       |
+| **N3 sola, Chromium y WebKit** (23:55–23:57), cierre        | **unido** + `6258f1c7`     | **Chromium 6 de 6** (1,1 min) y **WebKit 6 de 6** (1,1 min)                                                                                                      |
+
+- Lo que recibió la nube en la corrida N3 sola sobre el árbol unido (su registro, por motor, igual en los dos): 15
+  `POST /links/auto/check` 200, 5 `POST /links/auto` 200 y 2 `409` (los dos «Pedir el cambio»), 41 desafíos, 32
+  saludes, 12 lotes, 4 `GET /status`, 3 `POST /unlink` y 1 desafío `403 installation_unlinked` (el `estado` del
+  simulador después del reemplazo). Ningún `429`. En la bitácora del Go compartido: `cloud_test_address_enabled` y
+  `cloud_test_auto_reuse_enabled` (5 s); los otros dos Go, sin ellas.
+- `npx tsc --noEmit` (incluye `e2e/`): salida 0 (también después de la fusión). `prettier --check` de los archivos
+  tocados: bien. `./scripts/dev.sh format`: solo reacomodó la fila nueva de `CLAUDE.md`; `./scripts/dev.sh
+format-check`: salida 0. `node scripts/sync-metadata.mjs --check`: «Metadatos coherentes». md5 de `docs/etapas/*.md`
+  antes y después: iguales.
+- Al final: la nube local detenida («Clúster: detenido. API: detenida. Panel: detenido.»), 8611–8615, 8720–8722 y 55720
+  libres, 0 bases `adel_pos_test_n3d_*` en 55499.
+- Vitest no se corrió: la fase no tocó `desktop/src/`.
+
+### Cómo correr la especificación
+
+- **El propietario**: `ADEL_NUBE_LOCAL=<carpeta de la nube local 1.1.0> ./scripts/dev.sh test-browser` (todas las
+  especificaciones, los dos motores; el servidor compartido arranca con las dos variables de prueba). Sin la variable,
+  las dos de Reportes en línea se omiten.
+- **Los agentes** (sin tocar la instalación real): `caffeinate -di python3 $SP/pw-iso.py --nube <chromium|webkit>
+<etiqueta> e2e/workflow-stagez-n3-autolink.spec.ts` (o con `e2e/workflow-stagez-n2-cloud.spec.ts` antes); con
+  `ADEL_BROWSER_CLOUD_SHOTS=$SP/capturas` guarda las capturas (con la clave tapada). O `CAPTURAS=1
+$SP/d-scripts/corrida.sh <etiqueta> chromium,webkit <especificaciones…>`. Registros en `$SP/logs-d/run-<etiqueta>-*.txt`
+  y `pw-<etiqueta>-*` (los Go, el simulador de licencias y lo que anotó la API de la nube en esa corrida).
+- Con dos motores en la misma nube (`browser-tests.py`), la especificación vacía los límites de la nube al empezar en
+  cada motor; la de la N2 (1 vinculación) corre antes.
+
+### Capturas (`$SP/capturas/`, Chromium, 1280 px, tema claro, la clave tapada)
+
+Revisadas una por una: textos completos, nada en inglés ni identificadores internos salvo el `server_id` donde se pide,
+nada cortado (salvo D-1 y D-2 de abajo). El aviso «Recomendamos cambiar tu contraseña inicial» es de la base de prueba
+(administrador con la contraseña de fábrica).
+
+| Archivo                                    | Qué muestra                                                                       |
+| ------------------------------------------ | --------------------------------------------------------------------------------- |
+| `chromium-n3-aviso-pantalla-principal.png` | El aviso de la pantalla principal en Mesas                                        |
+| `chromium-n3-lista-para-conectar.png`      | «Lista para conectar» con el aviso v2 con destino                                 |
+| `chromium-n3-clave-aviso-v2.png`           | La clave abierta debajo, con el aviso v2 sin destino y «Entendido» (campo tapado) |
+| `chromium-n3-desconectar-confirmacion.png` | La confirmación de «Desconectar» con el texto nuevo                               |
+| `chromium-n3-desconectar-solo-aqui.png`    | «ADEL POS Cloud no respondió» con el texto nuevo de desconectar solo aquí         |
+| `chromium-n3-ya-vinculada.png`             | «Ya vinculada en la nube» con «Recuperar la conexión»                             |
+| `chromium-n3-pedir-el-cambio.png`          | «Pedir el cambio» (antes)                                                         |
+| `chromium-n3-pediste-el-cambio.png`        | «Pediste el cambio» con el código de esta computadora                             |
+| `chromium-n3-cambio-rechazado.png`         | El cambio rechazado, con «Pedir el cambio» otra vez                               |
+| `chromium-n3-cambio-aprobado.png`          | El cambio aprobado, con «Aceptar y conectar»                                      |
+| `chromium-n3-bandera-apagada.png`          | La conexión automática apagada y la clave a la vista                              |
+| `chromium-n3-sucursal-suspendida.png`      | La sucursal suspendida, solo el texto                                             |
+| `chromium-n3-sucursal-no-existe.png`       | La sucursal que no existe, «Volver a revisar» y «Usar una clave de conexión»      |
+
+### Defectos encontrados (en `$SP/defectos-d.md`, para el agente de la pantalla o de Go)
+
+- **D-1** (pantalla, texto, menor): doble punto después de la hora: «Pediste el cambio el … 11:39 p.m..», «El
+  administrador rechazó el cambio el … p.m..», «Podrás volver a revisar a las … p.m..» (y el de `CLOUD_BUSY`).
+  `cloud.ts` (`cloudAutoView`, `cloudRecheckAtText`, `cloudBusyUntilText`). La guía cita esos textos sin la fecha.
+- **D-2** (pantalla, diseño, menor): el «Código de esta computadora» se parte en dos renglones en 1280 px
+  (`CloudAutoLink.tsx`, `dl.license-facts`).
+- **O-1** (Go, observación sin efecto visto): `cloudsync.New` registra `Wake` antes que `noteLicenseAccepted`; en teoría
+  el ciclo despertado podría llegar a la consulta de fondo antes de que se encienda la bandera (se consultaría en el
+  ciclo siguiente). En las corridas la consulta de fondo llegó siempre en menos de 1 s.
+
+### No comprobado
+
+- La suite completa de Playwright con la especificación nueva (es de la Fase F), Windows (`dev.mjs` no pasa la nube:
+  se omite) y la aplicación nativa (Tauri/WebKit real).
+- El tema oscuro y 1024 px (las capturas son en claro y 1280 px, como pide la especificación).
+- `cloud_inactive`, `license_invalid`, `linked_elsewhere`, `replacement_expired` y `unsupported` en Playwright (no están
+  entre los seis escenarios de la §5; los cubren Vitest y las pruebas de Go); `CLOUD_BUSY` tampoco.
+- Nada contra `cloud.sicrat.com` (Fase E). Los textos de la guía para los estados que no se vieron en Playwright salen
+  del contrato 1.1.0 (`reference/errors.go`) y de `doc-c.md`.
+
+### Lo que deben saber el coordinador y las otras fases
+
+- La guía y `CLAUDE.md` dicen «en curso»: la Fase F cambia la fila de §13–14, la versión 0.22.0 y la «Última revisión»
+  al cerrar. Si la Fase E cambia algo de lo que ve el dueño, la guía (§3.3, §6, §7 y «Lo que ya se comprobó») se ajusta.
+- Si se corrige D-1 o D-2, ninguna expectativa de Playwright cambia: las frases con fecha se comparan sin el punto
+  final (`texts.requestedOn` y `rejectedOn`, commit `6258f1c7`), así que pasan con el punto de más y sin él.
+- La Fase F corre la especificación en la suite con `--nube` (o `ADEL_NUBE_LOCAL`); el arnés de esta fase es
+  `$SP/pw-iso.py` (por omisión `$SP/wt-d`; `ADEL_PW_ROOT` para otro árbol).
+
+### Defectos y observaciones de la Fase D (para otros agentes)
+
+final, así que sigue pasando cuando se corrija D-1.
+
+## D-1 (pantalla, texto; menor): doble punto después de una hora «p.m.»/«a.m.»
+
+- **Qué**: las frases que terminan con una fecha u hora ponen un punto después de la hora, que en `es-MX` ya termina en
+  punto: «Pediste el cambio el 12 de diciembre de 2026 a las 11:39 p.m..», «El administrador rechazó el cambio el 12 de
+  diciembre de 2026 a las 11:39 p.m..» y «Podrás volver a revisar a las 11:39 p.m..» (también «ADEL POS Cloud pidió
+  esperar: podrás intentarlo de nuevo a las … p.m..», por la misma forma).
+- **Cómo se ve**: las capturas `$SP/capturas/chromium-n3-pediste-el-cambio.png`, `chromium-n3-cambio-rechazado.png` y
+  `chromium-n3-sucursal-no-existe.png` (Chromium, 1280 px).
+- **Dónde**: `desktop/src/services/cloud.ts`: `cloudAutoView` (`Pediste el cambio el ${requested}.` y `El administrador
+rechazó el cambio el ${decided}.`), `cloudRecheckAtText` y `cloudBusyUntilText` (la hora de `cloudTime`). Las pruebas
+  de Vitest no lo ven porque comparan con la misma fecha armada.
+- **Propuesta**: no agregar el punto final cuando el texto ya termina en «.» (o quitarlo de la hora), y que
+  `stageN3Cloud.test.tsx` revise que ninguna línea termine en «..». La guía del dueño cita los textos sin la fecha.
+
+## D-2 (pantalla, diseño; menor): el «Código de esta computadora» se parte en dos renglones
+
+- **Qué**: con la solicitud pendiente, el `server_id` (36 caracteres, en `font-mono`) va dentro de `dl.license-facts`
+  y en 1280 px se parte en dos renglones («7447735a-d741-4d8b-963e-» / «422a52cbd004»). No se corta, pero el dueño lo
+  compara con el del panel de la nube y partido es más fácil leerlo mal.
+- **Cómo se ve**: `$SP/capturas/chromium-n3-pediste-el-cambio.png`.
+- **Dónde**: `desktop/src/pages/cloud/CloudAutoLink.tsx` (el bloque `view.serverID`, `data-testid="cloud-auto-server-id"`)
+  y el ancho de la columna de `.license-facts` en `styles.css`.
+- **Propuesta**: que ese `dd` ocupe el renglón completo (o `white-space: nowrap` con desbordamiento visible en pantallas
+  angostas).
+
+## O-1 (Go; observación, sin efecto visto): el orden de los dos oyentes de `OnLicenseAccepted`
+
+- `cloudsync/service.go` (`New`) registra primero `service.Wake` y después `service.noteLicenseAccepted`. Las dos se
+  llaman seguidas dentro de `Accept`, pero el trabajo despertado podría llegar a `backgroundAutoCheck` antes de que la
+  bandera `autoPending` se encienda; entonces esa licencia se consultaría en el ciclo siguiente (hasta 5 min después)
+  en lugar de enseguida. En la práctica el ciclo lee la base y la licencia (con el mutex del gestor, que `Accept` tiene
+  tomado) antes de llegar ahí, y en las corridas de Playwright de esta fase la consulta de fondo siempre llegó en menos
+  de 1 s. Registrar `noteLicenseAccepted` antes que `Wake` lo cerraría sin costo.
