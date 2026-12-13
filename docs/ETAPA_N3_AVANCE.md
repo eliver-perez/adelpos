@@ -716,3 +716,562 @@ Tamaño estimado: A 1–1,5 h, B 3–4 h, C 3–4 h, D 3 h, E 2–3 h con el pro
   completa ni `scripts/e2e-local.sh` (usa 55710).
 - El panel solo por su API (`panel-client`), no en un navegador.
 - Los límites por IP con dos motores de Playwright están calculados, no medidos.
+
+---
+
+## Fase A · Contrato 1.1.0, firma y cliente (12/12/2026)
+
+Un agente (Go), en el árbol `$SP/wt-ab`, rama `etapa-n3-ab` (desde `etapa-n3` `bc6b6a22`). Commit **`bd7a4591`**. No
+se llamó a `cloud.sicrat.com` ni a `licensing.sicrat.com`, no se tocaron la instalación real ni el clúster 55710 y no
+se abrió el archivo de códigos de licencia.
+
+### Qué se hizo
+
+- **El contrato.** `contracts/v1/` de la etiqueta `v1.1.0` (`$SP/nube`, commit `01a39b76…`, objeto `0637a9b6…`)
+  copiado **sin cambios** sobre `contracts/nube/v1/` (cambian 17 archivos; ninguno se agrega ni se borra: las dos
+  listas tienen los mismos 92) y la guía sobre `docs/nube/INTEGRACION.md` (`diff -r` y `cmp`: iguales).
+  `contracts/nube/ORIGEN.md`: etiqueta, objeto, commit, fecha (12/12/2026, etapa N3), SHA-256 del contrato
+  `2404c173…2dfe` y la tabla de los 93 archivos regenerada. `cloudsync/contract/doc.go`: `ContractVersion = "1.1.0"`;
+  la copia embebida `cloudsync/contract/record-types.json` con `node scripts/sync-metadata.mjs` (solo cambió
+  `contract_version`). `database/cloud_outbox_test.go` esperaba `"1.0.0"` del `record-types.json` del contrato: ahora
+  `"1.1.0"` (los 55 tipos no cambian).
+- **Los armadores** (`cloudsync/contract/messages.go`): `AutoLinkCheckMessagePrefix`, `AutoLinkMessagePrefix`,
+  `AutoLinkMessageLines = 9`, `AutoLinkProof` (los campos de `LinkProof` sin la clave) y `AutoLinkCheckMessage` /
+  `AutoLinkMessage` (como la referencia `reference/messages.go`, con `joinMessageLines`: sin licencia, con un renglón
+  vacío o con un salto dentro de un valor, no se arman).
+- **La firma** (`licensing/cloudsign.go`): `SignCloud` acepta además `ADELPOS-CLOUD-V1-AUTOLINK-CHECK` y
+  `ADELPOS-CLOUD-V1-AUTOLINK` **comparados completos** (`==`), con **9 renglones** y el par en los renglones 6 y 7.
+  Lo demás igual: sin salto final, sin `\r`, sin renglones vacíos, la llave de `signingIdentity()` y el par de la
+  identidad que firma (`ErrCloudPairMismatch`). `ErrNotCloudMessage` nombra los cuatro mensajes.
+- **El cliente** (`cloudsync/client`): `AutoLinkCheck(ctx, licenseJWS)` → `POST /links/auto/check` y
+  `AutoLink(ctx, licenseJWS)` → `POST /links/auto`, cada intento con **su propio** desafío `link`, el mensaje de su
+  ruta, la firma de `SignCloud` y el cuerpo de `POST /links` sin `link_code` (7 campos); con `challenge_invalid`, un
+  reintento con otro desafío (`withChallengeRetry`). Respuestas (`responses.go`): `AutoLinkTarget` (`account_name`,
+  `branch_name`, `replaces_installation`), `AutoLinkReplacement` (`status`, `requested_at`, `decided_at`),
+  `AutoLinkError` (con `DetailString`) y `AutoLinkCheckResponse`; la vinculación responde `LinkResponse` (igual que
+  `/links`). Códigos nuevos (`errors.go`): `branch_not_ready`, `auto_link_disabled`, `replacement_pending_approval`.
+  Las guardas de `test_mode`/`AllowRemote` no cambian (están en `New` y en la conexión).
+- **La nube simulada** (`cloudsync/cloudtest`): las dos rutas, con el formato del cuerpo (un `link_code` es un error),
+  el desafío `link` de un solo uso de ese par y la firma con el prefijo de **cada** ruta (lo que no cuadra queda en
+  `Failures`). Una sucursal de la conexión automática (`SetAutoBranch`, `SetAutoLinkEnabled`, `SetBranchSuspended`,
+  `LinkOther` para «la otra computadora», `DecideReplacement`, `ExpireReplacement`, `ReplacementStatus`,
+  `UnlinkReason`) que decide como la nube (comprobaciones 5 a 9 de 5 bis.5, el mismo par ya vinculado pasa la 7 y la 9,
+  la vinculación con `replacement_pending_approval` guarda la solicitud, aprobada reemplaza con `replaced`, la que
+  sirvió deja `replacement: null`), con los textos de la nube; `Unlink` con `by_admin`/`by_owner` apaga la bandera.
+
+### Decisiones
+
+- **N3-A-D1. Qué no acepta el cliente de la consulta.** Un 200 con `result` desconocido, `ready`/`already_linked` sin
+  `link` con sus dos nombres, `rejected` sin `error.code`, **y `replacement_pending_approval` sin `link` con sus dos
+  nombres** es `invalid_response`. Motivo: es lo que el esquema exige (reglas `if/then` de `AutoLinkCheckResponse`) y
+  lo que la pantalla necesita para mostrar el destino antes de «Pedir el cambio». Lo demás se tolera (17.1): un código
+  desconocido en `error`, campos de más, `cloud: null`.
+- **N3-A-D2. `AutoLinkError` es su propio tipo**, no un `*APIError`: la consulta respondió 200; el rechazo es un dato
+  de la respuesta. La vinculación sí devuelve `*APIError` (un 4xx de verdad), y así la ruta usa `cloudRejection` sin
+  cambios.
+- **N3-A-D3. La nube simulada modela la sucursal** en lugar de solo ganchos: las pruebas de la Fase B (estados, reemplazo,
+  «una vez por revisión») recorren la conexión automática contra algo que se comporta como la nube y verifica cada
+  firma. Los ganchos (`SetHook`) siguen para los errores raros.
+
+### Pruebas (resultados reales)
+
+- La orden de `contracts/nube/ORIGEN.md`: **93 OK**, ninguna diferencia. `prettier --check` de `ORIGEN.md`: OK.
+- La referencia: `env GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go test -C contracts/nube/v1/reference ./...` →
+  **`ok`** (0,34 s).
+- `node scripts/sync-metadata.mjs --check`: «Metadatos coherentes».
+- `gofmt -l` vacío, `go vet ./...` sin avisos, `GOOS=windows GOARCH=amd64 go build ./...` OK.
+- Nuevas: `contract/TestVectorsAutoLinkProofs` (los 8 mensajes armados por AD-EL POS iguales al vector y a su
+  `message_sha256`, 9 renglones con el prefijo de la ruta, el par en 6 y 7, la verificación da `valid` en los 8: 3
+  válidas y 5 inválidas), `contract/TestVectorsAutoLinkProofsSignedWithLicensing` (lo que se firmó en cada caso,
+  reconstruido como `autoLinkProofCases` de la nube, firmado con `licensing.SignProof`: **8 de 8 iguales byte por
+  byte**; contra el mensaje presentado solo verifican las 3 válidas), `TestMessagesRejectLineBreaksAndEmptyValues`
+  (también los dos mensajes nuevos), `licensing/TestSignCloudSignsTheAutoLinkVectors` (`SignCloud` da las 3 firmas
+  válidas con su par; la otra identidad se niega con `ErrCloudPairMismatch`; sin la huella, `ErrMachineUnverified`;
+  las 5 inválidas no salen de `SignCloud`), `licensing/TestSignCloudRejectsTheAutoLinkVariants` (**las 19 variantes
+  exactas** de la Fase 0 §3 dan `ErrNotCloudMessage`; los dos mensajes sin alterar sí se firman), y del cliente
+  `TestClientAutoLink`, `TestClientAutoLinkReplacement`, `TestClientAutoLinkErrors` y `TestClientLoopbackGuard` (con
+  las dos rutas nuevas). Las pruebas que ya existían (p. ej., «vinculación con 9 renglones» rechazada) pasan sin
+  cambios.
+- **Mutación** (a mano, revertida): con `bytes.HasPrefix` en lugar de `==` para los prefijos nuevos,
+  `TestSignCloudRejectsTheAutoLinkVariants` falla en las variantes 7, 8 y 19.
+- Integración con `$SP/iso.sh` (clúster 55499, `-race -tags=integration`), 22:55–23:00:
+  `./internal/licensing ./internal/cloudsync/...` → `licensing` **106 PASS**, `cloudsync` **43 PASS**, `client`
+  **11 PASS**, `contract` **29 PASS**, `engine` **19 PASS y 1 SKIP** (`TestLongPauseBoundedMemory`, solo medición),
+  `records` **5 PASS**; `./internal/administration ./internal/database -run 'Cloud|Outbox|StageN1|StageN2'` →
+  `administration` **7 PASS**, `database` **6 PASS**. Ninguna falla.
+
+### No comprobado
+
+- Nada contra una nube real ni contra la nube local 1.1.0 en esta fase (la nube local va en la Fase B).
+
+---
+
+## Fase B · Servicio, rutas y migración (12/12/2026)
+
+El mismo agente (Go) de la Fase A, en `$SP/wt-ab`, rama `etapa-n3-ab`. Commits `0a5d6378` … `a91a3f12` (nueve, el
+último es el formato). No se llamó a `cloud.sicrat.com` ni a `licensing.sicrat.com`, no se tocaron la instalación real
+ni el clúster 55710 y no se abrió el archivo de códigos de licencia. La nube local 1.1.0 (`$SP/nube-local`) se usó en
+sus puertos (55720, 8720–8722) y quedó **vacía y detenida**.
+
+### Qué se hizo
+
+- **Migración `0035_nube_conexion_automatica.sql`** (sección «Fase B», solo agrega): `auto_check_license_sha256`
+  (`^[0-9a-f]{64}$`), `auto_check_ready` (`NOT NULL DEFAULT false`) y `auto_check_at` en `app.cloud_state`, con
+  `cloud_state_auto_check_check` (SHA-256 y hora juntos; `ready` solo con SHA-256). Ningún nombre `last_*`.
+  `config/product.json` `schema_version` 35 y `node scripts/sync-metadata.mjs` (`backend/internal/product/metadata.json`,
+  `desktop/src/generated/product.json`). `database/stagen2_upgrade_test.go`: el filtro `compared\_checkpoint\_%`.
+  `database/stagen3_upgrade_test.go` (nuevo).
+- **El estado** (`cloudsync/store.go`): `autoCheckState` con su propia lectura y escritura (`LoadAutoCheck`,
+  `SaveAutoCheck`: transacción corta del pool propio, `lock_timeout` 5 s, sin candado consultivo). `Save` no toca esas
+  columnas (vincular y desconectar guardan el resto desde cero).
+- **El servicio** (`cloudsync/autolink.go`, nuevo; cambios en `service.go`, `operations.go`, `worker.go`, `view.go`):
+  - la **consulta compartida** (`sharedAutoCheck`/`flyAuto`/`queryAuto`): salud (entorno de la licencia) + desafío +
+    `POST /links/auto/check` (+ `GET /status` con `installation_linked_elsewhere`), una a la vez por dirección, SHA-256
+    de la licencia y `server_id`, con su propio plazo (60 s) e independiente de la petición; reutilizada 2 min (200 o
+    error que respondió la nube; el `Retry-After` si es mayor, hasta 1 h), 10 s sin respuesta; olvidada al vincular
+    (con clave o sin ella) o al rechazar la nube una vinculación, y al desconectar. Los 17 estados de la Fase 0 §4
+    (`autoStateOf`, `failedAuto`), con `link_code` e `intent`.
+  - `AutoCheck` (la ruta), `AutoStatus` (lo guardado: `notice` y `check`, sin red), `AutoLink` (compara con la última
+    consulta, N3-D5; después la salud, `POST /links/auto` y, con el 200, **`completeLink`**, lo mismo que la clave:
+    archivo de la vinculación, turno y `adoptLink`), `UnlinkElsewhere` (N3-D13: `POST /unlink` firmado sin tocar lo
+    local ni adoptar la otra vinculación).
+  - la **consulta de fondo** (`backgroundAutoCheck`, en las dos salidas sin vinculación de `runCycle`: sin vincular y
+    con la vinculación cerrada por la nube), solo con la bandera `autoPending` que pone un segundo oyente de
+    `OnLicenseAccepted` (nace apagada: nunca al arrancar), `cloud` activa o en gracia, dirección permitida, firma
+    posible y un SHA-256 distinto del guardado; guarda la respuesta de la nube. Nunca llama a `POST /links/auto`.
+  - `adoptLink` apaga `auto_check_ready` (vincular con clave, sin ella o al recuperar); `Link` (clave) olvida la consulta
+    con una respuesta de la nube; `CheckLinkInput`, `Status` y la consulta usan la dirección por omisión
+    (`ADEL_TEST_CLOUD_ADDRESS` con `test_mode`, o la de la compilación).
+- **Las rutas** (`administration/cloud.go`): `GET`/`POST cloud/auto-check` y `POST cloud/auto-link` (N3-D4); el orden de
+  `cloud/auto-link`: permiso → cuerpo (`VALIDATION_ERROR`, sin campos desconocidos) → **el aviso**
+  (`CLOUD_NOTICE_REQUIRED`, en los tres `intent`, sin tocar la nube) → `intent` y `target` → `CLOUD_NOT_AVAILABLE`;
+  después, fuera de la transacción, `CLOUD_ALREADY_LINKED`, la firma, `CLOUD_LICENSE_REQUIRED`, la dirección y
+  `CLOUD_AUTO_TARGET_CHANGED` (`details.reason` `no_check`/`state`/`target`). `cloud/unlink` con `elsewhere` y
+  `address`. Auditoría (N3-D12): `cloud.linked` con `method: "auto"`, `intent`, `notice_version`, `target`,
+  `cloud_url`, `link_id`, los nombres, `replaced_installation`, `cloud_active` y `new_epoch`;
+  `cloud.replacement_requested` (con `server_id`) con el 409 `replacement_pending_approval`; `cloud.link_failed` con
+  `method: "auto"` en lo demás; `cloud/link` agrega `method: "link_code"`; `cloud.unlinked`/`unlink_failed` con
+  `elsewhere: true` y los nombres. La consulta no se audita.
+- **La tabla de la licencia** (`licensing/operations.go`): `POST cloud/auto-check` es una lectura (F6), como el estado;
+  `cloud/auto-link`, administración (como `cloud/link`).
+- **Capacidad** `cloud-auto-link-v1` (`httpapi/router.go`, prueba en `capability_n1_cloud_test.go`).
+- **Variables de `test_mode`** (`cmd/ad-el-pos-server/cloud.go`, N3-D14): `ADEL_TEST_CLOUD_ADDRESS` (solo loopback,
+  `client.LoopbackAddress`) y `ADEL_TEST_CLOUD_AUTO_REUSE` (1 s a 2 min); sin `test_mode` no hacen nada (y
+  `cloudsync.New` las vuelve a ignorar sin `TestMode`).
+- **Rust** (`desktop/src-tauri/src/api.rs`, N3-D10): `cloud_auto_status` (`GET cloud/auto-check`, plazo normal de
+  12 s), `cloud_auto_check` y `cloud_auto_link` (155 s, `cloud_online`), con su prueba en `cloud_routes_are_closed`.
+- **Escritorio**: `cloud.replacement_requested` en `desktop/src/services/auditActions.ts`.
+- **Cliente** (`cloudsync/client`): `Problem()` y `LoopbackAddress`. **Nube simulada**: `Challenges()`.
+- **`scripts/nube-local-e2e.py`**: escenario nuevo `automatica` (no corre por omisión: `--escenarios automatica`, sola
+  o después de las demás); otro servidor de prueba en `--puerto + 2` con las dos variables de prueba; los escenarios que
+  ya existían no cambian (solo `Pos.start` quita además las dos variables nuevas del entorno heredado).
+
+### Decisiones
+
+- **N3-B-D1. Lo de la consulta de fondo tiene su propia lectura y escritura** (`LoadAutoCheck`/`SaveAutoCheck`). Motivo:
+  `adoptLink` y `Unlink` guardan `syncState{}` desde cero; con las columnas dentro de `Save`, vincular o desconectar
+  borrarían «una vez por revisión».
+- **N3-B-D2. `notice` solo lo enciende la consulta de fondo, y vincular lo apaga.** La consulta de la pantalla no lo
+  toca (especificación §3.3: «cuando la consulta de fondo dijo `ready`»). Vincular (con clave, sin ella o al recuperar)
+  apaga `auto_check_ready` y conserva el SHA-256: después de desconectar, el aviso no reaparece con la misma revisión.
+- **N3-B-D3. La revisión se da por consultada solo con una respuesta que no cambia al repetirla**: un 200 de la
+  consulta, `404 not_found` (nube anterior), otro entorno o un error no reintentable. Con un error reintentable (5xx,
+  `rate_limited`, `challenge_invalid` dos veces) o sin respuesta, el ciclo lo vuelve a intentar cuando vence la
+  reutilización (a lo más una vez por ciclo, cada 5 min). Motivo: si un 503 diera por consultada la revisión, el aviso
+  de inicio nunca aparecería.
+- **N3-B-D4. La consulta compartida guarda una sola respuesta** (la última llave). `GET cloud/auto-check` da en `check`
+  la guardada si es de la licencia y el par de ahora, con cualquier dirección. `cloud/auto-link` exige la de la llave
+  exacta (dirección, licencia y par), aunque ya no se reutilice: la nube vuelve a comprobar todo.
+- **N3-B-D5. Un estado de la solicitud de reemplazo desconocido** (una 1.x posterior) es `rejected_other`: el texto de
+  la nube y la clave, sin botón que escriba en la nube.
+- **N3-B-D6. `POST cloud/auto-check` es una lectura en la tabla de la licencia** (F6, sin fecha), como `GET
+cloud/status`. Motivo: no cambia nada aquí ni en la nube, y con el prefijo `cloud/` quedaba como administración con
+  fecha (se negaría con la hora no confiable).
+- **N3-B-D7. `target` acepta `replaces_installation`** (se ignora), para que la pantalla pueda devolver el destino tal
+  como lo dio la consulta (`$SP/forma-cambios.md`).
+- **N3-B-D8. `ADEL_TEST_CLOUD_ADDRESS` es «la dirección por omisión» en todo** (`default_address` de las dos rutas, la
+  consulta de fondo y `cloud/link` sin dirección), no solo en la consulta. Motivo: que la pantalla de la clave y la
+  automática digan lo mismo en Playwright; sin `test_mode` no existe.
+
+### Pruebas (resultados reales)
+
+- Nuevas en `cloudsync` (sin base, `-race`): `TestAutoCheckOnlyInTheThreeMoments` (New + Run con 5+ ciclos, 20 `Status(ctx,
+true)` y 20 `AutoStatus`: **cero** peticiones y cero desafíos; la aceptación de una licencia nueva: una consulta en
+  el ciclo [salud 1, desafío 1, consulta 1] y se guarda; más ciclos: ninguna; la pantalla dentro de los 2 min: la
+  guardada; al vencer, otra; vincular con clave apaga el aviso y desconectar no lo enciende; **cero `POST
+/links/auto`**), `TestAutoCheckOneAtATimeAndReused` (16 llamadas a la vez → `[consultas 1, vinculaciones 0, saludes 1,
+desafíos 1]`, las 16 con la misma respuesta y 120 s de espera; a 119 s la guardada con 1 s; al vencer, otra;
+  `rate_limited` con `Retry-After` 300 → 300 s; sin respuesta → 10 s; `ADEL_TEST_CLOUD_AUTO_REUSE` 5 s solo con
+  `test_mode`), `TestAutoCheckOncePerRevision` (la misma licencia otra vez, ciclos después de vencer la reutilización o
+  un reinicio: ninguna; revisión nueva: una; con 503: no se guarda y se reintenta al vencer; con la bandera apagada se
+  guarda sin aviso; una licencia sin `cloud`: ninguna), `TestBackgroundCheckAfterTheCloudClosedTheLink`,
+  `TestAutoCheckStates` (los 17 estados con su `link_code`, `intent`, destino y textos; «Pedir el cambio» vincula si la
+  otra se desconectó), `TestAutoCheckPreconditions`, `TestAutoLinkComparesAndUsesTheLinkPath`, `TestUnlinkElsewhere`.
+  Con PostgreSQL: `TestPostgresAutoCheckState` (`Save` no toca la consulta de fondo; la base rechaza `ready` sin
+  SHA-256), `database/TestStageN3Upgrade` (la 0035 sobre el esquema 34 con datos de la 0.21.0: solo agrega, repetible,
+  las tres columnas exactas, vacías, y sus `CHECK`).
+- Nueva en `administration` (integración): `TestCloudAutoLinkRoutes` (sin `cloud.manage`: 403 en `GET`/`POST
+cloud/auto-check`, `POST cloud/auto-link` y `cloud/unlink` con `elsewhere`, cuatro `access.denied` y **cero**
+  peticiones; **8 variantes del aviso en cada uno de los tres `intent` (24)** → 400 `CLOUD_NOTICE_REQUIRED`, también con un
+  `intent` o un destino inválidos, cero peticiones y ninguna auditoría `cloud.*`; la consulta reutilizada; aceptar y
+  conectar con su auditoría; pedir el cambio → `cloud.replacement_requested` con el `server_id`; el reemplazo aprobado
+  con `replaced_installation: true`; el método con la clave; desconectar en otra sucursal; el aviso de inicio tras
+  aceptar una licencia y un ciclo; ninguna `POST /links/auto` del ciclo).
+- `httpapi/TestCloudAutoLinkCapability`, `cmd/TestCloudTestAddress` y `TestCloudTestAutoReuse`,
+  `licensing/TestClassify…` (las tres rutas nuevas en la tabla), `administration/TestEveryOperationHasItsLicenseClass`
+  (430 operaciones, con las tres nuevas del puente).
+- **Mutaciones** (a mano, revertidas): sin la bandera `autoPending`, `TestAutoCheckOnlyInTheThreeMoments` falla («lo
+  guardado al arrancar» con aviso); sin la reutilización ni el vuelo compartido, `TestAutoCheckOneAtATimeAndReused` falla
+  (`[16 0 16 16]`); sin la comprobación del aviso en `cloud/auto-link`, `TestCloudAutoLinkRoutes` falla (409 en lugar
+  de 400).
+- `cargo fmt --check` OK; `cargo test --locked` (con `CARGO_TARGET_DIR=$SP/cache/target-ab`): **125 passed, 0 failed,
+  4 ignored** (entre ellas `cloud_routes_are_closed`). `npm test -- src/services/auditActions.test.ts` (corre toda la
+  carpeta `src`): **118 archivos, 1144 pruebas, todas bien**.
+- `gofmt -l` vacío, `go vet ./...` sin avisos, `GOOS=windows GOARCH=amd64 go build ./...` OK,
+  `node scripts/sync-metadata.mjs --check` «Metadatos coherentes», `./scripts/dev.sh format` (solo
+  `auditActions.ts`) y `./scripts/dev.sh format-check` OK.
+- **Contra la nube local 1.1.0** (`scripts/nube-local-e2e.py --escenarios vincular,desvincular,automatica`, servidor y
+  `license-test` compilados del árbol en `$SP/ab-bin`, clúster 55499, 23:24–23:25): **«PRUEBA CONTRA LA NUBE LOCAL: TODO
+  BIEN»** (antes, una corrida de solo `automatica`, también bien). `vincular` y `desvincular` (los de la N1) sin
+  cambios, bien. `automatica`: sin sucursal, la consulta de fondo y la de la pantalla dicen `branch_not_ready` (con la
+  clave, sin aviso); con la sucursal y otra revisión, la de fondo dice `ready` y aparece el aviso con la `license_id` y
+  la revisión 3; sin el aviso, `CLOUD_NOTICE_REQUIRED` en los tres `intent`; «Aceptar y conectar» → vinculada (una
+  vinculación activa de ese `server_id` en `core.links`), auditada `method: auto`, al día en 1,1 s; `already_linked`
+  (desconectar solo aquí con la API detenida) → «Recuperar la conexión» con **el mismo `link_id`**; desconectar →
+  `ready` otra vez; bandera apagada → `auto_link_disabled` con la clave; cuenta suspendida y sucursal suspendida →
+  `account_suspended` sin la clave; el simulador conectado (revisión 4) y el POS con la revisión 5 →
+  `replacement_available` → pedir el cambio (409, `cloud.replacement_requested`) → `replacement_pending` →
+  `reemplazo-rechazar` → `replacement_rejected` con `decided_at` → pedirlo otra vez → `reemplazo-aprobar` →
+  `ready_replacing` → conectar; el simulador queda `installation_unlinked` y la auditoría dice
+  `replaced_installation: true`. Lo que pidió ese servidor (registro de la API, por su `server_id`): 15 consultas
+  (6 sin rechazo —`ready`, `already_linked`, `ready_replacing`—, 2 `branch_not_ready`, 1 `auto_link_disabled`, 2
+  `account_suspended` y 4 `replacement_pending_approval`, todas `200`) y 5 `POST /links/auto` (3 `200` y 2
+  `409 replacement_pending_approval`). Ninguna `CLD-` en `registros/` ni en `server.log`. Al final:
+  `reiniciar-base --si` («vacía y migrada»), `detener`; 55720, 8720–8722, 8730 y 8732 libres; 0 bases
+  `adel_pos_test_*` en 55499.
+- Integración completa de lo tocado con `$SP/iso.sh` (`licensing`, `cloudsync/...`, `administration`, `database`,
+  `httpapi`, `apicontract`, `cmd/ad-el-pos-server`; `-race -tags=integration`, 23:28–23:38, sobre `a91a3f12`):
+  **ninguna falla**. `licensing` 106 PASS, `cloudsync` 52, `client` 11, `contract` 29, `engine` 19 PASS y 1 SKIP
+  (`TestLongPauseBoundedMemory`, solo medición), `records` 5, `administration` 50 (325 s), `database` 33, `httpapi` 14,
+  `apicontract` 6 y `cmd/ad-el-pos-server` 13 (pruebas de primer nivel).
+
+### No comprobado
+
+- Nada contra `cloud.sicrat.com` ni `licensing.sicrat.com` (Fase E).
+- La pantalla (Fase C) contra estas rutas: la forma se cumplió según la Fase 0 §4 con las precisiones de
+  `$SP/forma-cambios.md`; la unión A+B+C la hace el coordinador.
+- Playwright (Fase D). El peor caso de la consulta por hora está calculado (pantalla: a lo más 30 por llave con la
+  reutilización de 2 min; fondo: una por revisión, reintentada a lo más cada ciclo mientras la nube falle con un error
+  reintentable), no medido con relojes reales largos.
+
+### Para el revisor
+
+- **La firma**: `licensing/cloudsign.go` `cloudMessagePair` (el caso de los dos prefijos nuevos, comparados con `==`, 9
+  renglones, par en 6 y 7; lo de antes sin cambios). Los armadores: `cloudsync/contract/messages.go` `autoLinkMessage`
+  (con `joinMessageLines`). Pruebas: `licensing/cloudsign_test.go` `TestSignCloudSignsTheAutoLinkVectors` y
+  `TestSignCloudRejectsTheAutoLinkVariants` (las 19), `cloudsync/contract/vectors_test.go` `TestVectorsAutoLinkProofs`,
+  `signing_test.go` `TestVectorsAutoLinkProofsSignedWithLicensing`.
+- **Ningún camino vincula sin la aceptación**: la única llamada a `POST /links/auto` es `client.AutoLink`
+  (`cloudsync/client/client.go`, `routeAutoLink`); su único llamador es `cloudsync.(*Service).AutoLink`
+  (`cloudsync/autolink.go`); el suyo, `completeCloudAutoLink` (`administration/cloud.go`), que solo se alcanza desde el
+  caso `"cloud/auto-link"` de `cloudRoutes`, que exige `cloudNoticeAccepted` antes de leer `intent` o `target` y antes
+  de mirar el servicio (`grep -rn '\.AutoLink(' backend --include='*.go'` sin las pruebas da esas dos llamadas). La
+  consulta de fondo (`backgroundAutoCheck`) solo llega a `sharedAutoCheck` → `queryAuto` (salud, consulta y `GET
+/status`). `UnlinkElsewhere` solo llama a `POST /unlink` y no escribe nada local. La clave (`cloud/link`) sigue con el
+  mismo aviso (ahora por `cloudNoticeAccepted`). Pruebas: `TestCloudAutoLinkRoutes` y la mutación anotada arriba;
+  `Count(RouteAutoLink) == 0` en `TestAutoCheckOnlyInTheThreeMoments` y `TestAutoCheckOncePerRevision`.
+- **La consulta no satura la nube**: `cloudsync/autolink.go` `sharedAutoCheck`/`flyAuto` (un vuelo por llave, la
+  respuesta guardada hasta `until`), `queryAuto`/`failedAuto` (2 min, `Retry-After` hasta 1 h, 10 s sin respuesta,
+  `answered`), `backgroundAutoCheck` (bandera `autoPending` de `noteLicenseAccepted`, registrada en `cloudsync/service.go`
+  `New`; SHA-256 guardado), llamada solo desde `runCycle` (`cloudsync/worker.go`, las dos salidas sin vinculación).
+  `Status` y `AutoStatus` no la llaman. Pruebas: `TestAutoCheckOneAtATimeAndReused`, `TestAutoCheckOncePerRevision`,
+  `TestAutoCheckOnlyInTheThreeMoments` y sus mutaciones.
+- **Lo que reutiliza la clave**: `cloudsync/operations.go` `completeLink` (extraído de `Link` sin cambios de orden:
+  primero el archivo de la vinculación, luego el turno y `adoptLink`).
+
+### Precisiones a la forma de la Fase 0 §4 (agente de Go)
+
+Ninguno rompe la forma acordada; la Fase C puede seguir tal cual. El punto 1 desde el commit `b541adf3` de
+`etapa-n3-ab`; lo demás desde `572f04af` (precisiones de lo que ya hacía Go).
+
+1. **`target` de `POST cloud/auto-link` acepta también `replaces_installation`** (opcional, se ignora). La pantalla
+   puede mandar el destino tal como lo dio `cloud/auto-check` o solo los dos nombres. Lo que se compara (N3-D5) son
+   `account_name` y `branch_name`, exactos, más la intención contra el estado guardado. Cualquier otro campo de más
+   (en el cuerpo o en `target`) sigue siendo `VALIDATION_ERROR` (el cuerpo se lee sin campos desconocidos).
+2. **`default_address` de `GET cloud/auto-check` es la misma cadena que la de `GET cloud/status`**: la dirección de la
+   compilación tal como está (`"https://cloud.sicrat.com"`, sin `/api/v1`), o la de `ADEL_TEST_CLOUD_ADDRESS` tal como
+   se dio (p. ej. `"http://127.0.0.1:8720"`); `null` en la compilación de producción. El ejemplo de §4 decía
+   `".../api/v1"`: es solo el ejemplo. `address` de `POST cloud/auto-check` sí es la dirección base normalizada (termina
+   en `/api/v1`). Con `ADEL_TEST_CLOUD_ADDRESS` (solo `test_mode`), `GET cloud/status` también da esa dirección en
+   `default_address`, y `cloud/link` sin dirección la usa.
+3. **`error` de un `failed`**: `{code, message}` siempre; `cloud_code` y `retry_after_seconds` solo cuando aplican
+   (se omiten, no van en `null`). `message` del estado `failed` es el mismo `error.message`.
+4. **`check` de `GET cloud/auto-check`** es la última consulta guardada para la licencia y el par de ahora (con cualquier
+   dirección), con `fresh: false` y `recheck_wait_seconds` calculado al momento (0 si ya venció). Vincular, desconectar
+   o una vinculación rechazada por la nube la olvidan: entonces `check` es `null`.
+5. **`notice`** sale solo de la consulta de fondo (no de la que hace la pantalla). Vincular (con clave, sin ella o al
+   recuperar la vinculación) lo apaga, y desconectar no lo vuelve a encender hasta otra revisión de la licencia.
+6. **`not_applicable`**: `checked_at` y `recheck_after` son la hora de la llamada, `recheck_wait_seconds` 0, `fresh`
+   `false`, `link_code` `true`.
+7. **`cloud/unlink` con `elsewhere: true`** con una vinculación vigente aquí responde `409 CLOUD_AUTO_TARGET_CHANGED`
+   (`details.reason: "state"`), como sin la consulta `linked_elsewhere` (`"no_check"` si no hay consulta guardada).
+
+---
+
+## Fase C · La pantalla «Reportes en línea» con la conexión automática y el aviso versión 2 (12/12/2026)
+
+Un agente (React), en el árbol `$SP/wt-c` (rama `etapa-n3-c`, desde `etapa-n3` `bc6b6a22`), en paralelo con el agente
+de Go (fases A y B). Trabajó contra la forma de la Fase 0 (§4) con `invoke` simulado. `$SP/forma-cambios.md` no
+existía al empezar ni al terminar, así que no hubo cambios de forma. Esta fase **no pidió ningún cambio de forma**. No
+se tocaron `backend/**`, `contracts/**`, `desktop/src-tauri/**`, `auditActions.ts` ni `config/product.json`. Tampoco se
+tocaron la instalación real, los servidores reales ni el archivo de licencias.
+
+### Qué se hizo (archivos)
+
+| Archivo                                               | Qué                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `desktop/src/services/api.ts`                         | Las operaciones `cloud_auto_status`, `cloud_auto_check` y `cloud_auto_link`. El plazo de Rust lo pone la Fase B en `api.rs`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `desktop/src/services/cloud.ts`                       | `cloudAutoLinkCapability = 'cloud-auto-link-v1'`. **El aviso versión 2** (`cloudNoticeVersion = '2'`): `cloudNoticeTargetParts`, `cloudNoticeTargetLead` y `cloudNoticeTargetText(nombre)` con destino; `cloudNoticeLead` y `cloudNoticeRest` sin destino. Los tipos de `GET`/`POST cloud/auto-check`. `cloudAutoTexts`, con todos los textos nuevos. `cloudAutoView(check, zona)`, que traduce cada estado en sus renglones, el botón, «Volver a revisar», «Buscar actualización», «Desconectar» y la clave (`direct`, `alternative` o `none`). Las llaves del cierre del aviso de inicio, con `try/catch`. Las operaciones `readCloudAutoStatus`, `checkCloudAuto`, `autoLinkCloud` (siempre con `notice_accepted: true`, `notice_version`, `intent` y `target`) y `unlinkCloudElsewhere` (`elsewhere: true`). Los textos de «Desconectar» con la conexión automática |
+| `desktop/src/pages/cloud/CloudAutoLink.tsx` (nuevo)   | La sección «Conexión automática»: lo guardado y **una** consulta al montarse, cada estado y sus botones, las esperas, lo que pasa después de cada acción, la confirmación de «Desconectar» con `linked_elsewhere` y la clave (`CloudLinkForm`) como alternativa                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `desktop/src/pages/cloud/CloudAutoNotice.tsx` (nuevo) | El aviso «Tu sucursal ya puede conectarse a Reportes en línea» (`useLiveResource('cloud_auto_status', 60 s)`), con «Abrir Reportes en línea» y «Cerrar»                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `desktop/src/pages/cloud/CloudPage.tsx`               | Con la capacidad, sin vincular (o con la vinculación cerrada por la nube) muestra `CloudAutoLink`; sin ella, `CloudLinkForm`, como la N2. Recibe `canManageLicense` y vuelve a leer la línea «En tu licencia» después de buscar la actualización                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `desktop/src/pages/cloud/CloudStatusPanel.tsx`        | `automatic`: los textos de «Desconectar» con la conexión automática (N3-C-D8)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `desktop/src/pages/cloud/CloudLinkForm.tsx`           | Solo el comentario: el aviso que muestra ya es la versión 2 sin destino (sale de `cloud.ts`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `desktop/src/App.tsx`                                 | `CloudPage` con `canManageLicense={can('license.manage')}`. El aviso de inicio si `canOpen('cloud')` (`cloud.manage` y `cloud-link-v1`) y `serverHas('cloud-auto-link-v1')`: en la pantalla de inicio sin la barra reducida, debajo del de respaldos, y en «Solo servidor»                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `desktop/src/pages/server/ServerOnlyPage.tsx`         | `cloudNotice?: ReactNode`, debajo del aviso de respaldos                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `desktop/src/styles.css`                              | `.cloud-auto-lines`, solo con tokens. El aviso con destino usa `.cloud-privacy` y el de inicio, `.license-notice-info`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `desktop/src/pages/stageN3Cloud.test.tsx` (nuevo)     | 45 pruebas (abajo)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `desktop/src/services/cloud.test.ts`                  | La tabla de las versiones publicadas del aviso, con y sin destino: la 1 se queda y se agrega la 2. La 2 se compara con la §3.1 de la especificación de la N3, y sin destino es la misma cita sin la primera frase. La regla de textos también revisa `cloudAutoTexts`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `desktop/src/pages/stageN2Cloud.test.tsx`             | La clave con el aviso versión 2: lo que va en negritas («Al conectarla, sus datos se guardan en ADEL POS Cloud») y `notice_version: '2'`. Estas pruebas no anuncian `cloud-auto-link-v1`, así que siguen probando la pantalla de la N2                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `desktop/src/App.test.tsx`                            | El aviso de inicio: quién lo ve, que abre la pantalla y que esta consulta una vez; sin el permiso o sin la capacidad no aparece y no se pide `cloud_auto_status`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+
+Commits en `etapa-n3-c`: `19553186`, `23a59c28`, `eaf70f8d`, `93abf786`, `0cdfc2ee`, `b84aee17` (el último commit de código).
+
+### Cómo se comporta la pantalla (resumen para la revisión)
+
+- **Cuándo consulta.** `CloudAutoLink` pide lo guardado (`cloud_auto_status`) y, si hay `default_address` y la
+  instalación sigue sin vincular, **una** consulta (`cloud_auto_check` con `{address: default_address}`). Lo hace solo
+  al montarse. Después consulta solo con «Volver a revisar», o cuando la vinculación (o «Desconectar» la otra) responde
+  `CLOUD_AUTO_TARGET_CHANGED`. La relectura de 30 s y «Actualizar» solo releen `cloud_status`. El componente no se
+  vuelve a montar con ellas: ocupa siempre el mismo lugar en `CloudPage`. Al desconectar, la pantalla sin vincular
+  aparece y consulta una vez (es «abrir la pantalla sin vincular»; guía 1 bis.6).
+- **Los tres botones** (por el `intent` que da Go: `connect` «Aceptar y conectar», `recover` «Recuperar la conexión» y
+  `replace` «Pedir el cambio»). Cada uno va con el aviso con destino, y en `recover` y `replace` también con la línea
+  «Al presionar «…» aceptas este aviso.» (N3-D23). Mandan `{address: check.address, intent, notice_accepted: true,
+notice_version: '2', target: {account_name, branch_name}}`. Mientras vinculan, el botón se apaga y dice
+  «Conectando…».
+- **Las respuestas de vincular.** Con 200, el mismo aviso de éxito que con la clave, y el estado que respondió Go.
+  `CLOUD_AUTO_TARGET_CHANGED`: el texto y otra consulta. `CLOUD_BUSY`: todos los botones apagados `retry_after_seconds`
+  (60 si no vienen), con la hora. `CLOUD_REJECTED` con `replacement_pending_approval`: el texto de la nube en un aviso
+  que no se cierra solo; «Pedir el cambio» se apaga (N3-D18) y «Volver a revisar» queda encendido. Con otro
+  `CLOUD_REJECTED` o `CLOUD_LOCAL_SAVE_FAILED`, el botón se apaga y «Volver a revisar» queda encendido. `CLOUD_ALREADY_LINKED`
+  vuelve a leer el estado. Lo demás (`CLOUD_UNREACHABLE`, `CLOUD_UNAVAILABLE`, `CLOUD_NOTICE_REQUIRED`…) va a la pila de
+  avisos con su texto, y el botón sigue encendido.
+
+### Decisiones
+
+- **N3-C-D1. La clave, a la vista o detrás de «Usar una clave de conexión».** Con `link_code: true`, si el estado tiene
+  botones propios (que vinculen, «Volver a revisar», «Buscar actualización» o «Desconectar»), la clave va detrás del
+  botón «Usar una clave de conexión», que la muestra y la oculta (`aria-expanded`). Si no los tiene
+  (`auto_link_disabled`, `rejected_other`, `failed` por un error del programa), la clave queda a la vista. Con
+  `unsupported` y `not_applicable` no hay sección propia: solo la clave, como la N2. Con `link_code: false`, nada.
+  Motivo: la guía 1 bis.3 nombra ese botón y la tabla de la §4 dice «sí (alternativa)». Así la pantalla no muestra dos
+  caminos completos a la vez.
+- **N3-C-D2. Sin dirección no se consulta.** Si `default_address` de `GET cloud/auto-check` es `null` (la compilación de
+  producción, hasta que exista su nube), se muestra solo la clave, donde se escribe la dirección. Motivo: la §2.1 pide
+  que haya dirección, y sin ella Go respondería `CLOUD_ADDRESS_REQUIRED`.
+- **N3-C-D3. Las direcciones.** La consulta manda la `default_address` de lo guardado. La vinculación y «Desconectar»
+  con `elsewhere` mandan el `address` de la consulta, que es la que Go guardó. Motivo: Go normaliza las dos igual, y así
+  la comparación con la última consulta (N3-D5) usa la misma dirección.
+- **N3-C-D4. Después de una acción, «Volver a revisar» sin espera, y nada que vincule.** Pasa después del 409 de «Pedir
+  el cambio», de otro `CLOUD_REJECTED` o `CLOUD_LOCAL_SAVE_FAILED` al vincular, de buscar la actualización de la
+  licencia y de desconectar la otra vinculación: lo que se ve ya no es lo último de la nube. Entonces el botón que
+  vincula (o «Desconectar») se apaga, «Volver a revisar» aparece encendido aunque el estado no lo tuviera y una línea
+  dice por qué. La pantalla **no consulta sola**, porque son los tres momentos de la §2.1. Si nada cambió, Go reutiliza
+  la respuesta y no llama a la nube. La única consulta sin botón es la de `CLOUD_AUTO_TARGET_CHANGED`, que pide la
+  forma.
+- **N3-C-D5. «Buscar actualización»** llama a `license_refresh` (cuerpo `{}`), solo con «Administrar la licencia»; sin
+  ese permiso se ve un texto (N3-D19). No consulta a la nube por la conexión automática (N3-C-D4). Vuelve a leer la
+  línea «En tu licencia».
+- **N3-C-D6. La espera.** «Volver a revisar» se apaga lo que diga el mayor de `recheck_wait_seconds` y
+  `error.retry_after_seconds`. El tiempo se mide con el reloj de esta computadora desde que llegó la respuesta, y la
+  hora que se muestra es la de `recheck_after` («Podrás volver a revisar a las …», en la zona del establecimiento).
+  Un `CLOUD_BUSY` al vincular apaga además el botón que vincula y «Desconectar».
+- **N3-C-D7. La primera consulta.** Mientras se hace, la sección muestra «Revisando con ADEL POS Cloud si esta sucursal
+  puede conectarse sola…» y el botón «Usar una clave de conexión», porque el plazo de Rust llega a 155 s. Al volver a
+  revisar, se queda lo anterior con los botones apagados y «Revisando…».
+- **N3-C-D8. Los textos de «Desconectar» con la conexión automática.** Con la capacidad, la confirmación dice
+  «…Para volver a conectar tendrás que aceptar otra vez el aviso.». Lo mismo dice la explicación de «Desconectar solo
+  en esta computadora». Antes decían «necesitarás una clave nueva». Motivo: por la guía 1 bis.6, después de
+  «Desconectar» la consulta dice `ready`, y después de desconectar solo aquí dice `already_linked`. Las dos vuelven sin
+  clave, pero siempre con el aviso. Sin la capacidad se quedan los textos de la N2. **Cambia la guía del dueño
+  (Fase D).**
+- **N3-C-D9. Los títulos.** La sección se llama «Conexión automática», con las mismas palabras que la nube («no admite
+  la conexión automática»). El formulario de la clave conserva «Conectar esta sucursal» (o «Conectar de nuevo»): por
+  P1, ese título da a qué se refiere «Al conectarla».
+- **N3-C-D10. El aviso de inicio** aparece si `canOpen('cloud')` y el servidor anuncia `cloud-auto-link-v1`. Va en la
+  pantalla de inicio sin la barra reducida, debajo del aviso de respaldos, y en «Solo servidor» en la pantalla de
+  estado. Es una tarjeta `license-notice-info` (`role="status"`, «Aviso de Reportes en línea») con «Abrir Reportes en
+  línea» y «Cerrar». No aparece con `linked: true`. El cierre se guarda con la llave
+  `adel-cloud-auto-notice:<usuario>:<license_id>:<license_revision>`; si no hay almacén, vuelve a aparecer, aunque se
+  puede cerrar en la sesión.
+- **N3-C-D11. El `server_id`** solo se muestra con la solicitud pendiente, con el rótulo «Código de esta computadora»
+  y la explicación del panel (§3.2 y §3.4). Sale del `server_id` de la consulta.
+- **N3-C-D12. «Desconectar» con `linked_elsewhere`** pide confirmación: «Desconectar esta computadora», con el nombre si
+  `GET /status` respondió, y «Seguir conectado». Manda `{confirmed: true, elsewhere: true, address}`.
+- **N3-C-D13. Un estado que este escritorio no conoce** (de un servidor posterior) se trata como «otro rechazo»: su
+  `message` y la clave si `link_code`.
+- **N3-C-D14. Un rechazo HTTP de Go a la consulta** (`CLOUD_LICENSE_REQUIRED`, los de la identidad…) se muestra con su
+  texto encima de la clave. `CLOUD_ALREADY_LINKED` vuelve a leer el estado.
+- **N3-C-D15. `StrictMode` en desarrollo** monta dos veces y hace dos consultas al abrir. No se evita: Go las hace una
+  a la vez, las llamadas simultáneas esperan la misma respuesta y luego la reutiliza, así que a la nube llega una. En la
+  compilación de producción no pasa.
+
+### Pruebas (resultados reales)
+
+- `npm test` en `desktop/`: **119 archivos, 1193 pruebas, todas pasan** (eran 118 y 1144 antes de la fase).
+  `stageN3Cloud.test.tsx` tiene 45 pruebas:
+  - cada estado de la §3.2 con su texto exacto y sus botones;
+  - el aviso con destino, con su texto exacto, las negritas y las cursivas;
+  - los tres botones con el cuerpo exacto;
+  - «Conectando…»;
+  - el 409 de «Pedir el cambio» seguido de «Volver a revisar» con la solicitud pendiente;
+  - otro rechazo, `CLOUD_LOCAL_SAVE_FAILED`, `CLOUD_AUTO_TARGET_CHANGED` (que vuelve a consultar) y
+    `CLOUD_NOTICE_REQUIRED`;
+  - con relojes simulados: la relectura de 30 s (tres veces) y «Actualizar» nunca llaman a `cloud_auto_check` ni a
+    `cloud_auto_status`; «Volver a revisar» se enciende exactamente a los 120 s; `CLOUD_BUSY` apaga los botones 90 s;
+  - desconectar y que vuelva a consultar, con los textos nuevos de desconectar;
+  - el aviso de inicio: su texto; que abre la pantalla sin consultar; sin `notice` no aparece; cerrado no vuelve en la
+    misma revisión, sí para otro usuario y sí con la revisión siguiente; sin almacén; la lectura cada 60 s; en «Solo
+    servidor»;
+  - la regla de textos en los 19 estados: sin códigos, sin inglés y sin identificadores, salvo el `server_id`.
+
+  `App.test.tsx` agrega 2 pruebas y `cloud.test.ts` 2. En `stageN2Cloud.test.tsx` se actualizaron 2 expectativas.
+
+- **Las pruebas fallan cuando deben.** Se rompió el código a propósito, se corrió `npm test` y se restauró con
+  `git checkout`:
+  - `notice_accepted: false` en `autoLinkCloud` y «Volver a revisar» sin la espera: 8 pruebas fallaron;
+  - el aviso de inicio sin revisar el permiso ni la capacidad: falló 1 prueba de `App.test.tsx`.
+- `npx tsc --noEmit`: salida 0. `npm run build`: correcto. El aviso de un bloque de más de 500 kB ya existía.
+- `./scripts/dev.sh format`: solo cambió archivos de esta fase. `./scripts/dev.sh format-check`: salida 0.
+
+### No comprobado
+
+- **Nada contra Go**: las rutas `cloud/auto-*` no existían en `wt-c`, así que todo se probó con respuestas simuladas
+  que siguen la forma de la §4. La unión A+B+C lo comprueba.
+- **La ventana real (Tauri/WebKit) y Playwright**: corresponden a la Fase D. No se vio la pantalla en un navegador ni
+  se midió el diseño a 1024 px o en el tema oscuro (los estilos nuevos son una regla con tokens y clases que ya
+  existían).
+- Los textos de Go o de la nube que se usaron en las pruebas para `CLOUD_AUTO_TARGET_CHANGED`, `CLOUD_LICENSE_REQUIRED`
+  y los de la nube son los de la forma, `administration/cloud.go` y el contrato 7.2. Los de `CLOUD_LOCAL_SAVE_FAILED`,
+  `CLOUD_NOTICE_REQUIRED`, `CLOUD_BUSY` y el error del programa son de ejemplo. La pantalla muestra el `message` que
+  llegue.
+
+### Lo que deben saber el coordinador y las otras fases
+
+- **Fase B / unión**: la pantalla espera exactamente la forma de la §4. Toma `state`, `message`, `target`,
+  `replacement.requested_at` y `decided_at`, `elsewhere`, `error.code`, `error.message` y `error.retry_after_seconds`,
+  `link_code`, `intent`, `server_id`, `address`, `recheck_after` y `recheck_wait_seconds`. De `GET` toma
+  `default_address`, `linked` y `notice`, con `license_id` y `license_revision`. Los rechazos de vincular los lee de
+  `details.cloud_code` y `details.retry_after_seconds`. Si Go cambia un nombre, hay que revisar `CloudAutoCheck` y
+  `CloudAutoStatus` en `cloud.ts`.
+- **Fase D (Playwright)**:
+  - Con un servidor 0.22.0 la capacidad está anunciada, así que **la pantalla sin vincular de
+    `workflow-stagez-n2-cloud.spec.ts` cambia**. Si la consulta contra la nube local dice `ready` o `branch_not_ready`,
+    la clave queda detrás de «Usar una clave de conexión». Con `not_applicable`, `unsupported` o `auto_link_disabled`
+    queda a la vista.
+  - La confirmación de «Desconectar» ahora dice «tendrás que aceptar otra vez el aviso».
+  - El aviso de la clave es la versión 2 y `notice_version` vale `'2'`.
+  - `native-driver.ts` debe conocer `cloud_auto_status` (12 s), `cloud_auto_check` y `cloud_auto_link` (155 s).
+  - Selectores útiles:
+    - la región «Conexión automática» (con `data-state`) y `data-testid="cloud-auto-lines"`;
+    - `cloud-auto-hint` y `cloud-auto-server-id`;
+    - el aviso de inicio, `role=status` con el nombre «Aviso de Reportes en línea».
+- **Fase D (guía del dueño)**: los textos van abajo, tal cual. Cambian los dos de desconectar (N3-C-D8).
+- **Revisor**: los botones que mandan la aceptación están en `CloudAutoLink.tsx` (`link`) y `cloud.ts`
+  (`autoLinkCloud`). El cuerpo exacto se prueba en «los tres botones mandan la aceptación del aviso».
+
+### Textos de la pantalla
+
+Cada texto nuevo, tal cual. _Cuenta — Sucursal_ es `account_name — branch_name` del destino. Lo que va entre ‹ › lo pone
+la pantalla. Los `message` de la nube y de Go se muestran como llegan.
+
+**El aviso versión 2** (`notice_version: "2"`):
+
+- Con destino (los tres botones), la primera frase en negritas y el destino en cursivas: «**Vas a conectar esta
+  computadora a _Cuenta — Sucursal_.** Al conectarla, sus datos se guardan en ADEL POS Cloud para que puedas consultar
+  tus reportes desde cualquier lugar: ventas, cobros, cortes de caja, cancelaciones, inventario, el catálogo de
+  productos, los nombres de tus usuarios, el historial importado del sistema anterior, y las cuentas con el nombre, el
+  teléfono y las notas del cliente cuando se capturan, además de las indicaciones de preparación de los productos. Solo
+  tú y los usuarios que des de alta en ADEL POS Cloud pueden verlos. Puedes desconectar la sucursal cuando quieras; los
+  datos que ya subieron se conservan en la nube.»
+- Sin destino (la clave, con la casilla «Entendido»): «**Al conectarla, sus datos se guardan en ADEL POS Cloud** para
+  que puedas consultar tus reportes desde cualquier lugar: ventas, cobros, cortes de caja, cancelaciones, inventario, el
+  catálogo de productos, los nombres de tus usuarios, el historial importado del sistema anterior, y las cuentas con el
+  nombre, el teléfono y las notas del cliente cuando se capturan, además de las indicaciones de preparación de los
+  productos. Solo tú y los usuarios que des de alta en ADEL POS Cloud pueden verlos. Puedes desconectar la sucursal
+  cuando quieras; los datos que ya subieron se conservan en la nube.»
+- Debajo del aviso, con «Recuperar la conexión» y con «Pedir el cambio»: «Al presionar «Recuperar la conexión» aceptas
+  este aviso.» / «Al presionar «Pedir el cambio» aceptas este aviso.»
+
+**La sección «Conexión automática»** (título):
+
+- Revisando: «Revisando con ADEL POS Cloud si esta sucursal puede conectarse sola…»
+- `ready`: «Tu sucursal está lista para conectarse a Reportes en línea: **_Cuenta — Sucursal_**.»
+- `ready_replacing`: «El administrador aprobó conectar esta computadora a **_Cuenta — Sucursal_** en lugar de la que
+  estaba conectada. Esa computadora dejará de enviar datos.»
+- `already_linked`: «Esta computadora ya está conectada a **_Cuenta — Sucursal_** en la nube.»
+- `replacement_available`, `replacement_rejected` y `replacement_expired`, después del `message`: «Si el administrador
+  lo aprueba, esta computadora reemplazará a la que está conectada a **_Cuenta — Sucursal_**.»
+- `replacement_rejected`: «El administrador rechazó el cambio el ‹fecha›.» (sin `decided_at`: «El administrador rechazó
+  el cambio.»)
+- `replacement_expired`: «La aprobación del cambio venció sin usarse.»
+- `replacement_pending`: «Pediste el cambio el ‹fecha›.» (sin `requested_at`: «Ya pediste el cambio.»). Después,
+  «Código de esta computadora»: ‹server_id› y «Así aparece esta computadora en el panel del administrador de ADEL POS
+  Cloud, para que apruebe el cambio de esta y no de otra.»
+- `linked_elsewhere`, después del `message`: «Esta computadora está conectada a **_Cuenta — Sucursal_**.» (solo si
+  `GET /status` respondió).
+- `failed` sin texto: «No se pudo consultar ADEL POS Cloud.»
+- La fecha va como en Configuración › Licencia, por ejemplo «13 de diciembre de 2026, 11:40 a.m.» (formato `es-MX`
+  largo, en la zona del establecimiento).
+
+**Botones**: «Aceptar y conectar», «Recuperar la conexión», «Pedir el cambio», «Conectando…» (mientras vincula),
+«Volver a revisar», «Revisando…» (mientras consulta), «Usar una clave de conexión», «Buscar actualización», «Buscando…»
+y «Desconectar».
+
+**Líneas debajo de los botones**:
+
+- «Podrás volver a revisar a las ‹hora›.»
+- «ADEL POS Cloud pidió esperar: podrás intentarlo de nuevo a las ‹hora›.»
+- «Ya pediste el cambio. Presiona «Volver a revisar» para ver si el administrador lo aprobó.»
+- «Presiona «Volver a revisar» para ver lo que dice ahora ADEL POS Cloud.»
+- «Presiona «Volver a revisar» para consultar otra vez con la licencia actualizada.»
+- «Esta computadora ya no está conectada a la otra sucursal. Presiona «Volver a revisar» para conectarla aquí.»
+- Sin «Administrar la licencia»: «Pide a quien administra la licencia que busque su actualización en Configuración ›
+  Licencia.»
+
+**Mensajes de la pila de avisos**:
+
+- «Sucursal conectada a ADEL POS Cloud: ‹Cuenta — Sucursal›.» (el de la N2, también con la conexión automática)
+- «Licencia consultada: tiene la información más reciente.»
+- «No se pudo buscar la actualización de la licencia.»
+- «Esta computadora se desconectó de la otra sucursal en ADEL POS Cloud.»
+- «ADEL POS Cloud ya tenía desconectada esta computadora.»
+- Los rechazos, con el `message` de Go o de la nube (sin él: «No se pudo conectar la sucursal.» o «No se pudo
+  desconectar la sucursal.», que son de la N2).
+
+**«Desconectar» con `linked_elsewhere`**: el título es «Desconectar esta computadora», el texto es «Esta computadora
+dejará de estar conectada a ‹Cuenta — Sucursal› en ADEL POS Cloud. Los datos que ya subieron se quedan en la nube.»
+(sin nombres: «…a la otra sucursal en ADEL POS Cloud. …») y los botones son «Desconectar» y «Seguir conectado».
+
+**«Desconectar» de la sucursal vinculada, con la conexión automática (N3-C-D8; sin ella siguen los de la N2)**:
+
+- Confirmación: «Dejarás de enviar datos. Los que ya subieron se quedan en la nube. Para volver a conectar tendrás que
+  aceptar otra vez el aviso.»
+- «Desconectar solo en esta computadora»: «Puedes desconectar solo en esta computadora: deja de enviar datos ahora, pero
+  en ADEL POS Cloud la sucursal seguirá apareciendo conectada. Para volver a conectar tendrás que aceptar otra vez el
+  aviso.»
+
+**El aviso de la pantalla principal** («Aviso de Reportes en línea»): el título es «Tu sucursal ya puede conectarse a
+Reportes en línea», el texto es «Abre Reportes en línea para ver a qué cuenta y sucursal se conectaría. No se conecta
+hasta que aceptes el aviso.» y los botones son «Abrir Reportes en línea» y «Cerrar».
