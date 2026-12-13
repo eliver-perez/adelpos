@@ -390,7 +390,7 @@ export function CloudAutoLink({
         {acceptLine && <p className="muted text-sm">{acceptLine}</p>}
         {view.serverID && (
           <div className="form-stack">
-            <dl className="license-facts">
+            <dl className="license-facts cloud-auto-server">
               <div>
                 <dt>{cloudAutoTexts.serverIdLabel}</dt>
                 <dd className="font-mono" data-testid="cloud-auto-server-id">

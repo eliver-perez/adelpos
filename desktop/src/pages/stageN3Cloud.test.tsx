@@ -5,9 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cloudAutoLinkCapability,
   cloudAutoTexts,
+  cloudBusyUntilText,
   cloudLinkCapability,
   cloudNoticeTargetText,
   cloudNoticeText,
+  cloudRecheckAtText,
   cloudRefreshInterval,
   cloudTime,
 } from '../services/cloud';
@@ -405,8 +407,13 @@ function hint() {
   return textOf(screen.queryByTestId('cloud-auto-hint'));
 }
 
+// Una frase que termina con una fecha u hora: en es-MX, «a.m.» y «p.m.» ya traen su punto (defecto D-1).
+function sentence(text: string) {
+  return text.endsWith('.') ? text : `${text}.`;
+}
+
 function recheckAt(check: CloudAutoCheck) {
-  return `Podrás volver a revisar a las ${cloudTime(check.recheck_after, timezone)}.`;
+  return sentence(`Podrás volver a revisar a las ${cloudTime(check.recheck_after, timezone)}`);
 }
 
 // El aviso con destino: el texto exacto de la versión 2, la primera frase en negritas y el destino en cursivas.
@@ -508,7 +515,9 @@ describe('cada estado de la §3.2', () => {
     await renderCloud();
     expect(lines()).toEqual([
       messages.replacementAvailable,
-      `El administrador rechazó el cambio el ${licenseDate('2026-12-13T17:55:00.000000Z', timezone)}.`,
+      sentence(
+        `El administrador rechazó el cambio el ${licenseDate('2026-12-13T17:55:00.000000Z', timezone)}`,
+      ),
       `Si el administrador lo aprueba, esta computadora reemplazará a la que está conectada a ${targetName}.`,
     ]);
     expectTargetNotice();
@@ -530,7 +539,7 @@ describe('cada estado de la §3.2', () => {
     await renderCloud();
     expect(lines()).toEqual([
       messages.replacementPending,
-      `Pediste el cambio el ${licenseDate('2026-12-13T17:40:00.000000Z', timezone)}.`,
+      sentence(`Pediste el cambio el ${licenseDate('2026-12-13T17:40:00.000000Z', timezone)}`),
     ]);
     // El server_id es el único identificador que se muestra (§3.2 y §3.4).
     expect(textOf(screen.getByTestId('cloud-auto-server-id'))).toBe(serverID);
@@ -543,6 +552,49 @@ describe('cada estado de la §3.2', () => {
     );
     expect(hint()).toBe(recheckAt(replacementPending));
   });
+
+  it.each([
+    ['de la mañana', '2026-12-13T15:10:00.000000Z'],
+    ['de la tarde', '2026-12-14T05:39:00.000000Z'],
+  ])(
+    'ninguna línea con fecha u hora termina en «..», con una hora %s (defecto D-1)',
+    async (_, at) => {
+      const time = cloudTime(at, timezone);
+      for (const check of [
+        {
+          ...replacementPending,
+          replacement: { status: 'pending', requested_at: at, decided_at: null },
+          recheck_after: at,
+        },
+        {
+          ...replacementRejected,
+          replacement: { status: 'rejected', requested_at: at, decided_at: at },
+          recheck_after: at,
+        },
+        { ...failedBusy, recheck_after: at },
+      ]) {
+        answer(check);
+        await renderCloud();
+        const shown = [...lines(), hint()].filter((line) => line !== '');
+        expect(
+          shown.some((line) => line.includes(time)),
+          check.state,
+        ).toBe(true);
+        for (const line of shown) {
+          expect(line, line).toMatch(/[^.]\.$/);
+        }
+        cleanup();
+      }
+      // La espera de un CLOUD_BUSY al vincular y la de «Volver a revisar», con la misma hora.
+      for (const text of [
+        cloudRecheckAtText(at, timezone),
+        cloudBusyUntilText(Date.parse(at), timezone),
+      ]) {
+        expect(text).toContain(time);
+        expect(text, text).toMatch(/[^.]\.$/);
+      }
+    },
+  );
 
   it('la sucursal todavía no existe: su texto, «Volver a revisar» y la clave', async () => {
     answer({ ...branchNotReady, recheck_wait_seconds: 0 });
@@ -1224,6 +1276,8 @@ describe('regla de textos (§3.4)', () => {
       const text = textOf(document.querySelector('body'));
       expect(text.length, check.state).toBeGreaterThan(50);
       expect(text.replace(serverID, ''), check.state).not.toMatch(forbidden);
+      // Ningún punto repetido (defecto D-1: «p.m..»).
+      expect(text, check.state).not.toContain('..');
       cleanup();
     }
   });

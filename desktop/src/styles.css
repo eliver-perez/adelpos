@@ -10244,3 +10244,18 @@ th[aria-sort='descending'] {
   font-size: 14px;
   line-height: 1.6;
 }
+/* El código de esta computadora (server_id, 36 caracteres) en un solo renglón, para compararlo con el del panel de la
+   nube (defecto D-2 de la Fase D): el dato ocupa todo el ancho y no se parte en los guiones; solo en una pantalla más
+   angosta que el código se parte donde haga falta, sin salirse. */
+.cloud-auto-server {
+  grid-template-columns: minmax(0, 1fr);
+}
+.cloud-auto-server dd {
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .cloud-auto-server dd {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}

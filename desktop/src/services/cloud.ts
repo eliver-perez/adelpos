@@ -644,6 +644,12 @@ export function cloudTargetName(target: { account_name: string; branch_name: str
 }
 
 // Hora corta en la zona del establecimiento (cuándo se puede volver a revisar).
+// endSentence cierra con punto una frase que termina con una fecha u hora: en es-MX, «a.m.» y «p.m.» ya traen el suyo
+// y no se repite («… a las 11:42 p.m.», nunca «p.m..»; defecto D-1 de la Fase D).
+export function endSentence(text: string) {
+  return text.endsWith('.') ? text : `${text}.`;
+}
+
 export function cloudTime(value: string | number, timezone: string) {
   const date = new Date(value);
   try {
@@ -713,11 +719,13 @@ export function cloudAutoAcceptLine(intent: CloudAutoIntent) {
 }
 
 export function cloudRecheckAtText(value: string | number, timezone: string) {
-  return `Podrás volver a revisar a las ${cloudTime(value, timezone)}.`;
+  return endSentence(`Podrás volver a revisar a las ${cloudTime(value, timezone)}`);
 }
 
 export function cloudBusyUntilText(value: number, timezone: string) {
-  return `ADEL POS Cloud pidió esperar: podrás intentarlo de nuevo a las ${cloudTime(value, timezone)}.`;
+  return endSentence(
+    `ADEL POS Cloud pidió esperar: podrás intentarlo de nuevo a las ${cloudTime(value, timezone)}`,
+  );
 }
 
 export function cloudUnlinkElsewhereConfirm(name: string) {
@@ -804,7 +812,7 @@ export function cloudAutoView(check: CloudAutoCheck, timezone: string): CloudAut
         ...message,
         {
           text: decided
-            ? `El administrador rechazó el cambio el ${decided}.`
+            ? endSentence(`El administrador rechazó el cambio el ${decided}`)
             : 'El administrador rechazó el cambio.',
         },
         ...replacementTarget,
@@ -818,7 +826,11 @@ export function cloudAutoView(check: CloudAutoCheck, timezone: string): CloudAut
       const requested = dateOrEmpty(check.replacement?.requested_at, timezone);
       lines = [
         ...message,
-        { text: requested ? `Pediste el cambio el ${requested}.` : 'Ya pediste el cambio.' },
+        {
+          text: requested
+            ? endSentence(`Pediste el cambio el ${requested}`)
+            : 'Ya pediste el cambio.',
+        },
       ];
       serverID = check.server_id || null;
       recheck = true;
