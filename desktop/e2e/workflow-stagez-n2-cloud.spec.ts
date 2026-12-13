@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import type { Locator, Page, TestInfo } from '@playwright/test';
-import { acceptanceTimezone, defaultTestLicense, installDriver } from './native-driver';
+import { defaultTestLicense, installDriver } from './native-driver';
 import {
   LocalCloud,
   cloudShot,
@@ -10,6 +10,8 @@ import {
   localCloudAddress,
   localCloudFolder,
   localCloudSkipReason,
+  screenDate,
+  unlinkIfLinked,
 } from './cloud-flow';
 import {
   admin,
@@ -44,19 +46,29 @@ import { notice } from './notices';
 // La clave nunca se imprime ni queda en un adjunto: ninguna comprobación muestra el valor del campo, las capturas lo
 // tapan (cloudShot, solo con ADEL_BROWSER_CLOUD_SHOTS) y la captura automática de Playwright está apagada (podría
 // mostrarla); al fallar, el campo se vacía y la captura del fallo también lo tapa.
+//
+// Etapa N3 (Fase D): el servidor anuncia cloud-auto-link-v1, así que sin vincular va primero la sección «Conexión
+// automática» (workflow-stagez-n3-autolink.spec.ts la prueba entera). Aquí la sucursal ya existe cuando se abre la
+// pantalla, la consulta dice «ready» (o todavía «branch_not_ready», si Go reutiliza la consulta de fondo que hizo al
+// aceptar la licencia, antes de crear la sucursal) y la clave queda detrás de «Usar una clave de conexión». Lo demás es
+// lo de la N2, con el aviso versión 2 sin destino («Al conectarla, …», notice_version 2) y el texto de «Desconectar»
+// de la conexión automática. Sin ADEL_TEST_CLOUD_ADDRESS en el Go compartido, la consulta no tiene dirección y la clave
+// queda a la vista, como en la N2: la prueba acepta los dos caminos.
 
 test.use({ screenshot: 'off' });
 
 const texts = {
-  noticeLead: 'Al conectar esta sucursal, sus datos se guardan en ADEL POS Cloud',
+  // El aviso versión 2 sin destino (etapa N3, §3.1): la primera frase se omite.
+  noticeLead: 'Al conectarla, sus datos se guardan en ADEL POS Cloud',
   noticeEnd:
     'Puedes desconectar la sucursal cuando quieras; los datos que ya subieron se conservan en la nube.',
   noticeRequired: 'Marca «Entendido» para poder conectar.',
   historyComplete: 'Historial completo',
   upToDate: 'Al día: todo lo registrado ya está en ADEL POS Cloud.',
   offline: 'No hay conexión con ADEL POS Cloud. Los datos esperan y se enviarán solos.',
+  // Con la conexión automática (etapa N3, N3-C-D8).
   unlinkConfirm:
-    'Dejarás de enviar datos. Los que ya subieron se quedan en la nube. Para volver a conectar necesitarás una clave nueva.',
+    'Dejarás de enviar datos. Los que ya subieron se quedan en la nube. Para volver a conectar tendrás que aceptar otra vez el aviso.',
   unlinked:
     'Sucursal desconectada de ADEL POS Cloud. Los datos que ya subieron se quedan en la nube.',
 };
@@ -78,19 +90,6 @@ interface CloudStatus {
   cloud: { active: boolean; reason: string; until: string | null } | null;
   quarantined_records: number;
   checkpoint?: { result: string } | null;
-}
-
-// La fecha que muestra la pantalla para ese instante (licenseDate de services/license.ts), en el navegador de la prueba.
-function screenDate(page: Page, instant: string) {
-  return page.evaluate(
-    ([value, timezone]) =>
-      new Intl.DateTimeFormat('es-MX', {
-        dateStyle: 'long',
-        timeStyle: 'short',
-        timeZone: timezone,
-      }).format(new Date(value)),
-    [instant, acceptanceTimezone] as const,
-  );
 }
 
 async function cloudStatus(control: ControlTerminal) {
@@ -123,16 +122,23 @@ async function refreshUntil(
     .toBe(expected);
 }
 
-// Si la prueba se quedó a medias con la sucursal vinculada, la desconecta por la API (solo aquí si la nube no responde).
-async function unlinkIfLinked(control: ControlTerminal) {
-  await control.expectOK('POST', 'auth/login', admin);
-  const status = await control.request('GET', 'cloud/status');
-  if (status.status !== 200 || !(status.body as { linked?: boolean }).linked) return;
-  let result = await control.request('POST', 'cloud/unlink', { confirmed: true });
-  if (result.status !== 200) {
-    result = await control.request('POST', 'cloud/unlink', { confirmed: true, force: true });
+// Etapa N3: con la capacidad cloud-auto-link-v1, la sección «Conexión automática» consulta al abrirse. Espera a que
+// termine y, si deja la clave detrás de «Usar una clave de conexión», la abre. Devuelve el estado de la consulta (o
+// «sin consulta» si la clave quedó a la vista, como en la N2).
+async function showLinkForm(page: Page) {
+  const auto = page.getByRole('region', { name: 'Conexión automática' });
+  const linkForm = page.getByRole('region', { name: 'Conectar esta sucursal' });
+  await expect(auto.or(linkForm).first()).toBeVisible({ timeout: 90000 });
+  if ((await auto.count()) === 0) return 'sin consulta';
+  await expect(auto).toHaveAttribute('data-state', /.+/, { timeout: 90000 });
+  await expect(auto).not.toHaveAttribute('aria-busy', 'true', { timeout: 90000 });
+  const state = (await auto.getAttribute('data-state')) ?? '';
+  const toggle = auto.getByRole('button', { name: 'Usar una clave de conexión', exact: true });
+  if ((await toggle.count()) > 0 && (await toggle.getAttribute('aria-expanded')) !== 'true') {
+    await toggle.click();
   }
-  expect(result.status, `POST cloud/unlink: ${JSON.stringify(result.body)}`).toBe(200);
+  await expect(linkForm).toBeVisible();
+  return state;
 }
 
 test('Configuración › Reportes en línea contra la nube local: el aviso, conectar, el historial completo, sin conexión y desconectar', async ({
@@ -193,7 +199,10 @@ test('Configuración › Reportes en línea contra la nube local: el aviso, cone
       'Administración›Sistema›Configuración›Reportes en línea',
     );
     await expect(page.getByTestId('cloud-license-line')).toContainText('Incluido en el plan');
-    await expect(linkForm).toBeVisible();
+    // Etapa N3: la conexión automática primero; la clave detrás de «Usar una clave de conexión».
+    const autoState = await showLinkForm(page);
+    expect(['ready', 'branch_not_ready', 'sin consulta']).toContain(autoState);
+    testInfo.annotations.push({ type: 'conexión automática', description: autoState });
     const privacy = linkForm.getByRole('note', { name: 'Aviso' });
     await expect(privacy).toContainText(texts.noticeLead);
     await expect(privacy).toContainText(texts.noticeEnd);
@@ -255,10 +264,15 @@ test('Configuración › Reportes en línea contra la nube local: el aviso, cone
 
     // El aviso aceptado quedó auditado: quién y la versión del texto (la hora es la de la fila).
     const audit = (await control.expectOK('GET', 'audit?action=cloud.linked&page_size=5')) as {
-      items: { actor_username: string; after_state: { notice_version?: string } }[];
+      items: {
+        actor_username: string;
+        after_state: { notice_version?: string; method?: string };
+      }[];
     };
     expect(audit.items[0]?.actor_username).toBe('admin');
-    expect(audit.items[0]?.after_state?.notice_version).toBe('1');
+    // Etapa N3: la versión 2 del aviso y el método de la clave.
+    expect(audit.items[0]?.after_state?.notice_version).toBe('2');
+    expect(audit.items[0]?.after_state?.method).toBe('link_code');
 
     // 3. El avance hasta «Historial completo» y «Al día».
     const seen = [firstSeen];
@@ -345,7 +359,10 @@ test('Configuración › Reportes en línea contra la nube local: el aviso, cone
     await unlinkButton.click();
     await dialog.getByRole('button', { name: 'Desconectar', exact: true }).click();
     await expect(notice(page, texts.unlinked)).toBeVisible({ timeout: 60000 });
-    await expect(linkForm).toBeVisible();
+    // Etapa N3: la sección sin vincular consulta otra vez al aparecer (guía 1 bis.6: la nube cerró la vinculación y la
+    // bandera sigue encendida, así que dice «ready»); la clave, detrás de su botón.
+    const afterState = await showLinkForm(page);
+    expect(['ready', 'sin consulta']).toContain(afterState);
     await expect(statusPanel).toHaveCount(0);
     await expect(accept).not.toBeChecked();
     await cloudShot(page, testInfo, 'reportes-desconectada');
