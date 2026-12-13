@@ -331,8 +331,9 @@ describe('sin vincular (§1.2)', () => {
     expect(within(section).getByRole('heading', { name: 'Conectar esta sucursal' })).toBeTruthy();
     const note = within(section).getByRole('note', { name: 'Aviso' });
     expect(textOf(note)).toBe(cloudNoticeText);
+    // Etapa N3: la versión 2 sin destino (con la clave el destino no se conoce; decisión P1: literal).
     expect(textOf(note.querySelector('strong'))).toBe(
-      'Al conectar esta sucursal, sus datos se guardan en ADEL POS Cloud',
+      'Al conectarla, sus datos se guardan en ADEL POS Cloud',
     );
     const accept = within(section).getByRole('checkbox', { name: 'Entendido' });
     const address = within(section).getByLabelText('Dirección de ADEL POS Cloud');
@@ -364,7 +365,7 @@ describe('sin vincular (§1.2)', () => {
       address: 'https://cloud.sicrat.com',
       link_code: 'CLD7K9M2XQ4HT6B',
       notice_accepted: true,
-      notice_version: '1',
+      notice_version: '2',
     });
     await screen.findByText(
       'Sucursal conectada a ADEL POS Cloud: Restaurante de Pruebas — Sucursal Norte.',

@@ -22,6 +22,10 @@ import { notifyError, notifySuccess } from '../../services/notify';
 // - la clave de conexión, normalizada al escribirla; si no tiene la forma correcta se dice sin llamar a la nube;
 // - los rechazos con el texto de Go o de la nube (por ejemplo, «Esta dirección es de otro entorno»), en la pila de
 //   avisos. La clave escrita se conserva para corregir la dirección y volver a intentar.
+//
+// Etapa N3: el aviso es la versión 2 sin destino (con la clave, la cuenta y la sucursal no se conocen antes de vincular:
+// la primera frase se omite, P1), con la casilla «Entendido» de siempre. Con la conexión automática, este formulario es
+// la alternativa «Usar una clave de conexión» (CloudAutoLink).
 
 export function CloudLinkForm({
   status,
