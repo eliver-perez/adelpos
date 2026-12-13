@@ -146,6 +146,8 @@ export function CloudAutoLink({
         if (!active) return;
         setAuto(next);
         if (next.linked) {
+          // Go ya la tiene vinculada: la pantalla pasa al estado vinculado (mientras, solo la clave, nunca «Revisando…»).
+          setKeyOnly(true);
           await onChanged();
           return;
         }
