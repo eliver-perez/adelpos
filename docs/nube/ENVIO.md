@@ -8,11 +8,14 @@ son de la N2 (servidor 0.21.0), que agregó al envío el último corte de contro
 estado (migración 0034, esquema 34; §7 y §8) y la excepción de la guarda de red para esa prueba
 (`ADEL_CLOUD_ALLOW_REMOTE`, §8), y a las rutas la versión del aviso aceptado (`notice_version`, §10). Las decisiones
 `N2-…` están en el [avance de la N2](../ETAPA_N2_AVANCE.md); lo que ve el dueño, en su guía
-[REPORTES_EN_LINEA.md](../REPORTES_EN_LINEA.md).
+[REPORTES_EN_LINEA.md](../REPORTES_EN_LINEA.md). La etapa N3 (servidor 0.22.0, esquema 35) adoptó el contrato 1.1.0 y
+agregó la **conexión automática**: la consulta, la vinculación sin clave, la consulta de fondo y la migración 0035
+(§15); sus decisiones `N3-…`, en el [avance de la N3](../ETAPA_N3_AVANCE.md).
 
 **Manda el contrato.** Las reglas están en el
-[contrato de la nube v1.0.0](../../contracts/nube/v1/CONTRATO_NUBE_ADEL_POS.md), copiado sin cambios de la etiqueta
-`v1.0.0` del repositorio de la nube (`contracts/nube/v1/`, con su origen y SHA-256 en `contracts/nube/ORIGEN.md`), y en
+[contrato de la nube v1.1.0](../../contracts/nube/v1/CONTRATO_NUBE_ADEL_POS.md), copiado sin cambios de la etiqueta
+`v1.1.0` del repositorio de la nube (`contracts/nube/v1/`, con su origen y SHA-256 en `contracts/nube/ORIGEN.md`; la
+N1 y la N2 usaron la `v1.0.0`, que la 1.1.0 solo amplía con la conexión automática), y en
 su [guía de integración](INTEGRACION.md) (también sin cambios). Ninguno de los dos se edita. Este documento solo explica
 cómo los aplica AD-EL POS. Las decisiones `N1-…` están en el [avance de la etapa](../ETAPA_N1_AVANCE.md) y la
 especificación en [etapas/ETAPA_N1_NUBE_ENVIO.md](../etapas/ETAPA_N1_NUBE_ENVIO.md). Las rutas de la API están en
@@ -38,22 +41,23 @@ sección.
 
 | Dónde                                                                                       | Qué hace                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `contracts/nube/v1/`, `contracts/nube/ORIGEN.md`, `docs/nube/INTEGRACION.md`                | El contrato, sus esquemas, vectores y referencia en Go, y la guía, copiados sin cambios de la etiqueta `v1.0.0`. Están en `.prettierignore` y `.editorconfig`                                                                                                                                                                                                                                                                       |
+| `contracts/nube/v1/`, `contracts/nube/ORIGEN.md`, `docs/nube/INTEGRACION.md`                | El contrato, sus esquemas, vectores y referencia en Go, y la guía, copiados sin cambios de la etiqueta `v1.1.0` (etapa N3; antes, `v1.0.0`). Están en `.prettierignore` y `.editorconfig`                                                                                                                                                                                                                                           |
 | `backend/internal/cloudsync/contract/`                                                      | `record-types.json` embebido (`recordtypes.go`; la copia la escribe `scripts/sync-metadata.mjs` byte por byte y `--check` la vigila), el serializador único de lista blanca (`serializer.go`, `values.go`), los formatos (`encoding.go`, `decimal.go`), el sobre (`batch.go`), la revisión de un registro como la hace la nube (`check.go`), los mensajes firmados (`messages.go`), la clave (`linkcode.go`) y la hora (`clock.go`) |
 | `backend/internal/licensing/cloudsign.go`, `cloudlicense.go`                                | `(*Manager).SignCloud` y `CloudIdentity` (la firma, §8 de este documento); `CloudLicense` (la licencia vigente del gestor) y `OnLicenseAccepted` (el aviso de cada revisión nueva)                                                                                                                                                                                                                                                  |
 | `backend/migrations/0033_nube_envio.sql`                                                    | La única migración de la etapa, con una sección por fase (B, C, E y G): la tabla de salida, sus 7 funciones y 97 disparadores en 42 tablas, el estado, la cola de lotes, la historia de las cancelaciones y el permiso `cloud.manage`                                                                                                                                                                                               |
 | `backend/migrations/0034_nube_pantalla.sql`                                                 | Etapa N2, sección «Fase A»: las cuatro columnas del último corte de control comparado en `app.cloud_state` (§7), que aceptan vacío, con sus `CHECK` (el resultado, la forma de la época y «las cuatro o ninguna»). Solo agrega                                                                                                                                                                                                      |
+| `backend/migrations/0035_nube_conexion_automatica.sql`                                      | Etapa N3, sección «Fase B»: lo que dijo la última consulta de fondo de la conexión automática en `app.cloud_state` (`auto_check_license_sha256`, `auto_check_ready`, `auto_check_at`; §15). Solo agrega                                                                                                                                                                                                                             |
 | `backend/internal/operations/cancellation_lines.go`                                         | La fila de la historia de cada cancelación, que escriben `cancellations.go` (`item.cancelled`), `amendments.go` (`item.modified`) y `account_cancellation.go` (`account.cancelled`); `reports/cancellations.go` (`changedPlaceSQL`) toma de ahí la mesa de «Modificaciones de cantidades»                                                                                                                                           |
 | `backend/internal/cloudsync/epoch/`                                                         | `Compute` (la época) y `RenewSeed` (una semilla nueva). Pequeño y sin ciclos: lo usan el motor y la importación del historial (`legacyimport/write.go`)                                                                                                                                                                                                                                                                             |
 | `backend/internal/cloudsync/engine/`                                                        | El motor: el estado y la época (`state.go`), `live` (`live.go`), la carga inicial (`history.go`) y la cola (`queue.go`). No llama a la red ni firma                                                                                                                                                                                                                                                                                 |
 | `backend/internal/cloudsync/records/`                                                       | Los tres registros que arma el punto de venta: `unit_cancellation` (`cancellations.go`), `open_accounts` (`open_accounts.go`), `ledger_checkpoint` (`checkpoint.go`) y cuándo toca cada corte (`schedule.go`). Solo leen con la transacción que reciben                                                                                                                                                                             |
-| `backend/internal/cloudsync/client/`                                                        | El cliente HTTP del contrato: salud, desafío, vincular, estado, `PUT /license`, lotes con gzip y desvincular, firmado con `SignCloud`; la dirección por compilación (`address*.go`)                                                                                                                                                                                                                                                 |
-| `backend/internal/cloudsync/` (`service.go`, `worker.go`, `react.go`, `store.go`, …)        | El trabajo de envío (ciclo, candado, pool propio), la tabla de respuestas, el estado propio, la entrega de la licencia, vincular, desconectar, la época nueva por soporte, el estado para la pantalla (`view.go`) y `cloud-link.json` (`linkfile.go`)                                                                                                                                                                               |
+| `backend/internal/cloudsync/client/`                                                        | El cliente HTTP del contrato: salud, desafío, vincular, estado, `PUT /license`, lotes con gzip y desvincular y, desde la N3, la consulta y la vinculación automáticas (`AutoLinkCheck`, `AutoLink`), firmado con `SignCloud`; la dirección por compilación (`address*.go`)                                                                                                                                                          |
+| `backend/internal/cloudsync/` (`service.go`, `worker.go`, `react.go`, `store.go`, …)        | El trabajo de envío (ciclo, candado, pool propio), la tabla de respuestas, el estado propio, la entrega de la licencia, vincular, desconectar, la época nueva por soporte, el estado para la pantalla (`view.go`), `cloud-link.json` (`linkfile.go`) y, desde la N3, la conexión automática (`autolink.go`, §15)                                                                                                                    |
 | `backend/internal/cloudsync/engineapi/`, `realengine.go`                                    | La interfaz del motor que usa el trabajo (N1-E-D1) y el adaptador del motor real (`cloudsync.NewEngine`)                                                                                                                                                                                                                                                                                                                            |
 | `backend/internal/cloudsync/cloudsynctest/`, `cloudtest/`                                   | Solo pruebas: el motor simulado y la nube simulada (en loopback; verifica cada desafío y cada firma). No entran en el binario del servidor                                                                                                                                                                                                                                                                                          |
-| `backend/internal/administration/cloud.go`                                                  | Las rutas `cloud/*`. El permiso está en `permissions.go` y `permission_catalog_entries.go`; la clase de la licencia en `licensing/operations.go`; la capacidad `cloud-link-v1` en `httpapi/router.go`                                                                                                                                                                                                                               |
+| `backend/internal/administration/cloud.go`                                                  | Las rutas `cloud/*`. El permiso está en `permissions.go` y `permission_catalog_entries.go`; la clase de la licencia en `licensing/operations.go`; las capacidades `cloud-link-v1` y (N3) `cloud-auto-link-v1` en `httpapi/router.go`                                                                                                                                                                                                |
 | `backend/cmd/ad-el-pos-server/cloud.go` (+ `main.go`)                                       | El pool propio, el motor real y el trabajo en `serveHTTP` (en `serve` y en el `host` de macOS y Windows), que se espera al apagar                                                                                                                                                                                                                                                                                                   |
-| `desktop/src/pages/cloud/`, `desktop/src/services/cloud.ts`, `desktop/src-tauri/src/api.rs` | La pantalla Configuración › Reportes en línea (etapa N2): solo lee y muestra el estado y llama a las cuatro rutas; todos sus textos y el aviso con su versión en `services/cloud.ts`; Rust las tiene en su lista cerrada con un plazo de 155 s (§10)                                                                                                                                                                                |
+| `desktop/src/pages/cloud/`, `desktop/src/services/cloud.ts`, `desktop/src-tauri/src/api.rs` | La pantalla Configuración › Reportes en línea (etapa N2; la conexión automática y el aviso de la pantalla principal desde la N3): solo lee y muestra lo que responde Go y llama a las rutas; todos sus textos y el aviso con su versión en `services/cloud.ts`; Rust las tiene en su lista cerrada con un plazo de 155 s (§10)                                                                                                      |
 
 ### Dónde se guarda
 
@@ -72,8 +76,10 @@ En la base (todo en `app.`, de la migración 0033; ninguna venta escribe en esta
   entrega de la licencia (`license_delivered_sha256`, `license_rejected_*`). La sección «Fase A» de la 0034 (etapa
   N2, N2-D3) agrega el último corte de control comparado (`compared_checkpoint_id`, `compared_checkpoint_result`:
   `match` o `mismatch`, `compared_checkpoint_at` y `compared_checkpoint_epoch`, la época del lote que lo trajo; los
-  cuatro juntos), también del estado propio (§7). Vive en la base a propósito: al restaurar un respaldo vuelve el estado
-  de entonces, y la época lo nota.
+  cuatro juntos), también del estado propio (§7). La sección «Fase B» de la 0035 (etapa N3, N3-D8) agrega lo que dijo
+  la última consulta de fondo de la conexión automática (`auto_check_license_sha256`, `auto_check_ready` y
+  `auto_check_at`), con su propia lectura y escritura (§15). Vive en la base a propósito: al restaurar un respaldo vuelve
+  el estado de entonces, y la época lo nota.
 - **`cloud_batches`** (la cola, 0033 §5 y «Fase C»): cada lote armado con su flujo, secuencia, `batch_id`, época, cuerpo
   exacto sin comprimir, posiciones de sus renglones de salida, número de registros y `complete`. Se reenvía idéntico en
   cada intento hasta su `200`.
@@ -381,9 +387,10 @@ revisarlos lote por lote en la prueba contra la nube real); con algo en cuarente
 
 - **`(*Manager).SignCloud`** (`licensing/cloudsign.go`; C15, N1-A-D1, N1-GF2-D1) pide la llave a `signingIdentity()`,
   que se niega sin identidad, con la instalación copiada o sin la huella comprobada (también antes de `Load`); solo firma
-  si el primer renglón es exactamente `ADELPOS-CLOUD-V1-LINK` (10 renglones) o `ADELPOS-CLOUD-V1-REQ` (12), sin salto
-  final; exige que el par dentro del mensaje sea el de la identidad que firma (`ErrCloudPairMismatch`); y devuelve la
-  firma con ese par. La llave privada nunca sale de `licensing`, que no importa `cloudsync` (N1-A-D2).
+  si el primer renglón es exactamente `ADELPOS-CLOUD-V1-LINK` (10 renglones) o `ADELPOS-CLOUD-V1-REQ` (12) y, desde la
+  etapa N3 (contrato 1.1.0), `ADELPOS-CLOUD-V1-AUTOLINK-CHECK` o `ADELPOS-CLOUD-V1-AUTOLINK` (9 renglones, el par en el
+  6 y el 7), comparados completos, sin salto final; exige que el par dentro del mensaje sea el de la identidad que firma
+  (`ErrCloudPairMismatch`); y devuelve la firma con ese par. La llave privada nunca sale de `licensing`, que no importa `cloudsync` (N1-A-D2).
 - **El cliente** (`cloudsync/client/client.go`; N1-E-D12): gzip siempre en los lotes, firmado tal como viaja; un lote de
   más de 32 MiB sin comprimir o de más de 4 MiB comprimido no se envía (`payload_too_large` local, y se divide); 75 s
   por petición; sin proxy ni redirecciones; TLS verificado. En `test_mode` solo habla con loopback, también al conectar
@@ -407,7 +414,8 @@ revisarlos lote por lote en la prueba contra la nube real); con algo en cuarente
 ### La entrega de la licencia (guía 10, C15, N1-E-D3)
 
 - **Encolada sin escribir nada dentro de la aceptación:** `OnLicenseAccepted` (llamado desde `Accept`, en línea o con
-  archivo, después de guardar) solo despierta al trabajo (`Service.Wake`, que nunca bloquea). Cada ciclo compara el
+  archivo, después de guardar) solo despierta al trabajo (`Service.Wake`, que nunca bloquea). Desde la N3, un segundo
+  oyente solo enciende la bandera de la consulta de fondo de la conexión automática (§15). Cada ciclo compara el
   SHA-256 de la licencia vigente del gestor (`CloudLicense`, el JWS de `estado.json`, **nunca `vigente.lic`**) con
   `license_delivered_sha256` y, si es otra, `PUT /license`.
 - **Al arrancar**, `GET /status`: si la nube tiene una revisión menor, ninguna o de otro `license_id`, se entrega otra
@@ -434,6 +442,9 @@ revisarlos lote por lote en la prueba contra la nube real); con algo en cuarente
   mismo `server_id`, el ciclo llama a `GET /status`: con `200` adopta la vinculación sin otra clave (época nueva y carga
   completa, la licencia se entrega otra vez); con `installation_not_linked`/`unlinked` lo borra; uno de otra identidad
   se borra sin llamar a la nube.
+- **Etapa N3 (N3-D14):** con `test_mode`, `ADEL_TEST_CLOUD_ADDRESS` (solo loopback) reemplaza a la dirección de la
+  compilación como dirección por omisión: la de `default_address`, la de la consulta de fondo y la de una vinculación
+  sin dirección (§15). Sin `test_mode` no hace nada.
 
 ---
 
@@ -466,6 +477,12 @@ El detalle (cuerpos, respuestas, códigos y auditoría) está en [API_V1.md](../
 - **La clase en la tabla de la licencia** (`licensing/operations.go`): el estado es una lectura (F6); vincular,
   desconectar y la época nueva son administración (F7). El envío en segundo plano no pasa por la puerta ni ocupa cupo.
 - **La capacidad `cloud-link-v1`** en `GET version` (N1-E-D5). Las rutas son del escritorio: no van en `openapi.json`.
+- **Etapa N3: la conexión automática** (§15), con el mismo permiso y la capacidad `cloud-auto-link-v1`: `GET
+cloud/auto-check` (lo guardado; nunca llama a la nube), `POST cloud/auto-check` (la consulta, una a la vez y
+  reutilizada; no se audita), `POST cloud/auto-link` (vincular sin clave; exige el aviso aceptado y su versión antes de
+  todo) y `elsewhere` en `POST cloud/unlink`. Rust: `cloud_auto_status` (12 s), `cloud_auto_check` y `cloud_auto_link`
+  (155 s). `cloud/link` audita además `method: "link_code"` y el aviso de la clave es la versión 2 (`notice_version`
+  `"2"`).
 - **La firma negada** responde los códigos de la licencia si es por la identidad (`LICENSE_INSTALLATION_COPIED`,
   `IDENTITY_UNAVAILABLE`), y `CLOUD_IDENTITY_CHANGED` (409) o `CLOUD_SIGNATURE_FAILED` (500) si no (N1-GF2-D2).
 
@@ -516,6 +533,17 @@ La carpeta de la nube local llega por `ADEL_BROWSER_CLOUD_DIR` (sin ella, la esp
 `scripts/browser-tests.py` la arranca y la deja vacía y detenida con `ADEL_NUBE_LOCAL=<carpeta>`, y
 `ADEL_BROWSER_CLOUD_SHOTS=<carpeta>` guarda capturas con la clave tapada. La clave `CLD-…` nunca se imprime ni sale en
 una captura o un adjunto.
+
+**La conexión automática** (etapa N3, §15): Vitest `desktop/src/pages/stageN3Cloud.test.tsx`, y Playwright
+`desktop/e2e/workflow-stagez-n3-autolink.spec.ts` en Chromium y WebKit contra la nube local **1.1.0** (los mismos puertos
+más su panel en 8722), con seis escenarios: conectar automáticamente (con el aviso de la pantalla principal antes, que
+no ve quien no tiene el permiso), recuperar la conexión (`already_linked`, después de «Desconectar solo en esta
+computadora» con la nube detenida), pedir el cambio con rechazo y con aprobación (la otra computadora es el simulador
+de punto de venta de la nube, y el administrador de la nube decide por la API de su panel), la bandera «Conexión
+automática» apagada, la sucursal suspendida (y la cuenta) y la sucursal que no existe. Con `ADEL_NUBE_LOCAL`,
+`scripts/browser-tests.py` arranca el servidor compartido con `ADEL_TEST_CLOUD_ADDRESS` y `ADEL_TEST_CLOUD_AUTO_REUSE=5s`
+(§15); la especificación vacía los límites por dirección de la nube al empezar (`nube.sh api-reiniciar`). La
+especificación de la N2 sigue probando la clave, ahora detrás de «Usar una clave de conexión».
 
 **Contra la nube local** (Fase F, opcional y nunca en una suite): `scripts/nube-local-e2e.py` arranca el servidor Go
 compilado en `test_mode`, con una base `adel_pos_test_*` en un clúster aislado y licencias de `license-test`, y lo hace
@@ -585,6 +613,8 @@ disparador. Por eso la carga lee todo por su llave (sugerencia 1).
 
 ## 14. Lo que falta
 
+- **La etapa N3 está en curso** (servidor 0.22.0): la conexión automática (§15). La prueba contra `cloud.sicrat.com` es
+  su Fase E y la regresión, la versión y el `.pkg`, su Fase F; el resultado, en el [avance de la N3](../ETAPA_N3_AVANCE.md).
 - **La etapa N2 terminó** (servidor 0.21.0): la pantalla Configuración › Reportes en línea, sus pruebas, la guía del
   dueño ([REPORTES_EN_LINEA.md](../REPORTES_EN_LINEA.md)) y la prueba contra `cloud.sicrat.com` con la licencia de
   prueba N2 (vincular desde la pantalla, un reinicio a media carga inicial sin perder ni duplicar, un día en vivo con las
@@ -611,3 +641,93 @@ disparador. Por eso la carga lee todo por su llave (sugerencia 1).
   por instante y cuadran con el día comercial.
 - **El IVA del historial anterior llega con 4 decimales** (la escala de su columna): un reporte de la nube debe sumar
   primero y redondear al final, como AD-EL POS, para dar los mismos centavos.
+
+---
+
+## 15. La conexión automática (etapa N3)
+
+Contrato 1.1.0, §5 bis (y §7.2, §16.2 y §17.4); guía 1 bis; especificación de la N3 §2; las decisiones `N3-…` en el
+[avance de la N3](../ETAPA_N3_AVANCE.md). El código está en `cloudsync/autolink.go` (el servicio), `worker.go` (la
+consulta de fondo), `store.go` (lo guardado de la 0035), `administration/cloud.go` (las rutas) y
+`cloudsync/client/` (`AutoLinkCheck` y `AutoLink`); la pantalla, en `desktop/src/pages/cloud/CloudAutoLink.tsx` y
+`CloudAutoNotice.tsx`. Las rutas, sus cuerpos y sus códigos están en [API_V1.md](../API_V1.md), «"Reportes en línea":
+la conexión automática (etapa N3)».
+
+- **Qué es.** Si la licencia trae `cloud` y el propietario ya creó en la nube la sucursal con ese `license_id`, la nube
+  responde a la consulta con el destino (la cuenta y la sucursal) y el punto de venta se puede vincular **sin clave**
+  (`POST /api/v1/links/auto`), siempre después de que una persona con «Administrar Reportes en línea» acepta el aviso
+  versión 2 con ese destino. La clave de conexión (§9 y §10) sigue siendo el camino manual. Cada consulta y cada
+  vinculación automática piden su propio desafío `link` y se firman con `SignCloud` y los prefijos
+  `ADELPOS-CLOUD-V1-AUTOLINK-CHECK` y `ADELPOS-CLOUD-V1-AUTOLINK` (§8; mensajes de 9 renglones en
+  `cloudsync/contract/messages.go`).
+- **Nunca se vincula sin la aceptación del aviso.** `POST /links/auto` solo lo llama `Service.AutoLink`, y a este solo
+  la ruta `cloud/auto-link` después de comprobar `notice_accepted: true` y `notice_version` en los tres `intent`
+  (conectar, recuperar la conexión y pedir el cambio: los tres pueden vincular). La consulta de fondo nunca vincula.
+- **La consulta** (`Service.AutoCheck`, ruta `POST cloud/auto-check`): `GET /api/health` (el entorno de la nube debe
+  ser el de la licencia), un desafío y `POST /api/v1/links/auto/check`; con `installation_linked_elsewhere`, también
+  `GET /api/v1/status` para decir a qué otra sucursal está vinculada. Go calcula el estado que muestra la pantalla
+  (`ready`, `ready_replacing`, `already_linked`, los cuatro `replacement_*`, `branch_not_ready`, `account_suspended`,
+  `auto_link_disabled`, `cloud_inactive`, `linked_elsewhere`, `license_invalid`, `rejected_other`, `unsupported`,
+  `failed` y `not_applicable`), si se ofrece la clave y qué `intent` puede vincular; la pantalla no calcula nada.
+- **Cuándo se consulta** (especificación §2.1; N3-D7 y N3-D20): solo el servidor principal, sin vinculación vigente (o
+  con la vinculación cerrada por la nube), con la función `cloud` activa o en gracia y con dirección. **Tres momentos**:
+  al abrir la pantalla sin vincular, con «Volver a revisar» y la consulta de fondo después de aceptar una licencia
+  nueva. **Nunca** al arrancar, en `GET cloud/status`, en `GET cloud/auto-check` ni en la relectura de 30 s de la
+  pantalla, y ningún ciclo consulta mientras la pantalla está abierta (la guía permitía una por hora; la especificación es
+  más estricta).
+- **Una a la vez y reutilizada** (N3-D6; `sharedAutoCheck`): la llave es la dirección base, el SHA-256 de la licencia y
+  el `server_id`. Las llamadas que llegan mientras una consulta está en curso esperan esa misma respuesta; la consulta
+  tiene su propio plazo de 60 s, independiente de la petición que la empezó (si esa se cancela, la respuesta sirve a las
+  demás y queda guardada). Se reutiliza: un `200` de la nube o un error que la nube respondió, **2 minutos**
+  (`AutoCheckReuse`) o lo que pida su `Retry-After` si es mayor (hasta una hora); sin respuesta (red, plazo, TLS), 10 s.
+  Una firma negada no se guarda. Así, por la pantalla, a lo más 30 consultas por hora: la mitad de las 60 que la nube
+  admite por dirección (contrato 16.2). Se olvida al vincular con clave o sin ella, cuando la nube rechaza una
+  vinculación (también el `409 replacement_pending_approval`, con el que guardó la solicitud: «Volver a revisar»
+  consulta enseguida), al desconectar y al desconectar la otra vinculación; otra licencia es otra llave.
+- **La consulta de fondo** (`backgroundAutoCheck`, N3-D7): `OnLicenseAccepted` tiene un segundo oyente
+  (`noteLicenseAccepted`) que solo enciende una bandera del proceso, que nace apagada; el oyente de siempre despierta al
+  trabajo. En el ciclo, en las dos salidas sin vinculación (y con `installation_unlinked` o `installation_not_linked`),
+  si la bandera está encendida, la licencia trae `cloud` activa o en gracia, se puede firmar, hay una dirección por
+  omisión **permitida** (en `test_mode`, sin `ADEL_CLOUD_ALLOW_REMOTE`, solo loopback: solo con
+  `ADEL_TEST_CLOUD_ADDRESS`) y el SHA-256 de la licencia no es el de `auto_check_license_sha256`, hace la misma consulta
+  compartida (llena la reutilización). Con una respuesta de la nube guarda en la 0035 la licencia consultada, si dijo
+  `ready` y cuándo: **una vez por revisión**, también después de reiniciar. **Nunca llama a `POST /links/auto`.**
+- **La migración 0035** (`0035_nube_conexion_automatica.sql`, sección «Fase B»; esquema 35; N3-D8): agrega a
+  `app.cloud_state` `auto_check_license_sha256` (64 hexadecimales), `auto_check_ready` (falso por omisión) y
+  `auto_check_at`, con un `CHECK` (la licencia y la hora juntas; `ready` solo con licencia). Solo agrega columnas:
+  ninguna fila cambia. Tiene su propia lectura y escritura (`LoadAutoCheck` y `SaveAutoCheck`, en una transacción corta
+  con `lock_timeout`, sin candado consultivo): vincular y desconectar, que guardan el resto del estado desde cero, no
+  la tocan. La hora de una solicitud de reemplazo **no** se guarda: la nube la da en `replacement` de cada consulta.
+- **El aviso de la pantalla principal** (N3-D9): `GET cloud/auto-check` (local, nunca llama a la nube) da `notice`
+  solo si la consulta de fondo dijo `ready` para la licencia vigente, la instalación sigue sin vincular y la licencia
+  sigue con `cloud` activa o en gracia. Vincular (con clave, sin ella o al recuperar la vinculación con
+  `cloud-link.json`) apaga `auto_check_ready` (`clearAutoReady`), y no vuelve hasta otra revisión de la licencia. El
+  escritorio recuerda en la computadora, por usuario y revisión, que se cerró.
+- **Vincular sin clave** (`Service.AutoLink`): primero compara lo que pide la pantalla con la última consulta guardada
+  para la dirección, la licencia y el par de ahora (N3-D5: el `intent` que corresponde a su estado y el mismo destino;
+  si no, `CLOUD_AUTO_TARGET_CHANGED` y la pantalla vuelve a consultar). Luego la salud y el entorno, un desafío nuevo y
+  `POST /links/auto`. Con el `200`, **lo mismo que con la clave** (`completeLink`): `cloud-link.json`, el turno del ciclo,
+  la adopción de la vinculación con su época y su carga inicial, y la licencia se entrega en el siguiente ciclo. Con
+  `ready_replacing` la nube cierra la vinculación de la otra computadora, que recibe `installation_unlinked` (motivo
+  `replaced`) y deja de enviar (§8, la tabla de respuestas). La auditoría distingue `cloud.linked` (`method: "auto"`),
+  `cloud.replacement_requested` (el `409 replacement_pending_approval`, con el `server_id` que ve el propietario en su
+  panel) y `cloud.link_failed`; con la clave, `method: "link_code"`.
+- **`installation_linked_elsewhere`** (N3-D13): esta computadora está vinculada a otra sucursal. `POST cloud/unlink` con
+  `elsewhere` cierra esa vinculación en la nube (`POST /api/v1/unlink` firmado, motivo `by_installation`) **sin tocar lo
+  local y sin adoptarla**: adoptarla enviaría datos a otra sucursal sin que nadie aceptara el aviso.
+- **La capacidad y las operaciones** (N3-D10): `cloud-auto-link-v1` en `GET version`; sin ella, el escritorio muestra
+  solo la clave. Rust tiene `cloud_auto_status` (`GET cloud/auto-check`, 12 s), `cloud_auto_check` y `cloud_auto_link`
+  (155 s, `cloud_online`) en su lista cerrada; el puente de Playwright usa los mismos plazos. `min_client_versions` no
+  cambia.
+- **Las variables de prueba** (N3-D14; `cmd/ad-el-pos-server/cloud.go`), **solo con `test_mode`** y como
+  `ADEL_TEST_CLOUD_INTERVAL`: `ADEL_TEST_CLOUD_ADDRESS` (solo una dirección de loopback; reemplaza a la de la
+  compilación en `default_address`, en la consulta de fondo y en una vinculación sin dirección: sin ella, en `test_mode`
+  la consulta de fondo nunca consulta, porque la dirección de la compilación no se permite) y
+  `ADEL_TEST_CLOUD_AUTO_REUSE` (de 1 s a 2 min, lo que se reutiliza la consulta). Sin `test_mode` no hacen nada; con un
+  valor que no sirve se ignoran y lo dice la bitácora (`cloud_test_address_ignored`, `cloud_test_auto_reuse_ignored`).
+  Las pone `scripts/browser-tests.py` al servidor compartido solo con `ADEL_NUBE_LOCAL`.
+- **Cómo se prueba**: Vitest `desktop/src/pages/stageN3Cloud.test.tsx` (cada estado, el aviso versión 2 con y sin
+  destino, los tres botones con la aceptación, cuándo se consulta y el aviso de la pantalla principal), `App.test.tsx` y
+  `services/cloud.test.ts`; Rust `api.rs` (las tres operaciones y sus plazos); las pruebas de Go de la Fase B (en
+  `administration`, `cloudsync`, `database` y `cmd/ad-el-pos-server`); y Playwright
+  `desktop/e2e/workflow-stagez-n3-autolink.spec.ts` en Chromium y WebKit contra la nube local 1.1.0 (§11).
