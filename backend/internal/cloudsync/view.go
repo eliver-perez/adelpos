@@ -165,10 +165,8 @@ type LicenseDeliveryView struct {
 // si falla lo local o si el contexto termina.
 func (service *Service) Status(ctx context.Context, remote bool) (StatusView, error) {
 	view := StatusView{State: StateUnavailable}
-	if DefaultAddressValue() != "" {
-		address := DefaultAddressValue()
-		view.DefaultAddress = &address
-	}
+	// La de la compilación, o la de ADEL_TEST_CLOUD_ADDRESS con test_mode (etapa N3, N3-D14).
+	view.DefaultAddress = service.defaultAddressView()
 	if !service.Enabled() {
 		return view, nil
 	}

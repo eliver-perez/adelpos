@@ -295,6 +295,14 @@ func (store *checkpointStore) Load(ctx context.Context) (syncState, error) {
 	return store.inner.Load(ctx)
 }
 
+func (store *checkpointStore) LoadAutoCheck(ctx context.Context) (autoCheckState, error) {
+	return store.inner.LoadAutoCheck(ctx)
+}
+
+func (store *checkpointStore) SaveAutoCheck(ctx context.Context, state autoCheckState) error {
+	return store.inner.SaveAutoCheck(ctx, state)
+}
+
 func (store *checkpointStore) Save(ctx context.Context, state syncState) error {
 	store.saves++
 	store.accepted = append(store.accepted, store.engine.Count("Accepted"))

@@ -336,6 +336,8 @@ export const auditActionLabels: Record<string, string> = {
   'cloud.unlink_failed': 'No se pudo desconectar la sucursal de Reportes en línea',
   'cloud.new_epoch': 'Envío a Reportes en línea empezado de nuevo',
   'cloud.new_epoch_failed': 'No se pudo empezar de nuevo el envío a Reportes en línea',
+  // Etapa N3: la conexión automática pidió conectar esta computadora en lugar de la otra (la nube guardó la solicitud).
+  'cloud.replacement_requested': 'Se pidió conectar esta computadora a Reportes en línea en lugar de la otra',
 };
 
 // unknownAuditAction es lo que dice la columna «Operación» con una acción que esta versión no conoce

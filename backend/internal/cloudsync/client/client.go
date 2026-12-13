@@ -1,10 +1,13 @@
-// Package client es el cliente HTTP del contrato de ADEL POS Cloud v1.0.0 (contracts/nube/v1; guía de integración,
-// secciones 1.2, 3, 8 y 9). Etapa N1, Fase E.
+// Package client es el cliente HTTP del contrato de ADEL POS Cloud v1.1.0 (contracts/nube/v1; guía de integración,
+// secciones 1.2, 1 bis, 3, 8 y 9). Etapa N1, Fase E; la conexión automática, etapa N3, Fase A.
 //
 // Hace cada llamada como la pide el contrato, y nada más:
 //
 //   - GET /api/health (fuera de /api/v1, sin firma): el entorno de la nube, antes de vincular (sección 3.2).
 //   - POST /links: un desafío «link», la prueba de posesión firmada y la licencia vigente del gestor (sección 5).
+//   - POST /links/auto/check y POST /links/auto (sección 5 bis): como POST /links sin la clave, cada una con su propio
+//     desafío «link» y su propio mensaje (ADELPOS-CLOUD-V1-AUTOLINK-CHECK o ADELPOS-CLOUD-V1-AUTOLINK). La consulta no
+//     vincula; la vinculación solo la llama quien ya tiene la aceptación del aviso (cloudsync).
 //   - GET /status, PUT /license, POST /batches (con gzip) y POST /unlink: cada intento pide **su propio desafío** y firma
 //     con la hora de ese momento (secciones 4 y 6); el cuerpo de un lote se comprime al enviarlo y se firma tal como
 //     viaja. Con «401 challenge_invalid» pide otro desafío y reintenta una vez (sección 7.2). Nada más se reintenta
@@ -61,6 +64,8 @@ const (
 const (
 	routeChallenges = "/challenges"
 	routeLinks      = "/links"
+	routeAutoCheck  = "/links/auto/check"
+	routeAutoLink   = "/links/auto"
 	routeStatus     = "/status"
 	routeLicense    = "/license"
 	routeBatches    = "/batches"
@@ -78,7 +83,8 @@ const (
 type Signer interface {
 	// CloudIdentity es el par con que firmaría ahora: para pedir el desafío y armar el mensaje.
 	CloudIdentity() (licensing.Installation, error)
-	// SignCloud firma uno de los dos mensajes de la nube y devuelve la firma con el par que la hizo.
+	// SignCloud firma uno de los mensajes de la nube (vincular con clave, las dos rutas de la conexión automática o una
+	// petición firmada) y devuelve la firma con el par que la hizo.
 	SignCloud(message []byte) (licensing.CloudSignature, error)
 }
 
@@ -149,6 +155,13 @@ func New(options Options) *Client {
 	}
 	client.http = newHTTPClient(client.options)
 	return client
+}
+
+// Problem es por qué este cliente no hablará con nadie (una dirección inválida, o una que no es de loopback en
+// test_mode sin AllowRemote), o nil. Lo usa la consulta de fondo de la conexión automática (etapa N3) para no consultar
+// una dirección que no está permitida, sin intentarlo.
+func (client *Client) Problem() *TransportError {
+	return client.problem
 }
 
 // BaseURL es la dirección base normalizada (vacía si no es válida).
@@ -344,6 +357,99 @@ func (client *Client) linkOnce(ctx context.Context, normalized, licenseJWS strin
 		return err
 	}
 	return client.do(ctx, http.MethodPost, client.endpoint(routeLinks), nil, body, into)
+}
+
+// AutoLinkCheck consulta POST /links/auto/check (sección 5 bis): qué pasaría al vincular sin clave, **sin vincular**.
+// Pide un desafío «link», firma el mensaje ADELPOS-CLOUD-V1-AUTOLINK-CHECK y presenta el par, la licencia vigente del
+// gestor, la versión y la hora. Con «challenge_invalid», una vez más con otro desafío. Desde la comprobación 4 la nube
+// responde 200 (también con un rechazo, que viene en «error»); un 200 sin la forma del contrato es un *TransportError
+// invalid_response. Una nube anterior a la 1.1.0 responde 404 not_found (un *APIError).
+func (client *Client) AutoLinkCheck(ctx context.Context, licenseJWS string) (*AutoLinkCheckResponse, error) {
+	if licenseJWS == "" || len(licenseJWS) > contract.MaxLicenseJWSBytes {
+		return nil, errors.New("la licencia no se puede presentar")
+	}
+	var response AutoLinkCheckResponse
+	err := client.withChallengeRetry(func() error {
+		response = AutoLinkCheckResponse{}
+		return client.autoLinkOnce(ctx, routeAutoCheck, contract.AutoLinkCheckMessage, licenseJWS, &response)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !response.valid() {
+		client.logger.Warn("cloud_invalid_response", "route", routeAutoCheck, "result", response.Result)
+		return nil, &TransportError{Reason: ReasonInvalidResponse}
+	}
+	return &response, nil
+}
+
+// AutoLink vincula sin clave con POST /links/auto (sección 5 bis.7): como AutoLinkCheck, con su propio desafío y el
+// mensaje ADELPOS-CLOUD-V1-AUTOLINK. Responde como Link (sección 5.6). Los rechazos son *APIError (entre ellos
+// replacement_pending_approval, con el que la nube guarda la solicitud de reemplazo). Solo se llama cuando una persona
+// ya aceptó el aviso: el cliente no lo comprueba (lo hacen la ruta y cloudsync).
+func (client *Client) AutoLink(ctx context.Context, licenseJWS string) (*LinkResponse, error) {
+	if licenseJWS == "" || len(licenseJWS) > contract.MaxLicenseJWSBytes {
+		return nil, errors.New("la licencia no se puede presentar")
+	}
+	var response LinkResponse
+	err := client.withChallengeRetry(func() error {
+		return client.autoLinkOnce(ctx, routeAutoLink, contract.AutoLinkMessage, licenseJWS, &response)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !contract.IsUUID(response.Link.LinkID) {
+		return nil, &TransportError{Reason: ReasonInvalidResponse}
+	}
+	return &response, nil
+}
+
+// autoLinkOnce hace un intento de una de las dos rutas de la conexión automática: desafío «link», el mensaje de esa
+// ruta (build), la firma del gestor y el cuerpo de POST /links sin «link_code» (sección 5 bis.3).
+func (client *Client) autoLinkOnce(ctx context.Context, route string, build func(contract.AutoLinkProof) ([]byte, error),
+	licenseJWS string, into any) error {
+	if client.problem != nil {
+		return client.problem
+	}
+	identity, err := client.options.Signer.CloudIdentity()
+	if err != nil {
+		return &SignatureError{Err: err}
+	}
+	challenge, err := client.requestChallenge(ctx, PurposeLink, identity)
+	if err != nil {
+		return err
+	}
+	posTime := contract.FormatInstant(client.options.Now())
+	message, err := build(contract.AutoLinkProof{
+		Environment:           client.options.Environment,
+		Host:                  client.host,
+		ChallengeID:           challenge.ChallengeID,
+		Nonce:                 challenge.Nonce,
+		ServerID:              identity.ServerID,
+		InstallationPublicKey: identity.PublicKey,
+		LicenseJWS:            licenseJWS,
+		POSTime:               posTime,
+	})
+	if err != nil {
+		return err
+	}
+	signature, err := client.options.Signer.SignCloud(message)
+	if err != nil {
+		return &SignatureError{Err: err}
+	}
+	body, err := json.Marshal(map[string]string{
+		"server_id":               signature.ServerID,
+		"installation_public_key": signature.PublicKey,
+		"license_jws":             licenseJWS,
+		"app_version":             client.appVersion(),
+		"pos_time":                posTime,
+		"challenge_id":            challenge.ChallengeID,
+		"proof":                   signature.Signature,
+	})
+	if err != nil {
+		return err
+	}
+	return client.do(ctx, http.MethodPost, client.endpoint(route), nil, body, into)
 }
 
 // Status consulta GET /status, firmada (sección 13).

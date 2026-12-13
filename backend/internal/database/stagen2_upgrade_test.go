@@ -102,13 +102,15 @@ INSERT INTO app.cloud_batches(stream,sequence,batch_id,epoch,body,outbox_positio
 
 // checkStageN2PhaseA: la sección «Fase A» agrega a cloud_state exactamente las cuatro columnas del corte comparado
 // (compared_checkpoint_id, _result, _at y _epoch), vacías en la fila que ya existía, que van juntas, con un resultado
-// match o mismatch, un id UUID y una época con la forma del contrato.
+// match o mismatch, un id UUID y una época con la forma del contrato. Desde la etapa N3 la prueba migra hasta la última
+// (la 0035 agrega las columnas auto_check_*, que comprueba stagen3_upgrade_test.go): aquí solo cuentan las del corte.
 func checkStageN2PhaseA(ctx context.Context, t *testing.T, pool *pgxpool.Pool, columnsBefore string) {
 	t.Helper()
 	var added string
 	if err := pool.QueryRow(ctx, `SELECT string_agg(column_name::text || ':' || data_type, ',' ORDER BY column_name)
         FROM information_schema.columns WHERE table_schema='app' AND table_name='cloud_state'
-            AND NOT (column_name = ANY(string_to_array($1, ',')))`, columnsBefore).Scan(&added); err != nil ||
+            AND NOT (column_name = ANY(string_to_array($1, ','))) AND column_name LIKE 'compared\_checkpoint\_%'`,
+		columnsBefore).Scan(&added); err != nil ||
 		added != "compared_checkpoint_at:timestamp with time zone,compared_checkpoint_epoch:text,compared_checkpoint_id:uuid,"+
 			"compared_checkpoint_result:text" {
 		t.Fatalf("columnas nuevas de cloud_state: %q %v", added, err)

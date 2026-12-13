@@ -68,6 +68,20 @@ func NormalizeBaseURL(input string) (string, error) {
 	return result, nil
 }
 
+// LoopbackAddress dice si una dirección escrita es válida (NormalizeBaseURL, sin la de la compilación) y su host es de
+// loopback: «localhost» o una IP de loopback. Etapa N3 (N3-D14): la única dirección que acepta ADEL_TEST_CLOUD_ADDRESS.
+func LoopbackAddress(input string) bool {
+	if strings.TrimSpace(input) == "" {
+		return false
+	}
+	normalized, err := NormalizeBaseURL(input)
+	if err != nil {
+		return false
+	}
+	parsed, err := url.Parse(normalized)
+	return err == nil && loopbackHost(parsed.Hostname())
+}
+
 // loopbackHost: «localhost» o una IP de loopback.
 func loopbackHost(host string) bool {
 	if strings.EqualFold(host, "localhost") {

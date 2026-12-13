@@ -13,6 +13,7 @@ import (
 
 	"local/ad-el-pos/server/internal/cloudsync/client"
 	"local/ad-el-pos/server/internal/cloudsync/contract"
+	"local/ad-el-pos/server/internal/licensing"
 )
 
 // Errores de Link, Unlink y NewEpoch que no vienen de la nube.
@@ -55,13 +56,14 @@ func (problem *LocalSaveError) Unwrap() error {
 	return problem.Err
 }
 
-// CheckLinkInput revisa lo que se puede revisar sin la red ni la base: la dirección (o la de la compilación), la clave,
-// la licencia vigente y que se pueda firmar. Devuelve la dirección base normalizada.
+// CheckLinkInput revisa lo que se puede revisar sin la red ni la base: la dirección (o la de la compilación; con
+// test_mode, la de ADEL_TEST_CLOUD_ADDRESS si se dio, N3-D14), la clave, la licencia vigente y que se pueda firmar.
+// Devuelve la dirección base normalizada.
 func (service *Service) CheckLinkInput(address, linkCode string) (string, error) {
 	if !service.Enabled() {
 		return "", ErrDisabled
 	}
-	baseURL, err := client.NormalizeBaseURL(address)
+	baseURL, err := service.normalizeAddress(address)
 	if err != nil {
 		return "", err
 	}
@@ -123,16 +125,28 @@ func (service *Service) Link(ctx context.Context, address, linkCode string) (*Li
 	}
 	response, err := api.Link(ctx, linkCode, license.JWS)
 	if err != nil {
+		if client.AsAPIError(err) != nil {
+			// Etapa N3: con una respuesta de la nube, la consulta de la conexión automática guardada ya no aplica.
+			service.forgetAutoCheck()
+		}
 		return nil, err
 	}
+	service.forgetAutoCheck()
+	return service.completeLink(ctx, baseURL, license, response)
+}
+
+// completeLink es lo que sigue a un 200 de vincular, con clave (Link) o sin ella (AutoLink, etapa N3): primero el
+// archivo de la vinculación fuera de la base y, con el turno, adoptLink (la época y la carga inicial).
+func (service *Service) completeLink(ctx context.Context, baseURL string, license licensing.CloudLicense,
+	response *client.LinkResponse) (*LinkResult, error) {
 	service.logger.Info("cloud_linked", "link_id", response.Link.LinkID, "cloud_active", response.Cloud.Active)
 	// Primero el archivo de fuera de la base: si la parte local falla, el trabajo recupera la vinculación con él.
 	record := linkRecord{CloudURL: baseURL, LinkID: response.Link.LinkID, ServerID: service.license.ServerID()}
 	if err := writeLinkFile(service.options.LinkFile, record); err != nil {
 		service.logger.Warn("cloud_link_file_not_saved", "reason", err.Error())
 	}
-	// La nube ya vinculó (la clave se gastó): la parte local se completa aunque la petición se haya cancelado, con su
-	// propio plazo.
+	// La nube ya vinculó (con clave, la clave se gastó): la parte local se completa aunque la petición se haya
+	// cancelado, con su propio plazo.
 	local, cancel := context.WithTimeout(context.WithoutCancel(ctx), localTimeout)
 	defer cancel()
 	release, err := service.acquireTurn(local)
@@ -196,6 +210,8 @@ func (service *Service) adoptLink(ctx context.Context, baseURL string, link clie
 	if err := service.store.Save(ctx, run.state); err != nil {
 		return nil, err
 	}
+	// Etapa N3: ya vinculada, el aviso de la pantalla principal de la conexión automática no aplica.
+	service.clearAutoReady(ctx)
 	return result, nil
 }
 
@@ -293,6 +309,7 @@ func (service *Service) Unlink(ctx context.Context, force bool) (*UnlinkResult, 
 		return nil, err
 	}
 	service.forgetRemoteStatus()
+	service.forgetAutoCheck()
 	if err := removeLinkFile(service.options.LinkFile); err != nil {
 		service.logger.Warn("cloud_link_file_not_removed", "reason", err.Error())
 	}

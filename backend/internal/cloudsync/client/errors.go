@@ -46,6 +46,10 @@ const (
 	CodeRateLimited                 = "rate_limited"
 	CodeInternalError               = "internal_error"
 	CodeUnavailable                 = "unavailable"
+	// Solo los responde la conexión automática (versión 1.1.0, secciones 5 bis.5 y 7.2), con «details» vacío.
+	CodeBranchNotReady             = "branch_not_ready"
+	CodeAutoLinkDisabled           = "auto_link_disabled"
+	CodeReplacementPendingApproval = "replacement_pending_approval"
 )
 
 // CodeUnexpectedResponse es el código propio de una respuesta sin la forma del contrato que no es 5xx ni 413: se

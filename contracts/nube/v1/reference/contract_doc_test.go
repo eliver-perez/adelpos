@@ -55,6 +55,7 @@ func TestContractSectionsCitedByTheCode(t *testing.T) {
 		"## 4. Desafío",
 		"## 5. Vincular",
 		"### 5.1 La clave de conexión",
+		"## 5 bis. Conexión automática",
 		"## 6. Peticiones firmadas",
 		"## 7. Errores",
 		"## 8. Lotes",
@@ -156,7 +157,8 @@ func TestContractRecordTypeTables(t *testing.T) {
 
 // TestContractNamesEveryCode comprueba que el contrato menciona cada valor fijo que este
 // paquete define: los motivos de cuarentena, los motivos de desvinculación, los encabezados de
-// firma, los prefijos de los mensajes, los propósitos de un desafío, los flujos y los nombres
+// firma, los prefijos de los mensajes, los resultados de la consulta de conexión automática y
+// los estados de su campo «replacement», los propósitos de un desafío, los flujos y los nombres
 // de columna prohibidos.
 func TestContractNamesEveryCode(t *testing.T) {
 	contract := loadContract(t)
@@ -168,7 +170,9 @@ func TestContractNamesEveryCode(t *testing.T) {
 		"motivo de desvinculación": {UnlinkByOwner, UnlinkByAdmin, UnlinkByInstallation, UnlinkReplaced},
 		"motivo de cloud":          {CloudReasonLicenseMissing},
 		"encabezado":               {HeaderServerID, HeaderPublicKey, HeaderChallengeID, HeaderPOSTime, HeaderSignature},
-		"prefijo de mensaje":       {LinkMessagePrefix, RequestMessagePrefix},
+		"prefijo de mensaje":       {LinkMessagePrefix, RequestMessagePrefix, AutoLinkCheckMessagePrefix, AutoLinkMessagePrefix},
+		"resultado de la consulta": {AutoLinkReady, AutoLinkAlreadyLinked, AutoLinkRejected},
+		"estado de una solicitud":  {ReplacementStatusPending, ReplacementStatusRejected, ReplacementStatusExpired},
 		"propósito de un desafío":  {PurposeLink, PurposeRequest},
 		"flujo":                    {StreamLive, StreamHistory},
 		"entorno":                  {EnvironmentTest, EnvironmentProduction},
@@ -180,6 +184,33 @@ func TestContractNamesEveryCode(t *testing.T) {
 				t.Errorf("el contrato no menciona el %s `%s`", group, value)
 			}
 		}
+	}
+}
+
+// TestContractReplacementCheckTexts comprueba que el contrato trae, tal cual y en un solo
+// renglón, los dos textos de «replacement_pending_approval» en la consulta de conexión
+// automática (sección 5 bis.6), y que ReplacementCheckText escoge el que corresponde.
+func TestContractReplacementCheckTexts(t *testing.T) {
+	contract := loadContract(t)
+	for _, text := range []string{ReplacementCheckMessage, ReplacementCheckPendingMessage} {
+		if !strings.Contains(contract, " "+text+" |") {
+			t.Errorf("el contrato no trae este texto de la consulta:\n%s", text)
+		}
+	}
+	cases := map[string]string{
+		"":                        ReplacementCheckMessage,
+		ReplacementStatusPending:  ReplacementCheckPendingMessage,
+		ReplacementStatusRejected: ReplacementCheckMessage,
+		ReplacementStatusExpired:  ReplacementCheckMessage,
+	}
+	for status, want := range cases {
+		if got := ReplacementCheckText(status); got != want {
+			t.Errorf("ReplacementCheckText(%q) = %q, se esperaba %q", status, got, want)
+		}
+	}
+	entry, _ := LookupErrorCode(CodeReplacementPendingApproval)
+	if entry.Message == ReplacementCheckMessage || entry.Message == ReplacementCheckPendingMessage {
+		t.Error("la vinculación debe conservar su propio texto, distinto de los de la consulta")
 	}
 }
 
@@ -233,7 +264,7 @@ func TestContractVerifiedBatchExample(t *testing.T) {
 	}
 }
 
-// TestContractSignedMessageExamples comprueba que los dos mensajes firmados que el contrato
+// TestContractSignedMessageExamples comprueba que los tres mensajes firmados que el contrato
 // muestra completos son, letra por letra, los de los vectores, con su misma firma, y que esa
 // firma es válida.
 func TestContractSignedMessageExamples(t *testing.T) {
@@ -276,6 +307,27 @@ func TestContractSignedMessageExamples(t *testing.T) {
 	if !VerifySignature(request.InstallationPublicKey, request.Signature, []byte(request.Message)) {
 		t.Errorf("la firma del caso «%s» no es válida", request.Name)
 	}
+	// La consulta de conexión automática (sección 5 bis.4): el primer caso de auto_link_proofs.
+	if len(vectors.AutoLinkProofs) == 0 {
+		t.Fatal("los vectores no traen pruebas de conexión automática")
+	}
+	auto := vectors.AutoLinkProofs[0]
+	if !auto.Valid {
+		t.Fatalf("el primer caso de auto_link_proofs (%s) debería ser válido", auto.Name)
+	}
+	if !strings.Contains(contract, "```\n"+auto.Message+"\n```") {
+		t.Errorf("el contrato no trae completo el mensaje de la consulta del caso «%s»", auto.Name)
+	}
+	if !strings.Contains(contract, "`"+auto.Proof+"`") {
+		t.Errorf("el contrato no trae la firma del caso «%s»", auto.Name)
+	}
+	if !strings.Contains(contract, "`"+auto.Name+"`") {
+		t.Errorf("el contrato no nombra el caso «%s»", auto.Name)
+	}
+	if !VerifySignature(auto.InstallationPublicKey, auto.Proof, []byte(auto.Message)) {
+		t.Errorf("la firma del caso «%s» no es válida", auto.Name)
+	}
+
 	// El SHA-256 de cero bytes, que el contrato cita para las peticiones sin cuerpo.
 	if empty := SHA256Hex(nil); !strings.Contains(contract, "`"+empty+"`") {
 		t.Errorf("el contrato no cita el SHA-256 de cero bytes (%s)", empty)

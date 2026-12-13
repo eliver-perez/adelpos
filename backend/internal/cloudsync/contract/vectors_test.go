@@ -42,7 +42,8 @@ type vectorsFile struct {
 		Display    *string `json:"display"`
 		SHA256     *string `json:"sha256"`
 	} `json:"link_code_normalization"`
-	LinkProofs        []vectorLinkProof `json:"link_proofs"`
+	LinkProofs        []vectorLinkProof     `json:"link_proofs"`
+	AutoLinkProofs    []vectorAutoLinkProof `json:"auto_link_proofs"`
 	RequestSignatures []struct {
 		Name               string `json:"name"`
 		DecompressedSHA256 string `json:"decompressed_sha256"`
@@ -115,6 +116,60 @@ type vectorLinkProof struct {
 	MessageSHA256         string `json:"message_sha256"`
 	Proof                 string `json:"proof"`
 	Valid                 bool   `json:"valid"`
+}
+
+// vectorAutoLinkProof es un caso de «auto_link_proofs» (versión 1.1.0): la prueba de posesión de la consulta
+// (route «check») o de la vinculación automática (route «link»), con el mensaje que la nube arma con lo que recibe.
+type vectorAutoLinkProof struct {
+	Name                  string `json:"name"`
+	Route                 string `json:"route"`
+	Environment           string `json:"environment"`
+	Host                  string `json:"host"`
+	ChallengeID           string `json:"challenge_id"`
+	Nonce                 string `json:"nonce"`
+	Installation          string `json:"installation"`
+	ServerID              string `json:"server_id"`
+	InstallationPublicKey string `json:"installation_public_key"`
+	License               string `json:"license"`
+	LicenseJWSSHA256      string `json:"license_jws_sha256"`
+	POSTime               string `json:"pos_time"`
+	Message               string `json:"message"`
+	MessageSHA256         string `json:"message_sha256"`
+	Proof                 string `json:"proof"`
+	Valid                 bool   `json:"valid"`
+}
+
+// message arma, con los armadores de AD-EL POS, el mensaje de la ruta del caso con los datos que se presentan.
+func (proof vectorAutoLinkProof) message(t *testing.T, licenses map[string]string) []byte {
+	t.Helper()
+	jws, found := licenses[proof.License]
+	if !found {
+		t.Fatalf("%s: falta la licencia %s", proof.Name, proof.License)
+	}
+	fields := AutoLinkProof{
+		Environment:           proof.Environment,
+		Host:                  proof.Host,
+		ChallengeID:           proof.ChallengeID,
+		Nonce:                 proof.Nonce,
+		ServerID:              proof.ServerID,
+		InstallationPublicKey: proof.InstallationPublicKey,
+		LicenseJWS:            jws,
+		POSTime:               proof.POSTime,
+	}
+	var message []byte
+	var err error
+	switch proof.Route {
+	case "check":
+		message, err = AutoLinkCheckMessage(fields)
+	case "link":
+		message, err = AutoLinkMessage(fields)
+	default:
+		t.Fatalf("%s: ruta desconocida %q", proof.Name, proof.Route)
+	}
+	if err != nil {
+		t.Fatalf("%s: %v", proof.Name, err)
+	}
+	return message
 }
 
 // vectorRequest es una petición firmada tal como viaja.
@@ -291,6 +346,84 @@ func TestVectorsLinkProofs(t *testing.T) {
 	}
 }
 
+// Sección «auto_link_proofs» (versión 1.1.0, contrato 5 bis.4): los mensajes de la consulta y de la vinculación
+// automática que arma AD-EL POS son los del vector, byte por byte (con su SHA-256), con nueve renglones y el prefijo de
+// su ruta, y la prueba verifica solo en los 3 casos válidos. Los 5 inválidos son firmas auténticas hechas para otra
+// cosa (la otra ruta, la vinculación con clave, otra llave u otra licencia): contra el mensaje que se presenta, fallan.
+func TestVectorsAutoLinkProofs(t *testing.T) {
+	vectors := loadVectors(t)
+	licenses := vectors.licenseMap(t)
+	expected := map[string]bool{
+		"check_installation_a":         true,
+		"link_installation_a":          true,
+		"link_installation_b":          true,
+		"check_signature_used_to_link": false,
+		"link_signature_used_to_check": false,
+		"manual_link_signature_used":   false,
+		"signed_by_another_key":        false,
+		"signed_for_another_license":   false,
+	}
+	if len(vectors.AutoLinkProofs) != len(expected) {
+		t.Fatalf("auto_link_proofs trae %d casos y se esperaban %d", len(vectors.AutoLinkProofs), len(expected))
+	}
+	valid := 0
+	for _, current := range vectors.AutoLinkProofs {
+		want, known := expected[current.Name]
+		if !known {
+			t.Errorf("%s: caso desconocido", current.Name)
+			continue
+		}
+		if current.Valid != want {
+			t.Errorf("%s: el vector dice valid=%t y se esperaba %t", current.Name, current.Valid, want)
+		}
+		if current.Environment != vectors.Environment || current.Host != vectors.Host {
+			t.Errorf("%s: el entorno o el host no son los de los vectores", current.Name)
+		}
+		if SHA256Hex([]byte(licenses[current.License])) != current.LicenseJWSSHA256 {
+			t.Errorf("%s: el SHA-256 de la licencia no coincide", current.Name)
+		}
+		message := current.message(t, licenses)
+		if string(message) != current.Message || SHA256Hex(message) != current.MessageSHA256 {
+			t.Errorf("%s: el mensaje no coincide:\n%s\nesperado:\n%s", current.Name, message, current.Message)
+		}
+		lines := strings.Split(string(message), "\n")
+		prefix := AutoLinkMessagePrefix
+		if current.Route == "check" {
+			prefix = AutoLinkCheckMessagePrefix
+		}
+		if len(lines) != AutoLinkMessageLines || lines[0] != prefix {
+			t.Errorf("%s: el mensaje no tiene sus nueve renglones con %s", current.Name, prefix)
+		}
+		if lines[5] != current.ServerID || lines[6] != current.InstallationPublicKey {
+			t.Errorf("%s: el par no está en los renglones 6 y 7", current.Name)
+		}
+		if verify(current.InstallationPublicKey, current.Proof, message) != current.Valid {
+			t.Errorf("%s: la verificación debía dar %t", current.Name, current.Valid)
+		}
+		if current.Valid {
+			valid++
+		}
+	}
+	if valid != 3 {
+		t.Errorf("se esperaban 3 pruebas válidas (válidas: %d)", valid)
+	}
+	// Con los mismos datos, la consulta y la vinculación solo difieren en el primer renglón, y ninguna es el mensaje de
+	// vincular con clave.
+	fields := AutoLinkProof{
+		Environment: EnvironmentTest, Host: "cloud.sicrat.com", ChallengeID: "c28a0539-49a9-4984-a874-2d0110ac6f0e",
+		Nonce: "ms5cGMRlnO4k5Q7pxka-soStXFwoSlWKH0oSzlVRdsc", ServerID: "22222222-2222-4222-8222-222222222222",
+		InstallationPublicKey: "QBDclj1ZjqhgQl7bGqAcZppsXkiD6Da4oeGCVepMWYw", LicenseJWS: "x", POSTime: "2026-12-01T18:00:00.000000Z",
+	}
+	check, errCheck := AutoLinkCheckMessage(fields)
+	link, errLink := AutoLinkMessage(fields)
+	if errCheck != nil || errLink != nil {
+		t.Fatal(errCheck, errLink)
+	}
+	if strings.SplitN(string(check), "\n", 2)[1] != strings.SplitN(string(link), "\n", 2)[1] || string(check) == string(link) {
+		t.Error("la consulta y la vinculación deben diferir solo en el primer renglón")
+	}
+}
+
 // Sección 3: las peticiones firmadas (estado, lote sin y con gzip, licencia y desvinculación).
 func TestVectorsRequestSignatures(t *testing.T) {
 	vectors := loadVectors(t)
@@ -423,6 +556,27 @@ func TestMessagesRejectLineBreaksAndEmptyValues(t *testing.T) {
 	}
 	if _, err := LinkMessage(LinkProof{Environment: "test"}); err == nil {
 		t.Error("una prueba sin clave ni licencia debía rechazarse")
+	}
+	// Los dos mensajes de la conexión automática (etapa N3): sin licencia, con un renglón vacío o con un salto de línea
+	// dentro de un valor, no se arman.
+	auto := AutoLinkProof{
+		Environment: EnvironmentTest, Host: "cloud.sicrat.com", ChallengeID: "c28a0539-49a9-4984-a874-2d0110ac6f0e",
+		Nonce: "ms5cGMRlnO4k5Q7pxka-soStXFwoSlWKH0oSzlVRdsc", ServerID: "22222222-2222-4222-8222-222222222222",
+		InstallationPublicKey: "QBDclj1ZjqhgQl7bGqAcZppsXkiD6Da4oeGCVepMWYw", LicenseJWS: "jws", POSTime: "2026-12-01T18:00:00.000000Z",
+	}
+	for _, build := range []func(AutoLinkProof) ([]byte, error){AutoLinkCheckMessage, AutoLinkMessage} {
+		if _, err := build(auto); err != nil {
+			t.Fatal(err)
+		}
+		withoutLicense, emptyHost, injectedNonce := auto, auto, auto
+		withoutLicense.LicenseJWS = ""
+		emptyHost.Host = ""
+		injectedNonce.Nonce = "abc\nx"
+		for name, proof := range map[string]AutoLinkProof{"sin licencia": withoutLicense, "renglón vacío": emptyHost, "salto de línea": injectedNonce} {
+			if _, err := build(proof); err == nil {
+				t.Errorf("conexión automática %s: debía rechazarse", name)
+			}
+		}
 	}
 	if !ValidNonce(base.Nonce) || ValidNonce("abc") {
 		t.Error("ValidNonce")

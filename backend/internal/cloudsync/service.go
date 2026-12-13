@@ -24,7 +24,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -75,6 +77,13 @@ type Options struct {
 	Interval time.Duration
 	// RequestTimeout es el plazo de cada petición a la nube (sin valor, client.RequestTimeout).
 	RequestTimeout time.Duration
+	// AutoCheckAddress (etapa N3, N3-D14; ADEL_TEST_CLOUD_ADDRESS) reemplaza a la dirección de la compilación como
+	// dirección por omisión (la de la consulta de fondo de la conexión automática, default_address y una vinculación sin
+	// dirección). Solo con TestMode y solo una dirección de loopback (client.LoopbackAddress); si no, se ignora.
+	AutoCheckAddress string
+	// AutoCheckReuse (etapa N3, N3-D14; ADEL_TEST_CLOUD_AUTO_REUSE) reemplaza a AutoCheckReuse (2 min), de 1 s a 2 min.
+	// Solo con TestMode; si no, se ignora.
+	AutoCheckReuse time.Duration
 
 	// store y locker reemplazan a los de PostgreSQL (pruebas sin base).
 	store  stateStore
@@ -139,6 +148,14 @@ type Service struct {
 
 	// remote es la última consulta de GET /status para la pantalla, que se reutiliza unos segundos (remotestatus.go).
 	remote remoteCache
+	// auto es la última consulta de la conexión automática, compartida y reutilizada (autolink.go, etapa N3).
+	auto autoCache
+	// autoPending: en este proceso el gestor aceptó una licencia nueva (OnLicenseAccepted); nace apagada, así que la
+	// consulta de fondo nunca corre al arrancar (N3-D7).
+	autoPending atomic.Bool
+	// testAddress y autoTestReuse son AutoCheckAddress y AutoCheckReuse ya revisados (vacíos sin test_mode).
+	testAddress   string
+	autoTestReuse time.Duration
 }
 
 // programStop es un error del programa que detuvo un flujo en este proceso.
@@ -178,9 +195,19 @@ func New(options Options) *Service {
 	if service.locker == nil && options.Pool != nil {
 		service.locker = pgLocker{pool: options.Pool}
 	}
+	if options.TestMode {
+		if client.LoopbackAddress(options.AutoCheckAddress) {
+			service.testAddress = strings.TrimSpace(options.AutoCheckAddress)
+		}
+		if options.AutoCheckReuse >= autoTestReuseMin && options.AutoCheckReuse <= autoTestReuseMax {
+			service.autoTestReuse = options.AutoCheckReuse
+		}
+	}
 	if service.license != nil {
 		// Una licencia nueva solo despierta al trabajo: la entrega va en su ciclo (cloudlicense.go de licensing).
 		service.license.OnLicenseAccepted(service.Wake)
+		// Etapa N3: y anota que el ciclo haga la consulta de fondo de la conexión automática (autolink.go).
+		service.license.OnLicenseAccepted(service.noteLicenseAccepted)
 	}
 	return service
 }

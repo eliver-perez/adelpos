@@ -55,7 +55,7 @@ func readContractTypes(t *testing.T) []contractType {
 	if err := json.Unmarshal(raw, &document); err != nil {
 		t.Fatal(err)
 	}
-	if document.ContractVersion != "1.0.0" || len(document.Types) != 55 {
+	if document.ContractVersion != "1.1.0" || len(document.Types) != 55 {
 		t.Fatalf("record-types.json inesperado: %s, %d tipos", document.ContractVersion, len(document.Types))
 	}
 	return document.Types
