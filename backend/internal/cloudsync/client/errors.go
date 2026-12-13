@@ -50,6 +50,9 @@ const (
 	CodeBranchNotReady             = "branch_not_ready"
 	CodeAutoLinkDisabled           = "auto_link_disabled"
 	CodeReplacementPendingApproval = "replacement_pending_approval"
+	// CodeBranchMismatch solo lo responde la vinculación automática que mandó expected_branch_id (versión 1.1.1,
+	// comprobación 6 bis de 5 bis.5): la sucursal de la licencia ya no es la de la consulta. No escribe nada.
+	CodeBranchMismatch = "branch_mismatch"
 )
 
 // CodeUnexpectedResponse es el código propio de una respuesta sin la forma del contrato que no es 5xx ni 413: se

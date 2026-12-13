@@ -66,6 +66,18 @@ func (h *harness) acceptCloudLicense() string {
 	return license.SHA256
 }
 
+// autoInput es lo que manda la pantalla con la sucursal de ahora de la nube simulada (etapa N3.1): su branch_id (el que
+// trae la consulta) y los dos nombres.
+func (h *harness) autoInput(intent string) AutoLinkInput {
+	return AutoLinkInput{Intent: intent, BranchID: h.cloud.AutoBranchID(), AccountName: autoAccount, BranchName: autoBranch}
+}
+
+// inputFrom es lo que manda la pantalla con el destino que mostró una consulta: su branch_id y sus dos nombres.
+func inputFrom(view AutoCheckView, intent string) AutoLinkInput {
+	return AutoLinkInput{Intent: intent, BranchID: view.Target.BranchID, AccountName: view.Target.AccountName,
+		BranchName: view.Target.BranchName}
+}
+
 func (h *harness) autoCheck() AutoCheckView {
 	h.t.Helper()
 	view, err := h.service.AutoCheck(context.Background(), "")
@@ -438,8 +450,7 @@ func TestAutoCheckStates(t *testing.T) {
 		!view.Target.ReplacesInstallation || view.Message == "" {
 		t.Fatalf("replacement_available: %+v", view)
 	}
-	if _, _, err := h.service.AutoLink(ctx, AutoLinkInput{Intent: AutoIntentReplace, AccountName: autoAccount,
-		BranchName: autoBranch}); client.AsAPIError(err) == nil || client.AsAPIError(err).Code != client.CodeReplacementPendingApproval {
+	if _, _, err := h.service.AutoLink(ctx, h.autoInput(AutoIntentReplace)); client.AsAPIError(err) == nil || client.AsAPIError(err).Code != client.CodeReplacementPendingApproval {
 		t.Fatalf("pedir el cambio: %v", err)
 	}
 	if view := expect("pendiente", AutoStateReplacementPending, true, "", true); view.Replacement == nil ||
@@ -450,8 +461,7 @@ func TestAutoCheckStates(t *testing.T) {
 	if view := expect("rechazada", AutoStateReplacementRejected, true, AutoIntentReplace, true); view.Replacement.DecidedAt == nil {
 		t.Fatalf("replacement_rejected: %+v", view)
 	}
-	if _, _, err := h.service.AutoLink(ctx, AutoLinkInput{Intent: AutoIntentReplace, AccountName: autoAccount,
-		BranchName: autoBranch}); client.AsAPIError(err) == nil {
+	if _, _, err := h.service.AutoLink(ctx, h.autoInput(AutoIntentReplace)); client.AsAPIError(err) == nil {
 		t.Fatalf("pedirlo otra vez: %v", err)
 	}
 	h.cloud.DecideReplacement(serverID, true)
@@ -463,8 +473,7 @@ func TestAutoCheckStates(t *testing.T) {
 	expect("vencida", AutoStateReplacementExpired, true, AutoIntentReplace, true)
 	// La otra computadora se desconecta antes: «Pedir el cambio» vincula en ese momento (contrato 5 bis.8).
 	h.cloud.Unlink(other, "by_installation")
-	if _, _, err := h.service.AutoLink(ctx, AutoLinkInput{Intent: AutoIntentReplace, AccountName: autoAccount,
-		BranchName: autoBranch}); err != nil || !h.cloud.Linked(serverID) {
+	if _, _, err := h.service.AutoLink(ctx, h.autoInput(AutoIntentReplace)); err != nil || !h.cloud.Linked(serverID) {
 		t.Fatalf("pedir el cambio sin la otra computadora vincula (5 bis.8): %v", err)
 	}
 	if _, err := h.service.Unlink(ctx, false); err != nil {
@@ -516,7 +525,7 @@ func TestAutoCheckStates(t *testing.T) {
 	h.cloud.SetAutoBranch(autoAccount, autoBranch)
 	pastLink := client.New(client.Options{BaseURL: h.cloud.Address(), Environment: "test", Signer: h.manager, TestMode: true})
 	license, _ := h.manager.CloudLicense()
-	if _, err := pastLink.AutoLink(ctx, license.JWS); err != nil {
+	if _, err := pastLink.AutoLink(ctx, license.JWS, ""); err != nil {
 		t.Fatal(err)
 	}
 	if view := expect("ya vinculada", AutoStateAlreadyLinked, false, AutoIntentRecover, true); view.Message != "" {
@@ -593,7 +602,7 @@ func TestAutoLinkComparesAndUsesTheLinkPath(t *testing.T) {
 	h := newAutoHarness(t)
 	h.cloud.SetAutoBranch(autoAccount, autoBranch)
 	ctx := context.Background()
-	input := AutoLinkInput{Intent: AutoIntentConnect, AccountName: autoAccount, BranchName: autoBranch}
+	input := h.autoInput(AutoIntentConnect)
 	var changed *AutoTargetChangedError
 	if _, _, err := h.service.AutoLink(ctx, input); !errors.As(err, &changed) || changed.Reason != "no_check" {
 		t.Fatalf("sin consulta: %v", err)
@@ -604,10 +613,17 @@ func TestAutoLinkComparesAndUsesTheLinkPath(t *testing.T) {
 	if _, _, err := h.service.AutoLink(ctx, wrongIntent); !errors.As(err, &changed) || changed.Reason != "state" {
 		t.Fatalf("otra intención: %v", err)
 	}
+	// Etapa N3.1: el destino es el branch_id de la consulta. Otro branch_id, o ninguno (una pantalla que no lo guardó),
+	// es otro destino aunque los nombres sean los mismos.
 	wrongTarget := input
-	wrongTarget.BranchName = "Norte"
+	wrongTarget.BranchID = "0f0f0f0f-0000-4000-8000-00000000b0b0"
 	if _, _, err := h.service.AutoLink(ctx, wrongTarget); !errors.As(err, &changed) || changed.Reason != "target" {
 		t.Fatalf("otro destino: %v", err)
+	}
+	withoutBranch := input
+	withoutBranch.BranchID = ""
+	if _, _, err := h.service.AutoLink(ctx, withoutBranch); !errors.As(err, &changed) || changed.Reason != "target" {
+		t.Fatalf("sin el branch_id de la consulta: %v", err)
 	}
 	otherAddress := input
 	otherAddress.Address = "http://127.0.0.1:9"
@@ -699,17 +715,23 @@ func TestUnlinkElsewhere(t *testing.T) {
 	h.noFailures()
 }
 
-// Revisión R-1 (corrección): el 200 de POST /links/auto con otro destino que el aceptado no se adopta (ni el archivo de
-// la vinculación ni el motor), se cierra en la nube (by_installation, la bandera sigue encendida) y la consulta se
-// olvida; AutoLink responde CLOUD_AUTO_TARGET_CHANGED (target) con los dos destinos para la auditoría. Si el cierre
-// falla, tampoco se adopta, y la consulta siguiente dice already_linked con el destino real.
+// Revisión R-1 (corrección), con una nube 1.1.0 (etapa N3.1: sin branch_id en la consulta, la regla de la N3 por
+// nombre, contrato 17.5): el 200 de POST /links/auto con otro destino que el aceptado no se adopta (ni el archivo de la
+// vinculación ni el motor), se cierra en la nube (by_installation, la bandera sigue encendida) y la consulta se olvida;
+// AutoLink responde CLOUD_AUTO_TARGET_CHANGED (target) con los dos destinos para la auditoría. Si el cierre falla,
+// tampoco se adopta, y la consulta siguiente dice already_linked con el destino real. Con la 1.1.1, el mismo caso es un
+// branch_mismatch (TestAutoLinkBranchMismatchNeverLinks) o, si la nube no hiciera la comprobación 6 bis, otro branch_id
+// en el 200 (TestAutoLinkRefusesAnotherBranchIDFromTheCloud).
 func TestAutoLinkRefusesAnotherDestinationFromTheCloud(t *testing.T) {
 	h := newAutoHarness(t)
 	ctx := context.Background()
 	serverID := h.manager.ServerID()
+	h.cloud.SetWithoutBranchID(true)
 	input := AutoLinkInput{Intent: AutoIntentConnect, AccountName: autoAccount, BranchName: autoBranch}
 	h.cloud.SetAutoBranch(autoAccount, autoBranch)
-	h.autoCheck()
+	if view := h.autoCheck(); view.Target == nil || view.Target.BranchID != "" {
+		t.Fatalf("la nube 1.1.0 no trae branch_id: %+v", view.Target)
+	}
 	h.cloud.SetAutoBranch("Otra Cuenta, S.A. de C.V.", "Norte")
 	_, attempt, err := h.service.AutoLink(ctx, input)
 	var changed *AutoTargetChangedError
@@ -717,6 +739,9 @@ func TestAutoLinkRefusesAnotherDestinationFromTheCloud(t *testing.T) {
 		attempt.CloudPlace.BranchName != "Norte" || attempt.CloudLinkID == "" || attempt.CloudClosed == nil || !*attempt.CloudClosed ||
 		attempt.Target == nil || attempt.Target.BranchName != autoBranch {
 		t.Fatalf("otro destino en el 200: %+v %v", attempt, err)
+	}
+	if expected := h.expectedBranchIDs(); len(expected) != 1 || expected[0] != nil {
+		t.Fatalf("sin branch_id en la consulta no se manda expected_branch_id: %v", expected)
 	}
 	if state, _ := h.engine.State(ctx); state.Linked || h.engine.Count("Link") != 0 {
 		t.Fatal("se adoptó una vinculación a un destino que nadie aceptó")
@@ -836,8 +861,7 @@ func TestAutoLinkLocalSaveErrorCarriesTheCloudLink(t *testing.T) {
 	h.cloud.SetAutoBranch(autoAccount, autoBranch)
 	h.autoCheck()
 	h.engine.SetLinkError(errors.New("disco lleno"))
-	_, _, err := h.service.AutoLink(context.Background(), AutoLinkInput{Intent: AutoIntentConnect, AccountName: autoAccount,
-		BranchName: autoBranch})
+	_, _, err := h.service.AutoLink(context.Background(), h.autoInput(AutoIntentConnect))
 	var local *LocalSaveError
 	if !errors.As(err, &local) || local.Link.LinkID == "" || local.Link.BranchName != autoBranch || local.Link.AccountName != autoAccount {
 		t.Fatalf("el error de guardado local: %v", err)
@@ -879,7 +903,7 @@ func TestHostWaitFromAnUnavailableAnswer(t *testing.T) {
 	h := newAutoHarness(t)
 	h.cloud.SetAutoBranch(autoAccount, autoBranch)
 	ctx := context.Background()
-	input := AutoLinkInput{Intent: AutoIntentConnect, AccountName: autoAccount, BranchName: autoBranch}
+	input := h.autoInput(AutoIntentConnect)
 	h.autoCheck()
 	h.clock.Advance(AutoCheckReuse)
 	h.cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"local/ad-el-pos/server/internal/cloudsync"
 	"local/ad-el-pos/server/internal/cloudsync/client"
+	"local/ad-el-pos/server/internal/cloudsync/contract"
 	"local/ad-el-pos/server/internal/licensing"
 )
 
@@ -37,9 +38,12 @@ import (
 //     consulta). **Nunca llama a la nube.**
 //   - POST cloud/auto-check {address?}: la consulta (cloudsync.Service.AutoCheck: una a la vez, reutilizada 2 min). No
 //     vincula ni se audita (no cambia nada).
-//   - POST cloud/auto-link {address?, intent, notice_accepted: true, notice_version, target: {account_name,
+//   - POST cloud/auto-link {address?, intent, notice_accepted: true, notice_version, target: {branch_id?, account_name,
 //     branch_name}}: vincular sin clave. **Ningún intent vincula sin la aceptación del aviso**: sin notice_accepted o
-//     con notice_version mal formada responde CLOUD_NOTICE_REQUIRED antes de mirar nada más y sin tocar la nube.
+//     con notice_version mal formada responde CLOUD_NOTICE_REQUIRED antes de mirar nada más y sin tocar la nube. Desde
+//     la etapa N3.1 (contrato 1.1.1), target.branch_id es el de la consulta que mostró la pantalla: el destino se
+//     confirma por él (cloudsync.AutoLink lo manda como expected_branch_id), y con branch_mismatch responde
+//     CLOUD_AUTO_TARGET_CHANGED (reason: branch_mismatch) para que la pantalla vuelva a consultar.
 //   - POST cloud/unlink {confirmed: true, elsewhere: true, address?}: con installation_linked_elsewhere, cierra en la
 //     nube la vinculación de este par en otra sucursal, sin tocar lo local ni adoptarla.
 //
@@ -108,8 +112,10 @@ type cloudOperation struct {
 	// noticeVersion es la versión del aviso aceptado al vincular (se audita).
 	noticeVersion string
 	force         bool
-	// Etapa N3: intent y el destino que vio la persona (cloud/auto-link), y elsewhere (cloud/unlink).
+	// Etapa N3: intent y el destino que vio la persona (cloud/auto-link), y elsewhere (cloud/unlink). Etapa N3.1: el
+	// branch_id de ese destino (vacío si la consulta no lo trajo, con una nube 1.1.0).
 	intent      string
+	branchID    string
 	accountName string
 	branchName  string
 	elsewhere   bool
@@ -157,10 +163,14 @@ func (service *Service) cloudRoutes(_ context.Context, _ pgx.Tx, request Request
 			NoticeAccepted bool   `json:"notice_accepted"`
 			NoticeVersion  string `json:"notice_version"`
 			Target         *struct {
+				// BranchID es el branch_id de la consulta que mostró la pantalla (etapa N3.1): con él se compara el
+				// destino. Sin él, solo si la consulta no lo trajo (una nube 1.1.0).
+				BranchID    string `json:"branch_id"`
 				AccountName string `json:"account_name"`
 				BranchName  string `json:"branch_name"`
 				// ReplacesInstallation se acepta y no se usa: la pantalla puede devolver el destino tal como lo dio
-				// cloud/auto-check. Lo que se compara son los dos nombres (y la intención, con el estado guardado).
+				// cloud/auto-check. Lo que se compara es el branch_id (o, sin él, los dos nombres) y la intención, con el
+				// estado guardado.
 				ReplacesInstallation *bool `json:"replaces_installation"`
 			} `json:"target"`
 		}
@@ -178,11 +188,15 @@ func (service *Service) cloudRoutes(_ context.Context, _ pgx.Tx, request Request
 		if input.Target == nil || strings.TrimSpace(input.Target.AccountName) == "" || strings.TrimSpace(input.Target.BranchName) == "" {
 			return nil, invalid("Falta la cuenta y la sucursal a la que se conecta esta computadora.")
 		}
+		if input.Target.BranchID != "" && !contract.IsUUID(input.Target.BranchID) {
+			return nil, invalid("El identificador de la sucursal no es válido.")
+		}
 		if service.Cloud == nil {
 			return nil, cloudFault(cloudsync.ErrDisabled)
 		}
 		return &cloudOperation{principal: principal, action: "auto_link", address: input.Address, intent: input.Intent,
-			noticeVersion: input.NoticeVersion, accountName: input.Target.AccountName, branchName: input.Target.BranchName}, nil
+			noticeVersion: input.NoticeVersion, branchID: input.Target.BranchID, accountName: input.Target.AccountName,
+			branchName: input.Target.BranchName}, nil
 	case "cloud/link":
 		var input struct {
 			Address        string `json:"address"`
@@ -366,15 +380,21 @@ func (service *Service) completeCloudNewEpoch(ctx context.Context, operation *cl
 }
 
 // completeCloudAutoLink vincula sin clave (cloudsync.Service.AutoLink: la comparación con la última consulta, la salud,
-// POST /links/auto y, con el 200, lo mismo que con la clave) y lo audita aparte (N3-D12): cloud.linked con el método
-// automático, la intención, la versión del aviso y el destino que vio la persona; cloud.replacement_requested con el
-// 409 replacement_pending_approval (la nube guardó la solicitud); cloud.link_failed con cualquier otro error. Responde
-// el estado local, como cloud/link.
+// POST /links/auto con expected_branch_id y, con el 200, lo mismo que con la clave) y lo audita aparte (N3-D12):
+// cloud.linked con el método automático, la intención, la versión del aviso y el destino que vio la persona (desde la
+// etapa N3.1, con el branch_id aceptado en target.branch_id y el que respondió la nube en branch_id);
+// cloud.replacement_requested con el 409 replacement_pending_approval (la nube guardó la solicitud); cloud.link_failed
+// con cualquier otro error (también branch_mismatch). Responde el estado local, como cloud/link.
 func (service *Service) completeCloudAutoLink(ctx context.Context, operation *cloudOperation) (any, error) {
 	result, attempt, err := service.Cloud.AutoLink(ctx, cloudsync.AutoLinkInput{Address: operation.address,
-		Intent: operation.intent, AccountName: operation.accountName, BranchName: operation.branchName})
+		Intent: operation.intent, BranchID: operation.branchID, AccountName: operation.accountName,
+		BranchName: operation.branchName})
+	accepted := map[string]string{"account_name": operation.accountName, "branch_name": operation.branchName}
+	if operation.branchID != "" {
+		accepted["branch_id"] = operation.branchID
+	}
 	details := map[string]any{"method": "auto", "intent": operation.intent, "notice_version": operation.noticeVersion,
-		"target": map[string]string{"account_name": operation.accountName, "branch_name": operation.branchName}}
+		"target": accepted}
 	if attempt.BaseURL != "" {
 		details["cloud_url"] = attempt.BaseURL
 	}
@@ -388,8 +408,12 @@ func (service *Service) completeCloudAutoLink(ctx context.Context, operation *cl
 		auditLocalSave(details, err)
 		if attempt.CloudPlace != nil && attempt.CloudClosed != nil {
 			// Revisión R-1: la nube vinculó a otro destino que el aceptado; no se adoptó y se intentó cerrar en la nube.
-			details["cloud_target"] = map[string]string{"account_name": attempt.CloudPlace.AccountName,
+			cloudTarget := map[string]string{"account_name": attempt.CloudPlace.AccountName,
 				"branch_name": attempt.CloudPlace.BranchName}
+			if attempt.CloudPlace.BranchID != "" {
+				cloudTarget["branch_id"] = attempt.CloudPlace.BranchID
+			}
+			details["cloud_target"] = cloudTarget
 			details["link_id"] = attempt.CloudLinkID
 			details["cloud_closed"] = *attempt.CloudClosed
 		}
@@ -403,6 +427,9 @@ func (service *Service) completeCloudAutoLink(ctx context.Context, operation *cl
 		return nil, fault
 	}
 	details["link_id"] = result.Response.Link.LinkID
+	if result.BranchID != "" {
+		details["branch_id"] = result.BranchID
+	}
 	details["branch_name"] = result.Response.Link.BranchName
 	details["account_name"] = result.Response.Link.AccountName
 	details["replaced_installation"] = result.Target.ReplacesInstallation
@@ -549,7 +576,17 @@ func cloudFault(err error) *Fault {
 		return &Fault{Status: 429, Code: "CLOUD_BUSY", Message: message, Details: map[string]any{
 			"cloud_code": busy.Cloud.Code, "retry_after_seconds": int(busy.RetryAfter / time.Second)}}
 	case errors.As(err, &changed):
-		// Etapa N3 (N3-D5): lo que se pide no coincide con la última consulta; la pantalla vuelve a consultar.
+		// Etapa N3 (N3-D5): lo que se pide no coincide con la última consulta; la pantalla vuelve a consultar. Etapa N3.1:
+		// también con el 409 branch_mismatch de la nube (la sucursal de la licencia ya no es la que se mostró), con su texto
+		// y su código; la pantalla vuelve a consultar y pide aceptar el destino nuevo.
+		if changed.Cloud != nil {
+			message := changed.Cloud.Message
+			if message == "" {
+				message = "La sucursal cambió desde que revisaste. Vuelve a revisar antes de conectar."
+			}
+			return &Fault{Status: 409, Code: "CLOUD_AUTO_TARGET_CHANGED", Message: message,
+				Details: map[string]string{"reason": changed.Reason, "cloud_code": changed.Cloud.Code}}
+		}
 		return &Fault{Status: 409, Code: "CLOUD_AUTO_TARGET_CHANGED", Message: "Lo que dice ADEL POS Cloud cambió. Revisa otra vez antes de conectar.",
 			Details: map[string]string{"reason": changed.Reason}}
 	case errors.As(err, &environment):

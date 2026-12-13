@@ -307,7 +307,7 @@ func TestClientLoopbackGuard(t *testing.T) {
 		if _, err := api.AutoLinkCheck(context.Background(), pos.license.JWS); !errors.As(err, &transport) || transport.Reason != reason {
 			t.Errorf("%q (consulta automática): %v", address, err)
 		}
-		if _, err := api.AutoLink(context.Background(), pos.license.JWS); !errors.As(err, &transport) || transport.Reason != reason {
+		if _, err := api.AutoLink(context.Background(), pos.license.JWS, ""); !errors.As(err, &transport) || transport.Reason != reason {
 			t.Errorf("%q (vinculación automática): %v", address, err)
 		}
 	}
@@ -385,9 +385,11 @@ func TestClientAutoLink(t *testing.T) {
 	cloud.SetAutoBranch("Restaurante de Pruebas, S.A. de C.V.", "Centro")
 	check, err = api.AutoLinkCheck(ctx, pos.license.JWS)
 	if err != nil || check.Result != client.AutoLinkReady || check.Link == nil || check.Link.BranchName != "Centro" ||
-		check.Link.AccountName != "Restaurante de Pruebas, S.A. de C.V." || check.Link.ReplacesInstallation || check.Error != nil {
+		check.Link.AccountName != "Restaurante de Pruebas, S.A. de C.V." || check.Link.ReplacesInstallation || check.Error != nil ||
+		check.Link.BranchID != cloud.AutoBranchID() {
 		t.Fatalf("lista: %+v %v", check, err)
 	}
+	branchID := check.Link.BranchID
 	if cloud.Linked(serverID) || cloud.Count(cloudtest.RouteAutoLink) != 0 {
 		t.Fatal("la consulta vinculó")
 	}
@@ -400,24 +402,34 @@ func TestClientAutoLink(t *testing.T) {
 		sent["app_version"] != "0.20.0" || len(sent) != 7 {
 		t.Fatalf("cuerpo de la consulta: %v", sent)
 	}
-	linked, err := api.AutoLink(ctx, pos.license.JWS)
-	if err != nil || !contract.IsUUID(linked.Link.LinkID) || linked.Link.BranchName != "Centro" || !cloud.Linked(serverID) {
+	// Etapa N3.1 (contrato 1.1.1): la vinculación lleva el branch_id de la consulta en expected_branch_id (fuera de la
+	// firma: la nube simulada verifica la firma sin él), y el 200 responde ese branch_id.
+	linked, err := api.AutoLink(ctx, pos.license.JWS, branchID)
+	if err != nil || !contract.IsUUID(linked.Link.LinkID) || linked.Link.BranchName != "Centro" || !cloud.Linked(serverID) ||
+		linked.Link.BranchID != branchID || linked.LinkResponse().Link.LinkID != linked.Link.LinkID {
 		t.Fatalf("vincular sin clave: %+v %v", linked, err)
 	}
 	if err := json.Unmarshal(cloud.Requests()[len(cloud.Requests())-1].Body, &sent); err != nil {
 		t.Fatal(err)
 	}
-	if _, found := sent["link_code"]; found || len(sent) != 7 {
+	if _, found := sent["link_code"]; found || len(sent) != 8 || sent["expected_branch_id"] != branchID {
 		t.Fatalf("cuerpo de la vinculación automática: %v", sent)
 	}
 	check, err = api.AutoLinkCheck(ctx, pos.license.JWS)
 	if err != nil || check.Result != client.AutoLinkAlreadyLinked || check.Link == nil || check.Link.BranchName != "Centro" {
 		t.Fatalf("ya vinculada: %+v %v", check, err)
 	}
-	// Recuperar: vincular otra vez conserva la vinculación.
-	again, err := api.AutoLink(ctx, pos.license.JWS)
-	if err != nil || again.Link.LinkID != linked.Link.LinkID {
+	// Recuperar: vincular otra vez conserva la vinculación. Sin expected_branch_id (vacío), el cuerpo de la 1.1.0.
+	again, err := api.AutoLink(ctx, pos.license.JWS, "")
+	if err != nil || again.Link.LinkID != linked.Link.LinkID || again.Link.BranchID != branchID {
 		t.Fatalf("recuperar: %+v %v", again, err)
+	}
+	sent = nil
+	if err := json.Unmarshal(cloud.Requests()[len(cloud.Requests())-1].Body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := sent["expected_branch_id"]; found || len(sent) != 7 {
+		t.Fatalf("cuerpo sin expected_branch_id: %v", sent)
 	}
 	// La bandera apagada no le importa al par que ya estaba vinculado; a otro sí.
 	cloud.SetAutoLinkEnabled(false)
@@ -450,7 +462,7 @@ func TestClientAutoLinkReplacement(t *testing.T) {
 		!strings.HasPrefix(check.Error.Message, "Esta sucursal ya está conectada desde otra computadora. Puedes") {
 		t.Fatalf("sin solicitud: %+v %v", check, err)
 	}
-	_, err = api.AutoLink(ctx, pos.license.JWS)
+	_, err = api.AutoLink(ctx, pos.license.JWS, "")
 	if apiError := client.AsAPIError(err); apiError == nil || apiError.HTTPStatus != 409 ||
 		apiError.Code != client.CodeReplacementPendingApproval || !strings.Contains(apiError.Message, "Pedimos la aprobación") {
 		t.Fatalf("pedir el cambio: %v", err)
@@ -465,7 +477,7 @@ func TestClientAutoLinkReplacement(t *testing.T) {
 	if err != nil || check.Replacement == nil || check.Replacement.Status != client.ReplacementRejected || check.Replacement.DecidedAt == nil {
 		t.Fatalf("rechazada: %+v %v", check, err)
 	}
-	if _, err := api.AutoLink(ctx, pos.license.JWS); client.AsAPIError(err) == nil {
+	if _, err := api.AutoLink(ctx, pos.license.JWS, ""); client.AsAPIError(err) == nil {
 		t.Fatalf("pedirlo otra vez: %v", err)
 	}
 	cloud.DecideReplacement(serverID, true)
@@ -473,7 +485,7 @@ func TestClientAutoLinkReplacement(t *testing.T) {
 	if err != nil || check.Result != client.AutoLinkReady || !check.Link.ReplacesInstallation || check.Replacement != nil {
 		t.Fatalf("aprobada: %+v %v", check, err)
 	}
-	if _, err := api.AutoLink(ctx, pos.license.JWS); err != nil || !cloud.Linked(serverID) || cloud.Linked(other) ||
+	if _, err := api.AutoLink(ctx, pos.license.JWS, ""); err != nil || !cloud.Linked(serverID) || cloud.Linked(other) ||
 		cloud.UnlinkReason(other) != "replaced" {
 		t.Fatalf("reemplazar: %v", err)
 	}
@@ -531,7 +543,7 @@ func TestClientAutoLinkErrors(t *testing.T) {
 	}
 	// La vinculación rechazada es un *APIError con su código.
 	cloud.SetHook(nil)
-	if apiError := client.AsAPIError(firstError(api.AutoLink(ctx, pos.license.JWS))); apiError == nil || apiError.HTTPStatus != 404 ||
+	if apiError := client.AsAPIError(firstError(api.AutoLink(ctx, pos.license.JWS, ""))); apiError == nil || apiError.HTTPStatus != 404 ||
 		apiError.Code != client.CodeBranchNotReady || !apiError.Shaped {
 		t.Fatalf("vincular sin sucursal: %+v", apiError)
 	}
@@ -549,7 +561,7 @@ func TestClientAutoLinkErrors(t *testing.T) {
 		if route == cloudtest.RouteAutoCheck {
 			_, err = api.AutoLinkCheck(ctx, pos.license.JWS)
 		} else {
-			_, err = api.AutoLink(ctx, pos.license.JWS)
+			_, err = api.AutoLink(ctx, pos.license.JWS, "")
 		}
 		if apiError := client.AsAPIError(err); apiError == nil || apiError.Code != client.CodeChallengeInvalid || attempts != 2 {
 			t.Fatalf("%s challenge_invalid dos veces: %v %d", route, err, attempts)
@@ -561,8 +573,71 @@ func TestClientAutoLinkErrors(t *testing.T) {
 	if _, err := api.AutoLinkCheck(ctx, ""); err == nil {
 		t.Fatal("sin licencia")
 	}
-	if _, err := api.AutoLink(ctx, ""); err == nil || len(cloud.Requests()) != before {
+	if _, err := api.AutoLink(ctx, "", ""); err == nil || len(cloud.Requests()) != before {
 		t.Fatal("sin licencia se llegó a la nube")
+	}
+	noFailures(t, cloud)
+}
+
+// Etapa N3.1 (contrato 1.1.1): branch_mismatch es un *APIError (409, sin escribir nada); un expected_branch_id que no es
+// un UUID en minúsculas nunca sale; un branch_id mal formado en la consulta o en el 200 es una respuesta sin la forma del
+// contrato; y una nube 1.1.0 (sin branch_id) se tolera.
+func TestClientAutoLinkBranchID(t *testing.T) {
+	cloud := cloudtest.New(t, cloudtest.Options{})
+	pos := newInstallation(t)
+	api := newClient(cloud, pos.manager, nil)
+	ctx := context.Background()
+	serverID := pos.fixture.Installation.ServerID
+	cloud.SetAutoBranch("Restaurante de Pruebas, S.A. de C.V.", "Centro")
+	check, err := api.AutoLinkCheck(ctx, pos.license.JWS)
+	if err != nil || check.Link == nil || !contract.IsUUID(check.Link.BranchID) {
+		t.Fatalf("la consulta: %+v %v", check, err)
+	}
+	// Otra sucursal con la licencia: branch_mismatch, sin vincular.
+	cloud.SetAutoBranch("Restaurante de Pruebas, S.A. de C.V.", "Centro")
+	apiError := client.AsAPIError(firstError(api.AutoLink(ctx, pos.license.JWS, check.Link.BranchID)))
+	if apiError == nil || apiError.HTTPStatus != 409 || apiError.Code != client.CodeBranchMismatch || apiError.Retryable ||
+		apiError.Message == "" || cloud.Linked(serverID) {
+		t.Fatalf("branch_mismatch: %+v", apiError)
+	}
+	// Mal formado: no sale nada.
+	before := len(cloud.Requests())
+	for _, value := range []string{"CENTRO", strings.ToUpper(cloud.AutoBranchID()), cloud.AutoBranchID() + " "} {
+		if _, err := api.AutoLink(ctx, pos.license.JWS, value); err == nil || client.AsAPIError(err) != nil {
+			t.Fatalf("expected_branch_id %q: %v", value, err)
+		}
+	}
+	if len(cloud.Requests()) != before || cloud.Challenges() != 2 {
+		t.Fatalf("un expected_branch_id mal formado llegó a la nube (%d desafíos)", cloud.Challenges())
+	}
+	// Un branch_id mal formado en la consulta o en el 200: invalid_response.
+	var transport *client.TransportError
+	cloud.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
+		if request.Route == cloudtest.RouteAutoCheck {
+			return &cloudtest.Reply{Status: 200, Body: `{"result":"ready","link":{"branch_id":"CENTRO","account_name":"A","branch_name":"B","replaces_installation":false},"error":null,"cloud":null,"server_time":"2026-12-13T18:00:00.000000Z"}`}
+		}
+		if request.Route == cloudtest.RouteAutoLink {
+			return &cloudtest.Reply{Status: 200, Body: `{"link":{"link_id":"f6cd33f9-849f-4f11-884d-c4888a22492b","branch_id":"Centro","branch_name":"B","account_name":"A","linked_at":"2026-12-13T18:00:00.000000Z"}}`}
+		}
+		return nil
+	})
+	if _, err := api.AutoLinkCheck(ctx, pos.license.JWS); !errors.As(err, &transport) || transport.Reason != client.ReasonInvalidResponse {
+		t.Fatalf("branch_id mal formado en la consulta: %v", err)
+	}
+	if _, err := api.AutoLink(ctx, pos.license.JWS, cloud.AutoBranchID()); !errors.As(err, &transport) ||
+		transport.Reason != client.ReasonInvalidResponse {
+		t.Fatalf("branch_id mal formado en el 200: %v", err)
+	}
+	cloud.SetHook(nil)
+	// Una nube 1.1.0: sin branch_id en la consulta ni en el 200, y expected_branch_id se ignora.
+	cloud.SetWithoutBranchID(true)
+	check, err = api.AutoLinkCheck(ctx, pos.license.JWS)
+	if err != nil || check.Result != client.AutoLinkReady || check.Link.BranchID != "" {
+		t.Fatalf("la consulta de una nube 1.1.0: %+v %v", check, err)
+	}
+	linked, err := api.AutoLink(ctx, pos.license.JWS, "")
+	if err != nil || linked.Link.BranchID != "" || !cloud.Linked(serverID) {
+		t.Fatalf("vincular con una nube 1.1.0: %+v %v", linked, err)
 	}
 	noFailures(t, cloud)
 }

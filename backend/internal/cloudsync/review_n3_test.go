@@ -25,14 +25,15 @@ func TestRevisionN3R1AutoLinkAdoptsAnotherDestination(t *testing.T) {
 	h := newAutoHarness(t)
 	h.cloud.SetAutoBranch(autoAccount, autoBranch)
 	ctx := context.Background()
-	if view := h.autoCheck(); view.State != AutoStateReady || view.Target == nil || view.Target.BranchName != autoBranch {
+	view := h.autoCheck()
+	if view.State != AutoStateReady || view.Target == nil || view.Target.BranchName != autoBranch {
 		t.Fatalf("la consulta: %+v", view)
 	}
 	// La pantalla se queda abierta: seis horas después, el propietario ya movió la licencia a otra cuenta y sucursal.
+	// (Etapa N3.1: con la nube 1.1.1, la pantalla manda el branch_id que mostró y la nube responde branch_mismatch.)
 	h.clock.Advance(6 * time.Hour)
 	h.cloud.SetAutoBranch("Otra Cuenta, S.A. de C.V.", "Norte")
-	result, _, err := h.service.AutoLink(ctx, AutoLinkInput{Intent: AutoIntentConnect, AccountName: autoAccount,
-		BranchName: autoBranch})
+	result, _, err := h.service.AutoLink(ctx, inputFrom(view, AutoIntentConnect))
 	state, _ := h.engine.State(ctx)
 	if err == nil || state.Linked {
 		branch := ""
@@ -91,7 +92,7 @@ func TestRevisionN3R3LinkRetryAfterIsNotKeptInGo(t *testing.T) {
 		}
 		return nil
 	})
-	input := AutoLinkInput{Intent: AutoIntentConnect, AccountName: autoAccount, BranchName: autoBranch}
+	input := h.autoInput(AutoIntentConnect)
 	h.autoCheck()
 	if _, _, err := h.service.AutoLink(ctx, input); client.AsAPIError(err) == nil ||
 		client.AsAPIError(err).Code != client.CodeRateLimited {
@@ -170,7 +171,7 @@ func TestRevisionN3R7TwoAutoLinksAtOnce(t *testing.T) {
 		return nil
 	})
 	h.autoCheck()
-	input := AutoLinkInput{Intent: AutoIntentConnect, AccountName: autoAccount, BranchName: autoBranch}
+	input := h.autoInput(AutoIntentConnect)
 	problems := make([]error, 2)
 	done := make(chan int, 2)
 	for index := range problems {

@@ -83,6 +83,9 @@ const (
 // (sección 5 bis.6). Viene con «ready», con «already_linked» y con «rejected» por «replacement_pending_approval»; en ese
 // último caso ReplacesInstallation es true. Con «ready», es true solo con un reemplazo aprobado para este par.
 type AutoLinkTarget struct {
+	// BranchID es el identificador de la sucursal (versión 1.1.1, sección 5 bis.6; etapa N3.1): el destino se confirma
+	// por él y no por el nombre, y se manda como expected_branch_id al vincular. Una nube 1.1.0 no lo trae (vacío).
+	BranchID             string `json:"branch_id"`
 	AccountName          string `json:"account_name"`
 	BranchName           string `json:"branch_name"`
 	ReplacesInstallation bool   `json:"replaces_installation"`
@@ -142,9 +145,11 @@ type AutoLinkCheckResponse struct {
 // valid dice si la respuesta tiene lo que el contrato garantiza y lo que el punto de venta necesita para decidir: un
 // «result» conocido; con «ready» y «already_linked», «link» con sus dos nombres; con «rejected», «error.code»; y con
 // «replacement_pending_approval», también «link» con sus dos nombres (el destino que se muestra antes de pedir el
-// cambio). Lo demás se tolera (sección 17.1).
+// cambio). Si «link» trae branch_id (versión 1.1.1), debe ser un UUID en minúsculas: es lo que se manda como
+// expected_branch_id, y uno mal formado nunca se manda. Sin él (una nube 1.1.0) se tolera, como lo demás (sección 17.1).
 func (response *AutoLinkCheckResponse) valid() bool {
-	hasTarget := response.Link != nil && response.Link.AccountName != "" && response.Link.BranchName != ""
+	hasTarget := response.Link != nil && response.Link.AccountName != "" && response.Link.BranchName != "" &&
+		(response.Link.BranchID == "" || contract.IsUUID(response.Link.BranchID))
 	switch response.Result {
 	case AutoLinkReady, AutoLinkAlreadyLinked:
 		return hasTarget
@@ -157,13 +162,38 @@ func (response *AutoLinkCheckResponse) valid() bool {
 	return false
 }
 
-// LinkResponse es la respuesta de POST /links (sección 5.6) y de POST /links/auto (sección 5 bis.7): es la misma.
+// LinkResponse es la respuesta de POST /links (sección 5.6). La de POST /links/auto es AutoLinkResponse: la misma, con
+// branch_id en «link» desde la versión 1.1.1.
 type LinkResponse struct {
 	Link       Link           `json:"link"`
 	Cloud      Cloud          `json:"cloud"`
 	Data       Data           `json:"data"`
 	Clock      contract.Clock `json:"clock"`
 	ServerTime string         `json:"server_time"`
+}
+
+// AutoLinkInfo es el objeto «link» de la respuesta 200 de POST /links/auto (sección 5 bis.7): el de Link y, desde la
+// versión 1.1.1, el identificador de la sucursal a la que quedó vinculada (vacío con una nube 1.1.0).
+type AutoLinkInfo struct {
+	Link
+	BranchID string `json:"branch_id"`
+}
+
+// AutoLinkResponse es la respuesta 200 de POST /links/auto: la de POST /links con branch_id en «link» (versión 1.1.1;
+// etapa N3.1).
+type AutoLinkResponse struct {
+	Link       AutoLinkInfo   `json:"link"`
+	Cloud      Cloud          `json:"cloud"`
+	Data       Data           `json:"data"`
+	Clock      contract.Clock `json:"clock"`
+	ServerTime string         `json:"server_time"`
+}
+
+// LinkResponse la devuelve en la forma de la de POST /links, sin branch_id: después de vincular se hace lo mismo con la
+// clave o sin ella (sección 5.7).
+func (response *AutoLinkResponse) LinkResponse() *LinkResponse {
+	return &LinkResponse{Link: response.Link.Link, Cloud: response.Cloud, Data: response.Data, Clock: response.Clock,
+		ServerTime: response.ServerTime}
 }
 
 // StatusResponse es la respuesta de GET /status (sección 13).

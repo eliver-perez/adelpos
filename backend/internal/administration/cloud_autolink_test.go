@@ -178,6 +178,11 @@ func TestCloudAutoLinkRoutes(t *testing.T) {
 		"target": target, "link_code": "CLD-7K9M-2XQ4-HT6B"}, 400, "VALIDATION_ERROR")
 	env.call(admin, "POST", "cloud/auto-link", autoLink("otro", accepted, target), 400, "VALIDATION_ERROR")
 	env.call(admin, "POST", "cloud/auto-link", autoLink(cloudsync.AutoIntentConnect, accepted, nil), 400, "VALIDATION_ERROR")
+	// Etapa N3.1: un branch_id que no es un UUID en minúsculas.
+	for _, branchID := range []any{"CENTRO", "0F0F0F0F-0000-4000-8000-00000000B0B0", 7} {
+		env.call(admin, "POST", "cloud/auto-link", autoLink(cloudsync.AutoIntentConnect, accepted,
+			map[string]any{"branch_id": branchID, "account_name": account, "branch_name": branch}), 400, "VALIDATION_ERROR")
+	}
 	env.call(admin, "POST", "cloud/auto-link", autoLink(cloudsync.AutoIntentConnect, accepted,
 		map[string]any{"account_name": account, "branch_name": "  "}), 400, "VALIDATION_ERROR")
 	env.call(admin, "POST", "cloud/auto-link", nil, 400, "VALIDATION_ERROR")
@@ -199,6 +204,9 @@ func TestCloudAutoLinkRoutes(t *testing.T) {
 		t.Fatalf("branch_not_ready: %v", notReady)
 	}
 	nube.SetAutoBranch(account, branch)
+	// Etapa N3.1: la pantalla manda el branch_id de la consulta que mostró (el de la sucursal).
+	branchID := nube.AutoBranchID()
+	target["branch_id"] = branchID
 	reused := env.call(admin, "POST", "cloud/auto-check", map[string]any{"address": nube.Address()}, 200, "")
 	if reused["state"] != cloudsync.AutoStateBranchNotReady || reused["fresh"] != false || nube.Count(cloudtest.RouteAutoCheck) != 1 ||
 		reused["recheck_wait_seconds"] != float64(120) {
@@ -208,7 +216,7 @@ func TestCloudAutoLinkRoutes(t *testing.T) {
 	ready := env.call(admin, "POST", "cloud/auto-check", map[string]any{}, 200, "")
 	readyTarget, _ := ready["target"].(map[string]any)
 	if ready["state"] != cloudsync.AutoStateReady || ready["intent"] != cloudsync.AutoIntentConnect || readyTarget["branch_name"] != branch ||
-		readyTarget["replaces_installation"] != false || ready["message"] != "" || ready["fresh"] != true {
+		readyTarget["replaces_installation"] != false || ready["message"] != "" || ready["fresh"] != true || readyTarget["branch_id"] != branchID {
 		t.Fatalf("ready: %v", ready)
 	}
 	if saved := env.call(admin, "GET", "cloud/auto-check", nil, 200, ""); saved["check"].(map[string]any)["state"] != cloudsync.AutoStateReady ||
@@ -216,9 +224,13 @@ func TestCloudAutoLinkRoutes(t *testing.T) {
 		t.Fatalf("lo guardado después de consultar (la pantalla no enciende el aviso): %v", saved)
 	}
 
-	// Otro destino: CLOUD_AUTO_TARGET_CHANGED (target), sin tocar POST /links/auto.
+	// Otro destino: CLOUD_AUTO_TARGET_CHANGED (target), sin tocar POST /links/auto. Etapa N3.1: otro branch_id con los
+	// mismos nombres, o ninguno, es otro destino.
 	env.call(admin, "POST", "cloud/auto-link", autoLink(cloudsync.AutoIntentConnect, accepted,
-		map[string]any{"account_name": account, "branch_name": "Norte"}), 409, "CLOUD_AUTO_TARGET_CHANGED")
+		map[string]any{"branch_id": "0f0f0f0f-0000-4000-8000-00000000b0b0", "account_name": account, "branch_name": branch}),
+		409, "CLOUD_AUTO_TARGET_CHANGED")
+	env.call(admin, "POST", "cloud/auto-link", autoLink(cloudsync.AutoIntentConnect, accepted,
+		map[string]any{"account_name": account, "branch_name": branch}), 409, "CLOUD_AUTO_TARGET_CHANGED")
 	env.call(admin, "POST", "cloud/auto-link", autoLink(cloudsync.AutoIntentRecover, accepted, target), 409, "CLOUD_AUTO_TARGET_CHANGED")
 	if nube.Count(cloudtest.RouteAutoLink) != 0 {
 		t.Fatal("una vinculación que no coincidía con la consulta llegó a la nube")
@@ -232,13 +244,16 @@ func TestCloudAutoLinkRoutes(t *testing.T) {
 		nube.Count(cloudtest.RouteAutoLink) != 1 || !nube.Linked(manager.ServerID()) {
 		t.Fatalf("aceptar y conectar: %v", linked)
 	}
-	var method, intent, notice, seenBranch, replaced, linkID string
+	var method, intent, notice, seenBranch, seenBranchID, cloudBranchID, replaced, linkID string
 	if err := pool.QueryRow(ctx, `SELECT after_state->>'method', after_state->>'intent', after_state->>'notice_version',
-            after_state->'target'->>'branch_name', after_state->>'replaced_installation', after_state->>'link_id'
-        FROM app.audit_events WHERE action='cloud.linked' AND success`).Scan(&method, &intent, &notice, &seenBranch, &replaced,
-		&linkID); err != nil || method != "auto" || intent != "connect" || notice != "2" || seenBranch != branch ||
-		replaced != "false" || linkID != link["link_id"] {
-		t.Fatalf("auditoría de la vinculación automática: %q %q %q %q %q %v", method, intent, notice, seenBranch, replaced, err)
+            after_state->'target'->>'branch_name', after_state->'target'->>'branch_id', after_state->>'branch_id',
+            after_state->>'replaced_installation', after_state->>'link_id'
+        FROM app.audit_events WHERE action='cloud.linked' AND success`).Scan(&method, &intent, &notice, &seenBranch, &seenBranchID,
+		&cloudBranchID, &replaced, &linkID); err != nil || method != "auto" || intent != "connect" || notice != "2" ||
+		seenBranch != branch || seenBranchID != branchID || cloudBranchID != branchID || replaced != "false" ||
+		linkID != link["link_id"] {
+		t.Fatalf("auditoría de la vinculación automática: %q %q %q %q %q %q %q %v", method, intent, notice, seenBranch,
+			seenBranchID, cloudBranchID, replaced, err)
 	}
 	if _, err := os.Stat(linkFile); err != nil {
 		t.Fatalf("la dirección no quedó fuera de la base: %v", err)
@@ -348,8 +363,9 @@ func TestCloudAutoLinkRoutes(t *testing.T) {
 		t.Fatal("el ciclo llamó a POST /links/auto")
 	}
 
-	// Revisión R-1: entre la consulta y el botón, la licencia pasó a otra sucursal. El 200 de la nube con otro destino
-	// no se adopta, se cierra en la nube y se responde CLOUD_AUTO_TARGET_CHANGED (target), auditado con los dos destinos.
+	// Etapa N3.1 (§2.4): entre la consulta y el botón, la licencia pasó a otra sucursal. La nube responde branch_mismatch
+	// (no escribe nada) y la ruta, CLOUD_AUTO_TARGET_CHANGED (branch_mismatch) con el texto de la nube, auditado con el
+	// branch_id aceptado.
 	lastFailure := func(field string) string {
 		var value string
 		if err := pool.QueryRow(ctx, `SELECT coalesce(after_state #>> $1::text[], '') FROM app.audit_events
@@ -360,21 +376,54 @@ func TestCloudAutoLinkRoutes(t *testing.T) {
 	}
 	clock.Advance(cloudsync.AutoCheckReuse)
 	north := env.call(admin, "POST", "cloud/auto-check", map[string]any{}, 200, "")
-	northTarget := map[string]any{"account_name": "Otra cuenta", "branch_name": "Norte"}
-	if north["state"] != cloudsync.AutoStateReady || north["target"].(map[string]any)["branch_name"] != "Norte" {
+	northTarget, _ := north["target"].(map[string]any)
+	if north["state"] != cloudsync.AutoStateReady || northTarget["branch_name"] != "Norte" || northTarget["branch_id"] != nube.AutoBranchID() {
 		t.Fatalf("lista con Norte: %v", north)
 	}
 	nube.SetAutoBranch("Cuenta Tres", "Sur")
-	moved := env.call(admin, "POST", "cloud/auto-link", autoLink(cloudsync.AutoIntentConnect, accepted, northTarget), 409,
+	unlinks := nube.Count(cloudtest.RouteUnlink)
+	mismatch := env.call(admin, "POST", "cloud/auto-link", autoLink(cloudsync.AutoIntentConnect, accepted, northTarget), 409,
 		"CLOUD_AUTO_TARGET_CHANGED")
+	mismatchDetails, _ := mismatch["details"].(map[string]any)
+	if mismatchDetails["reason"] != "branch_mismatch" || mismatchDetails["cloud_code"] != client.CodeBranchMismatch ||
+		mismatch["message"] != "La sucursal cambió desde que revisaste. Vuelve a revisar antes de conectar." ||
+		nube.Linked(manager.ServerID()) || nube.Count(cloudtest.RouteUnlink) != unlinks {
+		t.Fatalf("branch_mismatch: %v", mismatch)
+	}
+	if lastFailure("code") != "CLOUD_AUTO_TARGET_CHANGED" || lastFailure("cloud_code") != client.CodeBranchMismatch ||
+		lastFailure("target,branch_id") != northTarget["branch_id"] || lastFailure("target,branch_name") != "Norte" ||
+		lastFailure("cloud_target,branch_name") != "" {
+		t.Fatalf("auditoría de branch_mismatch: %q %q %q", lastFailure("code"), lastFailure("cloud_code"), lastFailure("target,branch_id"))
+	}
+	// La consulta se olvidó: el mismo botón otra vez no llega a la nube (no_check).
+	links = nube.Count(cloudtest.RouteAutoLink)
+	repeated := env.call(admin, "POST", "cloud/auto-link", autoLink(cloudsync.AutoIntentConnect, accepted, northTarget), 409,
+		"CLOUD_AUTO_TARGET_CHANGED")
+	if repeated["details"].(map[string]any)["reason"] != "no_check" || nube.Count(cloudtest.RouteAutoLink) != links {
+		t.Fatalf("el botón otra vez después de branch_mismatch: %v", repeated)
+	}
+
+	// Revisión R-1, con una nube que no hiciera la comprobación 6 bis: el 200 con otro branch_id (y los mismos nombres) no
+	// se adopta, se cierra en la nube y se responde CLOUD_AUTO_TARGET_CHANGED (target), auditado con los dos destinos.
+	south := env.call(admin, "POST", "cloud/auto-check", map[string]any{}, 200, "")
+	southTarget, _ := south["target"].(map[string]any)
+	if south["state"] != cloudsync.AutoStateReady || southTarget["branch_name"] != "Sur" || southTarget["branch_id"] != nube.AutoBranchID() {
+		t.Fatalf("lista con Sur: %v", south)
+	}
+	nube.SetIgnoreExpectedBranch(true)
+	nube.SetAutoBranch("Cuenta Tres", "Sur")
+	moved := env.call(admin, "POST", "cloud/auto-link", autoLink(cloudsync.AutoIntentConnect, accepted, southTarget), 409,
+		"CLOUD_AUTO_TARGET_CHANGED")
+	nube.SetIgnoreExpectedBranch(false)
 	if moved["details"].(map[string]any)["reason"] != "target" || nube.Linked(manager.ServerID()) ||
 		nube.UnlinkReason(manager.ServerID()) != "by_installation" {
 		t.Fatalf("otro destino en el 200: %v", moved)
 	}
-	if lastFailure("code") != "CLOUD_AUTO_TARGET_CHANGED" || lastFailure("target,branch_name") != "Norte" ||
-		lastFailure("cloud_target,branch_name") != "Sur" || lastFailure("cloud_closed") != "true" || lastFailure("link_id") == "" {
-		t.Fatalf("auditoría del otro destino: %q %q %q %q", lastFailure("code"), lastFailure("target,branch_name"),
-			lastFailure("cloud_target,branch_name"), lastFailure("cloud_closed"))
+	if lastFailure("code") != "CLOUD_AUTO_TARGET_CHANGED" || lastFailure("target,branch_id") != southTarget["branch_id"] ||
+		lastFailure("cloud_target,branch_id") != nube.AutoBranchID() || lastFailure("cloud_target,branch_name") != "Sur" ||
+		lastFailure("cloud_closed") != "true" || lastFailure("link_id") == "" {
+		t.Fatalf("auditoría del otro destino: %q %q %q %q", lastFailure("code"), lastFailure("target,branch_id"),
+			lastFailure("cloud_target,branch_id"), lastFailure("cloud_closed"))
 	}
 	if status := env.call(admin, "GET", "cloud/status", nil, 200, ""); status["linked"] != false {
 		t.Fatalf("se adoptó otro destino: %v", status)
@@ -382,10 +431,11 @@ func TestCloudAutoLinkRoutes(t *testing.T) {
 
 	// Revisión R-3: un 429 de POST /links/auto deja la espera del host: la consulta y la vinculación responden
 	// CLOUD_BUSY sin llamar a la nube hasta que termine.
-	south := map[string]any{"account_name": "Cuenta Tres", "branch_name": "Sur"}
-	if view := env.call(admin, "POST", "cloud/auto-check", map[string]any{}, 200, ""); view["state"] != cloudsync.AutoStateReady {
+	view := env.call(admin, "POST", "cloud/auto-check", map[string]any{}, 200, "")
+	if view["state"] != cloudsync.AutoStateReady {
 		t.Fatalf("lista con Sur: %v", view)
 	}
+	south = view["target"].(map[string]any)
 	nube.SetHook(func(request cloudtest.Request) *cloudtest.Reply {
 		if request.Route == cloudtest.RouteAutoLink {
 			limited := cloudtest.ErrorReply(429, client.CodeRateLimited, true, map[string]any{"retry_after": 600})

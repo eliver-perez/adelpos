@@ -3,13 +3,19 @@ package cloudsync
 // La conexión automática con ADEL POS Cloud (etapa N3; contrato 1.1.0, sección 5 bis; guía 1 bis; especificación §2;
 // docs/ETAPA_N3_AVANCE.md, Fase 0 §4 y decisiones N3-D4 a N3-D8, N3-D13 y N3-D14). La usan las rutas cloud/auto-check,
 // cloud/auto-link y cloud/unlink con «elsewhere» (administration/cloud.go), y la consulta de fondo del ciclo
-// (worker.go).
+// (worker.go). Etapa N3.1 (contrato 1.1.1, secciones 5 bis.3, 5 bis.5 a 5 bis.7 y 17.5; especificación
+// docs/etapas/ETAPA_N3_1_NUBE_BRANCH_ID.md §2): el destino se confirma por el branch_id de la consulta, no por el nombre.
 //
 // Reglas que nada de aquí rompe:
 //
 //   - **Nunca se vincula sin la aceptación del aviso.** Este archivo solo llama a POST /links/auto desde AutoLink, que
 //     solo llama la ruta cloud/auto-link después de comprobar notice_accepted y notice_version. La consulta de fondo
 //     nunca vincula: solo consulta (POST /links/auto/check) y guarda lo que dijo.
+//   - **Nunca se vincula a una sucursal distinta de la que aceptó la persona** (etapa N3.1). Si la consulta trajo
+//     link.branch_id (nube 1.1.1), lo que pide la pantalla debe traer ese mismo branch_id, se manda como
+//     expected_branch_id en los tres botones y el 200 debe responder ese mismo branch_id; el nombre no cuenta (una
+//     sucursal renombrada es la misma). Sin branch_id en la consulta (nube 1.1.0, contrato 17.5), la regla de la N3: los
+//     dos nombres. Con branch_mismatch no se vincula: la pantalla vuelve a consultar y pide aceptar otra vez.
 //   - **La consulta no satura la nube** (N3-D6): una consulta es GET /api/health + un desafío «link» + POST
 //     /links/auto/check (y GET /status con installation_linked_elsewhere). Una a la vez por host (revisión R-2): las
 //     llamadas que llegan mientras otra está en curso esperan esa misma respuesta (o, si es de otra llave del mismo host,
@@ -83,17 +89,21 @@ const (
 	autoTestReuseMax = AutoCheckReuse
 )
 
-// AutoTargetView es el destino que da la consulta: la cuenta y la sucursal, y si vincular cerraría la vinculación de
-// otra computadora.
+// AutoTargetView es el destino que da la consulta: la sucursal (su branch_id), la cuenta y la sucursal por su nombre, y
+// si vincular cerraría la vinculación de otra computadora.
 type AutoTargetView struct {
+	// BranchID es link.branch_id de la consulta (contrato 1.1.1; etapa N3.1): con él se confirma el destino. No viene con
+	// una nube 1.1.0.
+	BranchID             string `json:"branch_id,omitempty"`
 	AccountName          string `json:"account_name"`
 	BranchName           string `json:"branch_name"`
 	ReplacesInstallation bool   `json:"replaces_installation"`
 }
 
 // AutoPlaceView es una cuenta con su sucursal: la vinculación de este par en otra sucursal (installation_linked_elsewhere,
-// de GET /status).
+// de GET /status), o la que respondió el 200 de POST /links/auto con otro destino (revisión R-1, con su branch_id).
 type AutoPlaceView struct {
+	BranchID    string `json:"branch_id,omitempty"`
 	AccountName string `json:"account_name"`
 	BranchName  string `json:"branch_name"`
 }
@@ -159,14 +169,29 @@ type AutoStatusView struct {
 }
 
 // AutoTargetChangedError: POST cloud/auto-link (o cloud/unlink con «elsewhere») no coincide con la última consulta
-// guardada para la dirección, la licencia y el par de ahora (N3-D5). Reason: no_check, state o target.
+// guardada para la dirección, la licencia y el par de ahora (N3-D5), o la nube respondió que la sucursal de la licencia
+// ya no es la de la consulta. Reason: no_check, state, target o branch_mismatch (etapa N3.1: el 409 de la nube, que va
+// en Cloud).
 type AutoTargetChangedError struct {
 	Reason string
+	// Cloud es el rechazo de la nube con branch_mismatch (nil con los demás motivos).
+	Cloud *client.APIError
 }
+
+// AutoReasonBranchMismatch es el motivo de AutoTargetChangedError con el 409 branch_mismatch de la nube.
+const AutoReasonBranchMismatch = "branch_mismatch"
 
 // Error implementa la interfaz error.
 func (problem *AutoTargetChangedError) Error() string {
 	return "lo que dijo ADEL POS Cloud cambió: " + problem.Reason
+}
+
+// Unwrap da el rechazo de la nube (branch_mismatch), si lo hubo.
+func (problem *AutoTargetChangedError) Unwrap() error {
+	if problem.Cloud == nil {
+		return nil
+	}
+	return problem.Cloud
 }
 
 // autoAnswer es una consulta guardada: la vista (sin Fresh ni la espera, que se calculan al responder), cuándo se hizo,
@@ -692,8 +717,8 @@ func autoStateOf(view *AutoCheckView, response *client.AutoLinkCheckResponse) {
 	view.Cloud = response.Cloud
 	var target *AutoTargetView
 	if response.Link != nil {
-		target = &AutoTargetView{AccountName: response.Link.AccountName, BranchName: response.Link.BranchName,
-			ReplacesInstallation: response.Link.ReplacesInstallation}
+		target = &AutoTargetView{BranchID: response.Link.BranchID, AccountName: response.Link.AccountName,
+			BranchName: response.Link.BranchName, ReplacesInstallation: response.Link.ReplacesInstallation}
 	}
 	intent := func(value string) *string { return &value }
 	switch response.Result {
@@ -751,23 +776,48 @@ type AutoLinkInput struct {
 	Address string
 	// Intent es connect, recover o replace.
 	Intent string
-	// AccountName y BranchName son el destino que vio la persona.
+	// BranchID, AccountName y BranchName son el destino que vio y aceptó la persona: el branch_id de la consulta que le
+	// mostró la pantalla (vacío si esa consulta no lo trajo, con una nube 1.1.0) y los dos nombres que leyó.
+	BranchID    string
 	AccountName string
 	BranchName  string
+}
+
+// sameAutoTarget dice si lo que aceptó la persona es el destino de la consulta guardada (etapa N3.1, especificación
+// §2): por el branch_id si la consulta lo trajo (los nombres no cuentan: una sucursal renombrada es la misma) y, solo si
+// ninguno de los dos lo tiene (una nube 1.1.0, contrato 17.5), por los dos nombres, como en la N3. Un branch_id de un
+// lado y no del otro nunca coincide: la consulta que vio la persona y la guardada son de nubes distintas.
+func sameAutoTarget(stored AutoTargetView, input AutoLinkInput) bool {
+	if stored.BranchID != "" || input.BranchID != "" {
+		return stored.BranchID == input.BranchID
+	}
+	return stored.AccountName == input.AccountName && stored.BranchName == input.BranchName
+}
+
+// linkedAcceptedTarget dice si el 200 de POST /links/auto es el destino aceptado (revisión R-1; etapa N3.1): si se mandó
+// expected_branch_id, la nube debe responder ese mismo branch_id (con otro nombre, es la misma sucursal renombrada; sin
+// branch_id, la nube no lo comprobó y no se adopta); si la consulta no lo trajo (una nube 1.1.0), los dos nombres.
+func linkedAcceptedTarget(target AutoTargetView, link client.AutoLinkInfo) bool {
+	if target.BranchID != "" {
+		return link.BranchID == target.BranchID
+	}
+	return link.AccountName == target.AccountName && link.BranchName == target.BranchName
 }
 
 // AutoLinkResult es lo que devuelve AutoLink.
 type AutoLinkResult struct {
 	*LinkResult
-	// Target es el destino de la última consulta con que se comparó (el que vio la persona).
+	// Target es el destino de la última consulta con que se comparó (el que vio la persona, con su branch_id).
 	Target AutoTargetView
+	// BranchID es el branch_id que respondió el 200 (el de Target; vacío con una nube 1.1.0).
+	BranchID string
 	// ServerID es el de esta computadora.
 	ServerID string
 }
 
 // AutoLinkAttempt es lo que se sabe de un intento de AutoLink que no vinculó, para auditarlo: el destino de la última
-// consulta (el que aceptó la persona) y el server_id, vacíos si no se llegó a comparar; y, si la nube vinculó (el 200
-// de otro destino, revisión R-1), la vinculación que respondió y si se cerró en la nube.
+// consulta (el que aceptó la persona, con su branch_id) y el server_id, vacíos si no se llegó a comparar; y, si la nube
+// vinculó (el 200 de otro destino, revisión R-1), la vinculación que respondió y si se cerró en la nube.
 type AutoLinkAttempt struct {
 	BaseURL  string
 	Target   *AutoTargetView
@@ -782,14 +832,17 @@ type AutoLinkAttempt struct {
 // AutoLink es POST cloud/auto-link: vincula sin clave (contrato 5 bis.7). **Solo lo llama la ruta, después de comprobar
 // la aceptación del aviso y su versión.** Una sola vinculación a la vez en este proceso (revisión R-7: con la clave,
 // sin ella, desconectar). Antes de llamar a la nube: si el host tiene una espera de la nube (Retry-After, de cualquier
-// origen), *HostBusyError con lo que falta, sin llamar (revisiones R-3 y R-12); y lo que se pide coincide con la última consulta guardada
-// para la dirección, la licencia y el par de ahora: la intención que corresponde a su estado y el mismo destino (N3-D5;
-// si no, *AutoTargetChangedError). Luego la salud y el entorno, un desafío nuevo y POST /links/auto. Con el 200, **el
-// destino que respondió la nube debe ser el que aceptó la persona** (revisión R-1): si no, nada se adopta, la
-// vinculación se cierra en la nube (POST /unlink, motivo by_installation) y responde *AutoTargetChangedError (target).
-// Si coincide, lo mismo que con la clave (completeLink: el archivo de la vinculación, el turno y adoptLink, con su
-// época y su carga inicial). Después de una respuesta de la nube (200 o rechazo), la consulta guardada se olvida, salvo
-// con rate_limited, que deja la espera del host.
+// origen), *HostBusyError con lo que falta, sin llamar (revisiones R-3 y R-12); y lo que se pide coincide con la última
+// consulta guardada para la dirección, la licencia y el par de ahora: la intención que corresponde a su estado y el mismo
+// destino (N3-D5; por el branch_id desde la N3.1, sameAutoTarget; si no, *AutoTargetChangedError). Luego la salud y el
+// entorno, un desafío nuevo y POST /links/auto **con el branch_id de esa consulta en expected_branch_id**, en los tres
+// botones (etapa N3.1). Con 409 branch_mismatch, *AutoTargetChangedError (branch_mismatch) sin adoptar nada: la pantalla
+// vuelve a consultar y pide aceptar el destino nuevo. Con el 200, **el destino que respondió la nube debe ser el que
+// aceptó la persona** (revisión R-1; linkedAcceptedTarget): si no, nada se adopta, la vinculación se cierra en la nube
+// (POST /unlink, motivo by_installation) y responde *AutoTargetChangedError (target). Si coincide, lo mismo que con la
+// clave (completeLink: el archivo de la vinculación, el turno y adoptLink, con su época y su carga inicial), con los
+// nombres del 200 (los nuevos, si el propietario renombró la sucursal). Después de una respuesta de la nube (200 o
+// rechazo), la consulta guardada se olvida, salvo con rate_limited, que deja la espera del host.
 func (service *Service) AutoLink(ctx context.Context, input AutoLinkInput) (*AutoLinkResult, AutoLinkAttempt, error) {
 	attempt := AutoLinkAttempt{}
 	release, err := service.acquireLinking(ctx)
@@ -811,8 +864,7 @@ func (service *Service) AutoLink(ctx context.Context, input AutoLinkInput) (*Aut
 		return nil, attempt, &AutoTargetChangedError{Reason: "no_check"}
 	case answer.view.Intent == nil || *answer.view.Intent != input.Intent:
 		return nil, attempt, &AutoTargetChangedError{Reason: "state"}
-	case answer.view.Target == nil || answer.view.Target.AccountName != input.AccountName ||
-		answer.view.Target.BranchName != input.BranchName:
+	case answer.view.Target == nil || !sameAutoTarget(*answer.view.Target, input):
 		return nil, attempt, &AutoTargetChangedError{Reason: "target"}
 	}
 	target := *answer.view.Target
@@ -825,7 +877,8 @@ func (service *Service) AutoLink(ctx context.Context, input AutoLinkInput) (*Aut
 	if health.Environment != api.Environment() {
 		return nil, attempt, &OtherEnvironmentError{Cloud: health.Environment, License: api.Environment()}
 	}
-	response, err := api.AutoLink(ctx, license.JWS)
+	// El branch_id de la consulta en los tres botones (vacío solo con una nube 1.1.0, que no lo trajo).
+	response, err := api.AutoLink(ctx, license.JWS, target.BranchID)
 	if err != nil {
 		if apiError := client.AsAPIError(err); apiError != nil {
 			if apiError.Code == client.CodeRateLimited {
@@ -833,18 +886,26 @@ func (service *Service) AutoLink(ctx context.Context, input AutoLinkInput) (*Aut
 				// y lo consultado se queda (no cambió nada en la nube).
 				service.noteLinkBusy(baseURL, apiError)
 			} else {
-				// La nube respondió (también replacement_pending_approval, con el que guardó la solicitud): «Volver a
-				// revisar» consulta enseguida.
+				// La nube respondió (también replacement_pending_approval, con el que guardó la solicitud, y
+				// branch_mismatch): «Volver a revisar» consulta enseguida.
 				service.forgetAutoCheck()
+			}
+			if apiError.Code == client.CodeBranchMismatch {
+				// La sucursal de la licencia ya no es la que se mostró (la nube no escribió nada): nunca se reintenta con
+				// otro branch_id; la pantalla vuelve a consultar y la persona acepta otra vez (etapa N3.1, §2.4).
+				service.logger.Warn("cloud_auto_link_branch_mismatch", "intent", input.Intent)
+				return nil, attempt, &AutoTargetChangedError{Reason: AutoReasonBranchMismatch, Cloud: apiError}
 			}
 		}
 		return nil, attempt, err
 	}
 	service.forgetAutoCheck()
 	attempt.CloudLinkID = response.Link.LinkID
-	attempt.CloudPlace = &AutoPlaceView{AccountName: response.Link.AccountName, BranchName: response.Link.BranchName}
-	if response.Link.AccountName != target.AccountName || response.Link.BranchName != target.BranchName {
-		// Entre la consulta y el botón la nube cambió el destino (otra cuenta o sucursal con esa licencia, o un nombre
+	attempt.CloudPlace = &AutoPlaceView{BranchID: response.Link.BranchID, AccountName: response.Link.AccountName,
+		BranchName: response.Link.BranchName}
+	if !linkedAcceptedTarget(target, response.Link) {
+		// Entre la consulta y el botón la nube vinculó a otro destino (con la 1.1.1, otro branch_id o ninguno: una nube
+		// que no hizo la comprobación 6 bis; con la 1.1.0, otra cuenta o sucursal con esa licencia, o un nombre
 		// distinto): nadie aceptó el aviso con ese destino. No se adopta nada y se cierra en la nube. Si el cierre falla,
 		// la siguiente consulta dirá already_linked (o linked_elsewhere) con el destino real, y recuperarla pide aceptar
 		// el aviso con ese destino.
@@ -853,12 +914,13 @@ func (service *Service) AutoLink(ctx context.Context, input AutoLinkInput) (*Aut
 		service.logger.Warn("cloud_auto_link_other_target", "closed_in_cloud", closed)
 		return nil, attempt, &AutoTargetChangedError{Reason: "target"}
 	}
-	service.logger.Info("cloud_auto_linked", "intent", input.Intent, "replaced_installation", target.ReplacesInstallation)
-	result, err := service.completeLink(ctx, baseURL, license, response)
+	service.logger.Info("cloud_auto_linked", "intent", input.Intent, "replaced_installation", target.ReplacesInstallation,
+		"renamed", response.Link.AccountName != target.AccountName || response.Link.BranchName != target.BranchName)
+	result, err := service.completeLink(ctx, baseURL, license, response.LinkResponse())
 	if err != nil {
 		return nil, attempt, err
 	}
-	return &AutoLinkResult{LinkResult: result, Target: target, ServerID: serverID}, attempt, nil
+	return &AutoLinkResult{LinkResult: result, Target: target, BranchID: response.Link.BranchID, ServerID: serverID}, attempt, nil
 }
 
 // closeUnacceptedLink cierra en la nube, con POST /unlink firmado (motivo by_installation, que no apaga la bandera),
