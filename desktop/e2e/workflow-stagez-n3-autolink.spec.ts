@@ -77,8 +77,10 @@ const texts = {
   alreadyLinked: (name: string) => `Esta computadora ya está conectada a ${name} en la nube.`,
   replaces: (name: string) =>
     `Si el administrador lo aprueba, esta computadora reemplazará a la que está conectada a ${name}.`,
-  requestedOn: (date: string) => `Pediste el cambio el ${date}.`,
-  rejectedOn: (date: string) => `El administrador rechazó el cambio el ${date}.`,
+  // Sin el punto final: la hora de es-MX ya termina en «p.m.» o «a.m.» y la pantalla le agrega otro (defecto D-1 de la
+  // Fase D de la N3); así la prueba sigue sirviendo cuando se corrija.
+  requestedOn: (date: string) => `Pediste el cambio el ${date}`,
+  rejectedOn: (date: string) => `El administrador rechazó el cambio el ${date}`,
   noticeTarget: (name: string) => `Vas a conectar esta computadora a ${name}.`,
   keyNoticeLead: 'Al conectarla, sus datos se guardan en ADEL POS Cloud',
   noticeEnd:
