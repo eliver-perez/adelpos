@@ -475,14 +475,16 @@ El detalle (cuerpos, respuestas, códigos y auditoría) está en [API_V1.md](../
   siempre antes; con los 12 s de siempre, un estado que espera a la nube terminaría como «Sin conexión con el servidor».
   El puente de Playwright (`desktop/e2e/native-driver.ts`) usa los mismos 155 s para `cloud/`.
 - **La clase en la tabla de la licencia** (`licensing/operations.go`): el estado es una lectura (F6); vincular,
-  desconectar y la época nueva son administración (F7). El envío en segundo plano no pasa por la puerta ni ocupa cupo.
+  desconectar y la época nueva son administración (F7). Desde la N3, la consulta de la conexión automática
+  (`POST cloud/auto-check`) también es una lectura y vincular sin clave, administración. El envío en segundo plano no
+  pasa por la puerta ni ocupa cupo.
 - **La capacidad `cloud-link-v1`** en `GET version` (N1-E-D5). Las rutas son del escritorio: no van en `openapi.json`.
-- **Etapa N3: la conexión automática** (§15), con el mismo permiso y la capacidad `cloud-auto-link-v1`: `GET
-cloud/auto-check` (lo guardado; nunca llama a la nube), `POST cloud/auto-check` (la consulta, una a la vez y
-  reutilizada; no se audita), `POST cloud/auto-link` (vincular sin clave; exige el aviso aceptado y su versión antes de
-  todo) y `elsewhere` en `POST cloud/unlink`. Rust: `cloud_auto_status` (12 s), `cloud_auto_check` y `cloud_auto_link`
-  (155 s). `cloud/link` audita además `method: "link_code"` y el aviso de la clave es la versión 2 (`notice_version`
-  `"2"`).
+- **Etapa N3: la conexión automática** (§15), con el mismo permiso y la capacidad `cloud-auto-link-v1`:
+  `GET cloud/auto-check` (lo guardado; nunca llama a la nube), `POST cloud/auto-check` (la consulta, una a la vez y
+  reutilizada; no se audita y, como el estado, es una lectura en la tabla de la licencia), `POST cloud/auto-link`
+  (vincular sin clave; exige el aviso aceptado y su versión antes de todo) y `elsewhere` en `POST cloud/unlink`. Rust:
+  `cloud_auto_status` (12 s), `cloud_auto_check` y `cloud_auto_link` (155 s). `cloud/link` audita además
+  `method: "link_code"` y el aviso de la clave es la versión 2 (`notice_version` `"2"`).
 - **La firma negada** responde los códigos de la licencia si es por la identidad (`LICENSE_INSTALLATION_COPIED`,
   `IDENTITY_UNAVAILABLE`), y `CLOUD_IDENTITY_CHANGED` (409) o `CLOUD_SIGNATURE_FAILED` (500) si no (N1-GF2-D2).
 
@@ -690,28 +692,34 @@ la conexión automática (etapa N3)».
   si la bandera está encendida, la licencia trae `cloud` activa o en gracia, se puede firmar, hay una dirección por
   omisión **permitida** (en `test_mode`, sin `ADEL_CLOUD_ALLOW_REMOTE`, solo loopback: solo con
   `ADEL_TEST_CLOUD_ADDRESS`) y el SHA-256 de la licencia no es el de `auto_check_license_sha256`, hace la misma consulta
-  compartida (llena la reutilización). Con una respuesta de la nube guarda en la 0035 la licencia consultada, si dijo
-  `ready` y cuándo: **una vez por revisión**, también después de reiniciar. **Nunca llama a `POST /links/auto`.**
+  compartida (llena la reutilización). Con una respuesta que no cambia al repetirla (un `200`, una nube anterior a la
+  1.1.0, otro entorno o un error que no se reintenta) guarda en la 0035 la licencia consultada, si dijo `ready` y
+  cuándo: **una vez por revisión**, también después de reiniciar. Con un error que se reintenta (5xx, `rate_limited`) o
+  sin respuesta no la da por consultada y lo vuelve a intentar en un ciclo, cuando vence la reutilización (N3-B-D3): si
+  no, el aviso de la pantalla principal nunca aparecería. **Nunca llama a `POST /links/auto`.**
 - **La migración 0035** (`0035_nube_conexion_automatica.sql`, sección «Fase B»; esquema 35; N3-D8): agrega a
   `app.cloud_state` `auto_check_license_sha256` (64 hexadecimales), `auto_check_ready` (falso por omisión) y
   `auto_check_at`, con un `CHECK` (la licencia y la hora juntas; `ready` solo con licencia). Solo agrega columnas:
   ninguna fila cambia. Tiene su propia lectura y escritura (`LoadAutoCheck` y `SaveAutoCheck`, en una transacción corta
   con `lock_timeout`, sin candado consultivo): vincular y desconectar, que guardan el resto del estado desde cero, no
   la tocan. La hora de una solicitud de reemplazo **no** se guarda: la nube la da en `replacement` de cada consulta.
-- **El aviso de la pantalla principal** (N3-D9): `GET cloud/auto-check` (local, nunca llama a la nube) da `notice`
-  solo si la consulta de fondo dijo `ready` para la licencia vigente, la instalación sigue sin vincular y la licencia
-  sigue con `cloud` activa o en gracia. Vincular (con clave, sin ella o al recuperar la vinculación con
-  `cloud-link.json`) apaga `auto_check_ready` (`clearAutoReady`), y no vuelve hasta otra revisión de la licencia. El
-  escritorio recuerda en la computadora, por usuario y revisión, que se cerró.
+- **El aviso de la pantalla principal** (N3-D9): `GET cloud/auto-check` (local, nunca llama a la nube) da `notice` solo
+  si la consulta de fondo dijo `ready` para la licencia vigente, la instalación sigue sin vincular y la licencia sigue
+  con `cloud` activa o en gracia. Vincular (con clave, sin ella o al recuperar la vinculación con `cloud-link.json`)
+  apaga `auto_check_ready` (`clearAutoReady`), y no vuelve hasta otra revisión de la licencia. La consulta de la
+  pantalla no lo enciende (N3-B-D2). El escritorio recuerda en la computadora, por usuario y revisión, que se cerró.
+  `check` de `GET cloud/auto-check` es la última consulta guardada para la licencia y el par de ahora (`null` después de
+  vincular, desconectar o una vinculación rechazada por la nube).
 - **Vincular sin clave** (`Service.AutoLink`): primero compara lo que pide la pantalla con la última consulta guardada
   para la dirección, la licencia y el par de ahora (N3-D5: el `intent` que corresponde a su estado y el mismo destino;
-  si no, `CLOUD_AUTO_TARGET_CHANGED` y la pantalla vuelve a consultar). Luego la salud y el entorno, un desafío nuevo y
-  `POST /links/auto`. Con el `200`, **lo mismo que con la clave** (`completeLink`): `cloud-link.json`, el turno del ciclo,
-  la adopción de la vinculación con su época y su carga inicial, y la licencia se entrega en el siguiente ciclo. Con
-  `ready_replacing` la nube cierra la vinculación de la otra computadora, que recibe `installation_unlinked` (motivo
-  `replaced`) y deja de enviar (§8, la tabla de respuestas). La auditoría distingue `cloud.linked` (`method: "auto"`),
-  `cloud.replacement_requested` (el `409 replacement_pending_approval`, con el `server_id` que ve el propietario en su
-  panel) y `cloud.link_failed`; con la clave, `method: "link_code"`.
+  si no, `CLOUD_AUTO_TARGET_CHANGED` y la pantalla vuelve a consultar; `target` puede traer `replaces_installation`, que
+  no se usa). Luego la salud y el entorno, un desafío nuevo y `POST /links/auto`. Con el `200`, **lo mismo que con la
+  clave** (`completeLink`): `cloud-link.json`, el turno del ciclo, la adopción de la vinculación con su época y su carga
+  inicial, y la licencia se entrega en el siguiente ciclo. Con `ready_replacing` la nube cierra la vinculación de la
+  otra computadora, que recibe `installation_unlinked` (motivo `replaced`) y deja de enviar (§8, la tabla de
+  respuestas). La auditoría distingue `cloud.linked` (`method: "auto"`), `cloud.replacement_requested` (el
+  `409 replacement_pending_approval`, con el `server_id` que ve el propietario en su panel) y `cloud.link_failed`; con
+  la clave, `method: "link_code"`.
 - **`installation_linked_elsewhere`** (N3-D13): esta computadora está vinculada a otra sucursal. `POST cloud/unlink` con
   `elsewhere` cierra esa vinculación en la nube (`POST /api/v1/unlink` firmado, motivo `by_installation`) **sin tocar lo
   local y sin adoptarla**: adoptarla enviaría datos a otra sucursal sin que nadie aceptara el aviso.
