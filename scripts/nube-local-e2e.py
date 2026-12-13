@@ -21,6 +21,11 @@ Uso (todo en un directorio temporal; el servidor y su base se borran al terminar
     Por omisión corren todos menos «latencia» (la venta medida alternando la red). «atraso» y «latencia» se miden mejor
     en un servidor nuevo: --escenarios vincular,atraso (con GODEBUG=gctrace=1 se informa también el montón de Go).
 
+    Etapa N3: «automatica» (la conexión automática del contrato 1.1.0 por las rutas de Go, con otro servidor de prueba
+    en --puerto + 2, ADEL_TEST_CLOUD_ADDRESS y ADEL_TEST_CLOUD_AUTO_REUSE; el simulador de la nube hace de la otra
+    computadora) no corre por omisión: --escenarios automatica, sola o después de las demás. Necesita la nube local
+    1.1.0 (con su panel, «reemplazo-aprobar» y «sim»).
+
     # La carga inicial con un paquete del sistema anterior (la frase de paso por la entrada estándar):
     python3 scripts/nube-local-e2e.py --nube … --trabajo … --pg-port 55497 --historial-paquete <x.adelmig> \
         --escenarios historial-paquete < frase.txt
@@ -61,6 +66,8 @@ FORBIDDEN_PORTS = {55432, 55710, 8181, 8443}
 CLIENT_HEADERS = {"X-Client-Version": "0.20.0", "X-Client-Kind": "desktop"}
 # La versión del texto del aviso que acepta la pantalla antes de vincular (etapa N2, N2-D2): cloud/link la exige.
 NOTICE_VERSION = "1"
+# Etapa N3: el aviso versión 2, el que muestran los tres botones de la conexión automática (cloud/auto-link lo exige).
+AUTO_NOTICE_VERSION = "2"
 
 
 class Falla(Exception):
@@ -205,6 +212,8 @@ class Pos:
         self.session = ""
         self.provisioning = ""
         self.server_id = ""
+        # Etapa N3: variables de entorno de más para este servidor (solo las de test_mode de la conexión automática).
+        self.extra_env = {}
         check(self.port not in FORBIDDEN_PORTS and options.pg_port not in FORBIDDEN_PORTS, "Puerto prohibido")
 
     # Base y configuración.
@@ -274,6 +283,9 @@ class Pos:
                            ADEL_TEST_CLOUD_INTERVAL=self.options.intervalo)
         environment.pop("ADEL_LICENSE_ALLOW_REMOTE", None)
         environment.pop("ADEL_CLOUD_ALLOW_REMOTE", None)
+        environment.pop("ADEL_TEST_CLOUD_ADDRESS", None)
+        environment.pop("ADEL_TEST_CLOUD_AUTO_REUSE", None)
+        environment.update(self.extra_env)
         self.log_file = open(self.log_path, "a")
         self.process = subprocess.Popen([str(self.binary), "serve", "--config", str(self.config)], cwd=self.folder,
                                         env=environment, stdout=self.log_file, stderr=self.log_file)
@@ -1398,6 +1410,203 @@ class Prueba:
         log("Desvinculada desde la nube: el POS dejó de enviar y su estado lo dice")
 
 
+    # Etapa N3: la conexión automática (contrato 1.1.0, sección 5 bis; especificación §5), por las rutas de Go de otro
+    # servidor de prueba.
+
+    def auto_check(self, pos, state, label):
+        """POST cloud/auto-check, una consulta fresca (si la guardada sigue, espera su reutilización), con ese estado."""
+        view = pos.call("POST", "cloud/auto-check", {}, timeout=180)
+        if not view.get("fresh"):
+            time.sleep(view.get("recheck_wait_seconds", 0) + 0.3)
+            view = pos.call("POST", "cloud/auto-check", {}, timeout=180)
+        check(view.get("fresh"), f"{label}: la consulta no se hizo")
+        check(view.get("state") == state, f"{label}: se esperaba {state} y la consulta dijo {view.get('state')} "
+                                          f"{(view.get('error') or {}).get('code')}")
+        check(view.get("server_id") == pos.server_id and view.get("address") == self.nube.address + "/api/v1",
+              f"{label}: el server_id o la dirección de la consulta")
+        return view
+
+    def auto_link(self, pos, intent, target, status=200, code=None):
+        """POST cloud/auto-link con el aviso aceptado (versión 2), la intención y el destino que mostró la consulta."""
+        body = {"intent": intent, "notice_accepted": True, "notice_version": AUTO_NOTICE_VERSION,
+                "target": {"account_name": target["account_name"], "branch_name": target["branch_name"]}}
+        result_status, result = pos.request("POST", "cloud/auto-link", body, timeout=180)
+        error = result.get("error", {}) if isinstance(result, dict) else {}
+        check(result_status == status and (code is None or error.get("code") == code),
+              f"auto-link {intent}: se esperaba {status} {code or ''} y llegó {result_status} {error.get('code')}")
+        return result if status == 200 else error
+
+    def wait_auto_saved(self, pos, condition, label, timeout=60):
+        """Espera lo guardado de la consulta de fondo en GET cloud/auto-check (es local: no llama a la nube)."""
+        deadline = time.time() + timeout
+        saved = None
+        while time.time() < deadline:
+            saved = pos.call("GET", "cloud/auto-check")
+            if condition(saved):
+                return saved
+            time.sleep(0.5)
+        raise Falla(f"{label}: la consulta de fondo no llegó: {saved}")
+
+    def scenario_auto(self):
+        nube = self.nube
+        # Los límites por dirección de la nube viven en su memoria (10 vinculaciones y 5 rechazadas por hora): en cero.
+        nube.mode("api-reiniciar")
+        since = nube.api_log_size()
+        pos = Pos(self.options, "automatica", self.options.puerto + 2)
+        pos.extra_env = {"ADEL_TEST_CLOUD_ADDRESS": nube.address, "ADEL_TEST_CLOUD_AUTO_REUSE": "2s"}
+        simulator = Path(self.options.trabajo) / "simulador"
+        try:
+            pos.create()
+            pos.start()
+            pos.setup("Restaurante de la conexión automática", self.options.zona)
+            license_id, activation_id = new_id(), new_id()
+            folder = pos.folder
+
+            def license(revision):
+                filename = folder / f"auto-{revision}.lic"
+                content = pos.issue_license(filename, cloud=True, license_id=license_id, activation_id=activation_id,
+                                            revision=revision)
+                pos.import_license(filename)
+                return content
+
+            # Sin la sucursal: la consulta de fondo (tras aceptar la licencia) y la de la pantalla dicen branch_not_ready,
+            # con la clave; sin el aviso de la pantalla principal.
+            license(2)
+            saved = self.wait_auto_saved(pos, lambda saved: saved.get("check"), "branch_not_ready de fondo")
+            check(saved["check"]["state"] == "branch_not_ready" and saved["notice"] is None,
+                  f"Sin sucursal, la consulta de fondo: {saved}")
+            view = self.auto_check(pos, "branch_not_ready", "Sin sucursal")
+            check(view["link_code"] and view["intent"] is None and view["message"], "branch_not_ready: la clave y el texto")
+            self.note("automatica", "branch_not_ready", {"fondo": saved["check"]["state"], "clave": view["link_code"]})
+
+            # La sucursal con ese license_id y una revisión nueva: la consulta de fondo dice ready y aparece el aviso.
+            self.account_id = None
+            self.new_branch(license_id, "Sucursal automática")
+            branch_id, account_id = self.branch_id, self.account_id
+            license(3)
+            saved = self.wait_auto_saved(pos, lambda saved: saved.get("notice"), "ready de fondo")
+            check(saved["notice"]["license_id"] == license_id and saved["notice"]["license_revision"] == 3,
+                  f"El aviso de la pantalla principal: {saved['notice']}")
+            ready = self.auto_check(pos, "ready", "Lista para conectar")
+            target = ready["target"]
+            check(target["branch_name"] == "Sucursal automática" and target["replaces_installation"] is False and
+                  ready["intent"] == "connect" and ready["link_code"], f"ready: {ready}")
+            # Ningún camino vincula sin el aviso: sin notice_accepted, CLOUD_NOTICE_REQUIRED en los tres intent.
+            for intent in ("connect", "recover", "replace"):
+                names = {"account_name": target["account_name"], "branch_name": target["branch_name"]}
+                code, body = pos.request("POST", "cloud/auto-link", {"intent": intent, "target": names}, timeout=60)
+                check(code == 400 and body.get("error", {}).get("code") == "CLOUD_NOTICE_REQUIRED",
+                      f"Sin el aviso ({intent}): {code} {body}")
+            linked = self.auto_link(pos, "connect", target)
+            check(linked.get("linked") and linked["link"]["branch_name"] == "Sucursal automática", "Aceptar y conectar")
+            link_id = linked["link"]["link_id"]
+            cloud_link = nube.scalar("SELECT count(*) FROM core.links WHERE branch_id = :'p1'::uuid "
+                                     "AND server_id = :'p2'::uuid AND unlinked_at IS NULL", branch_id, pos.server_id)
+            check(cloud_link == "1", f"La nube no tiene la vinculación de este servidor: {cloud_link!r}")
+            method = pos.scalar("SELECT after_state->>'method' FROM app.audit_events WHERE action='cloud.linked' "
+                                "ORDER BY occurred_at DESC LIMIT 1")
+            check(method == "auto", f"La auditoría no dice el método automático: {method!r}")
+            elapsed = pos.wait_synced(timeout=300, label="después de conectar sin clave")
+            self.note("automatica", "ready_conectar", {"link_id_de_la_nube": bool(link_id), "vinculaciones_activas": cloud_link,
+                                                       "metodo": method, "segundos_al_dia": round(elapsed, 1)})
+            log("Conectada sin clave (ready → Aceptar y conectar) y al día")
+
+            # already_linked y recuperar: «Desconectar solo en esta computadora» con la nube caída; la nube sigue
+            # vinculada, la consulta dice already_linked (sin la clave) y «Recuperar la conexión» conserva la vinculación.
+            nube.mode("api-detener")
+            result = pos.call("POST", "cloud/unlink", {"confirmed": True, "force": True}, timeout=180)
+            check(result.get("cloud_unlinked") is False and not result["status"]["linked"], f"Desconectar solo aquí: {result}")
+            nube.mode("api-iniciar")
+            recover = self.auto_check(pos, "already_linked", "Ya vinculada en la nube")
+            check(recover["intent"] == "recover" and recover["link_code"] is False, f"already_linked: {recover}")
+            recovered = self.auto_link(pos, "recover", recover["target"])
+            check(recovered.get("linked") and recovered["link"]["link_id"] == link_id,
+                  "Recuperar la conexión debía conservar la vinculación")
+            pos.wait_synced(timeout=300, label="después de recuperar la conexión")
+            self.note("automatica", "already_linked_recuperar", {"misma_vinculacion": True})
+            log("Recuperada la conexión (already_linked → Recuperar la conexión) con la misma vinculación")
+
+            # Desconectar (by_installation: la bandera sigue encendida): la consulta vuelve a decir ready (guía 1 bis.6).
+            pos.call("POST", "cloud/unlink", {"confirmed": True}, timeout=180)
+            self.auto_check(pos, "ready", "Después de desconectar")
+
+            # La bandera apagada: auto_link_disabled, con la clave.
+            nube.admin("sucursal-auto", "--sucursal", branch_id, "--estado", "apagada")
+            disabled = self.auto_check(pos, "auto_link_disabled", "Bandera apagada")
+            check(disabled["link_code"] and disabled["intent"] is None and disabled["message"], f"auto_link_disabled: {disabled}")
+            nube.admin("sucursal-auto", "--sucursal", branch_id, "--estado", "encendida")
+
+            # La cuenta suspendida, y la sucursal suspendida: account_suspended, sin la clave ni nada que vincule.
+            nube.admin("cuenta-suspender", "--cuenta", account_id)
+            suspended = self.auto_check(pos, "account_suspended", "Cuenta suspendida")
+            check(suspended["link_code"] is False and suspended["intent"] is None and "suspendida" in suspended["message"],
+                  f"account_suspended (cuenta): {suspended}")
+            nube.admin("cuenta-reactivar", "--cuenta", account_id)
+            nube.run("sucursal-suspender", "--sucursal", branch_id)
+            self.auto_check(pos, "account_suspended", "Sucursal suspendida")
+            nube.run("sucursal-reactivar", "--sucursal", branch_id)
+            self.auto_check(pos, "ready", "Reactivadas")
+            self.note("automatica", "bandera_y_suspension", {"apagada": disabled["state"], "suspendida": suspended["state"],
+                                                              "clave_con_suspension": suspended["link_code"]})
+            log("Bandera apagada (auto_link_disabled con la clave) y cuenta o sucursal suspendidas (sin la clave)")
+
+            # El reemplazo: el simulador de la nube es la otra computadora (una revisión mayor, como una transferencia).
+            simulator.mkdir(mode=0o700, parents=True, exist_ok=True)
+            nube.run("sim", "identidad", "crear", "--carpeta", str(simulator))
+            nube.run("sim", "licencia-dev", "--carpeta", str(simulator), "--cloud-dias", "30", "--licencia", license_id,
+                     "--revision", "4")
+            nube.run("sim", "vincular-auto", "--carpeta", str(simulator), "--url", nube.address)
+            license(5)
+            available = self.auto_check(pos, "replacement_available", "Otra computadora conectada")
+            check(available["intent"] == "replace" and available["replacement"] is None and
+                  available["target"]["replaces_installation"] is True and available["link_code"],
+                  f"replacement_available: {available}")
+            rejected = self.auto_link(pos, "replace", available["target"], status=409, code="CLOUD_REJECTED")
+            check(rejected["details"]["cloud_code"] == "replacement_pending_approval", f"Pedir el cambio: {rejected}")
+            requested = pos.scalar("SELECT after_state->>'server_id' FROM app.audit_events "
+                                   "WHERE action='cloud.replacement_requested' ORDER BY occurred_at DESC LIMIT 1")
+            check(requested == pos.server_id, f"cloud.replacement_requested: {requested!r}")
+            pending = self.auto_check(pos, "replacement_pending", "Solicitud pendiente")
+            check(pending["replacement"]["status"] == "pending" and pending["replacement"]["requested_at"] and
+                  pending["intent"] is None, f"replacement_pending: {pending}")
+            nube.run("reemplazo-rechazar", "--sucursal", branch_id)
+            refused = self.auto_check(pos, "replacement_rejected", "Rechazada")
+            check(refused["replacement"]["decided_at"] and refused["intent"] == "replace", f"replacement_rejected: {refused}")
+            self.auto_link(pos, "replace", refused["target"], status=409, code="CLOUD_REJECTED")
+            nube.run("reemplazo-aprobar", "--sucursal", branch_id)
+            approved = self.auto_check(pos, "ready_replacing", "Aprobada")
+            check(approved["intent"] == "connect" and approved["target"]["replaces_installation"] is True,
+                  f"ready_replacing: {approved}")
+            replaced = self.auto_link(pos, "connect", approved["target"])
+            check(replaced.get("linked"), "Conectar con el reemplazo aprobado")
+            other = nube.run("sim", "estado", "--carpeta", str(simulator), check_ok=False)
+            check("installation_unlinked" in other, f"La otra computadora no quedó desvinculada: {other[-300:]}")
+            audited = pos.scalar("SELECT after_state->>'replaced_installation' FROM app.audit_events "
+                                 "WHERE action='cloud.linked' ORDER BY occurred_at DESC LIMIT 1")
+            check(audited == "true", f"replaced_installation: {audited!r}")
+            pos.wait_synced(timeout=300, label="después del reemplazo")
+            self.note("automatica", "reemplazo", {"pendiente": pending["state"], "rechazada": refused["state"],
+                                                  "aprobada": approved["state"], "otra": "installation_unlinked"})
+            log("Reemplazo: pedir el cambio, rechazo, pedirlo otra vez, aprobación y conectar; la otra quedó desvinculada")
+            pos.call("POST", "cloud/unlink", {"confirmed": True}, timeout=180)
+            # Lo que este servidor pidió a la nube en la conexión automática (el registro de la API, por su server_id; el
+            # simulador no cuenta): cada ruta con su estado y su código.
+            with open(nube.api_log, "rb") as source:
+                source.seek(since)
+                lines = source.read().decode("utf-8", "replace").splitlines()
+            counts = {}
+            for line in lines:
+                fields = dict(re.findall(r'(\w+)=("[^"]*"|\S+)', line))
+                path = fields.get("path", "")
+                if fields.get("server_id", "").strip('"') == pos.server_id and path.startswith("/api/v1/links/auto"):
+                    key = f"{path} {fields.get('status')} {fields.get('code', '').strip(chr(34)) or '-'}"
+                    counts[key] = counts.get(key, 0) + 1
+            self.note("automatica", "peticiones_de_este_servidor", dict(sorted(counts.items())))
+        finally:
+            if not self.options.conservar:
+                pos.drop()
+
+
 def gc_trace(path, since):
     """Con GODEBUG=gctrace=1 en el servidor: el montón de Go en cada recolección desde una posición de su bitácora
     («A->B->C MB»: al empezar, al terminar y vivo). Devuelve los máximos, o None sin esas líneas."""
@@ -1612,12 +1821,15 @@ def main():
             test.check_all("historial-real", legacy=True)
             test.compare_legacy("historial-real")
         else:
-            test.prepare("sintetico", options.zona)
+            # Etapa N3: «automatica» sola no necesita el servidor sintético (usa el suyo).
+            if scenarios != ["automatica"]:
+                test.prepare("sintetico", options.zona)
             for name in scenarios:
                 log(f"== Escenario {name}")
                 {"vincular": test.scenario_link, "dia": test.scenario_day, "respaldo": test.scenario_restore,
                  "historial": test.scenario_clean_history, "atraso": test.scenario_backlog,
-                 "desvincular": test.scenario_unlink, "latencia": test.scenario_latency}[name]()
+                 "desvincular": test.scenario_unlink, "latencia": test.scenario_latency,
+                 "automatica": test.scenario_auto}[name]()
         log("PRUEBA CONTRA LA NUBE LOCAL: TODO BIEN")
     except Falla as error:
         log(f"FALLA: {error}")
