@@ -26,7 +26,11 @@ indicación de soporte (servidor 0.20.0, esquema 33, ver «"Reportes en línea":
 (etapa N1, Fase E)»); cómo está hecho el envío está en [nube/ENVIO.md](nube/ENVIO.md). La etapa N2
 ([etapas/ETAPA_N2_NUBE_PANTALLA.md](etapas/ETAPA_N2_NUBE_PANTALLA.md)) agregó a esas rutas, para la pantalla
 Configuración › Reportes en línea, la versión del aviso aceptado (`notice_version`, obligatoria y auditada) y el último
-corte de control comparado (`checkpoint`), con la misma capacidad `cloud-link-v1` (esquema 34).
+corte de control comparado (`checkpoint`), con la misma capacidad `cloud-link-v1` (esquema 34). La etapa N3
+([etapas/ETAPA_N3_NUBE_CONEXION_AUTOMATICA.md](etapas/ETAPA_N3_NUBE_CONEXION_AUTOMATICA.md)) agregó la **conexión
+automática** del contrato de la nube 1.1.0: la consulta (`cloud/auto-check`), vincular sin clave (`cloud/auto-link`) y
+desconectar la vinculación de esta computadora en otra sucursal (`cloud/unlink` con `elsewhere`), con la capacidad
+`cloud-auto-link-v1` (servidor 0.22.0, esquema 35, ver «"Reportes en línea": la conexión automática (etapa N3)»).
 
 - **Contrato OpenAPI 3.1**: [`backend/internal/apicontract/openapi.json`](../backend/internal/apicontract/openapi.json)
   es la fuente. El servidor lo publica en `GET /api/v1/openapi.json` (sin sesión) y está incrustado en el binario.
@@ -77,7 +81,9 @@ corte de control comparado (`checkpoint`), con la misma capacidad `cloud-link-v1
    `license-unlock-v1` («Importar el archivo de desbloqueo (`.unlock`) desde la etapa L2», solo del escritorio en la
    computadora principal) y `license-cloud-v1` (`license.cloud` de «"Reportes en línea": la función `cloud` de la
    licencia»); desde la etapa N1, `cloud-link-v1` (las rutas `cloud/*` de «"Reportes en línea": vincular, estado del
-   envío y desconectar», solo del escritorio; desde la N2, con `notice_version` y `checkpoint`)). La aplicación
+   envío y desconectar», solo del escritorio; desde la N2, con `notice_version` y `checkpoint`); desde la etapa N3,
+   `cloud-auto-link-v1` (la conexión automática de «"Reportes en línea": la conexión automática (etapa N3)», solo del
+   escritorio)). La aplicación
    Android 0.1.0 exige un servidor 0.12.0 o posterior; el escritorio 0.12.0 sigue
    funcionando con un servidor 0.11.0 y solo muestra lo del PIN si el servidor anuncia `waiter-pin-v1`. La aplicación de
    cocina 0.1.0 exige `kitchen-display-v1` (servidor 0.16.0); el escritorio esconde lo de las pantallas de cocina si el
@@ -1324,7 +1330,8 @@ Playwright usa los mismos 155 s.
     `default_address`), `state` (`unavailable`,
     `not_linked`, `stopped`, `identity`, `paused`, `sending` o `up_to_date`), `linked`, `cloud_url` (la dirección
     guardada, termina en `/api/v1`) y `default_address` (la de la compilación: `https://cloud.sicrat.com` en la de
-    desarrollo y `null` en la de producción).
+    desarrollo y `null` en la de producción; desde la etapa N3, con `test_mode`, la de `ADEL_TEST_CLOUD_ADDRESS` si se
+    dio, N3-D14).
   - `link` (`link_id`, `branch_name`, `account_name`, `linked_at`): «Conectado a _Cuenta — Sucursal_».
   - `last_accepted_at` («Última sincronización»: el último lote con `200`, que el motor anota al confirmarlo) y
     `last_contact_at` (la última respuesta `200` de la nube a cualquier llamada).
@@ -1368,7 +1375,8 @@ Playwright usa los mismos 155 s.
     `remote_error.at` es la misma hora.
 - **`POST cloud/link`** `{address?, link_code, notice_accepted: true, notice_version}`: vincular. `notice_accepted` es
   el aviso de qué datos se guardan en la nube (guía 1.4), que el dueño acepta en la pantalla, y **`notice_version`**
-  (etapa N2, N2-D2) la versión de ese texto que mostró la pantalla (`^[A-Za-z0-9._-]{1,32}$`; hoy `"1"`): sin
+  (etapa N2, N2-D2) la versión de ese texto que mostró la pantalla (`^[A-Za-z0-9._-]{1,32}$`; hoy `"2"`, el aviso de
+  la etapa N3 sin destino; la N2 mandaba `"1"`): sin
   cualquiera de los dos, o con una versión mal formada, `CLOUD_NOTICE_REQUIRED`. Go acepta cualquier versión bien
   formada; el texto de cada versión lo fija `desktop/src/services/cloud.ts`. Sin `address`, la de la compilación (la
   pantalla siempre la manda: la que ya viene escrita o la que escribió el dueño, N2-A2-D2). Go
@@ -1382,7 +1390,9 @@ Playwright usa los mismos 155 s.
   en la misma transacción que guarda la vinculación (motivo `relink_same_epoch`, contrato 5.7). Responde el estado (sin
   otra consulta a la nube). Se audita `cloud.linked` (dirección, `link_id`, sucursal, cuenta, `cloud_active`,
   `new_epoch` y `notice_version`) o `cloud.link_failed` (el código, `cloud_code` y `notice_version`), nunca la clave: el
-  aviso aceptado queda auditado con quién (el actor de la fila) y cuándo (su hora).
+  aviso aceptado queda auditado con quién (el actor de la fila) y cuándo (su hora). Desde la etapa N3, los dos llevan
+  `method: "link_code"` (la conexión automática audita `method: "auto"`) y, con una respuesta de la nube, vincular olvida
+  la consulta guardada de la conexión automática.
 - **`POST cloud/unlink`** `{confirmed: true, force?}`: desconectar (`POST /api/v1/unlink`; la nube conserva los datos).
   Si la nube ya la había cerrado, solo se borra lo local. Si la nube no responde no se desconecta, salvo con
   `force: true`: entonces se desconecta solo aquí (la pantalla lo ofrece como «Desconectar solo en esta computadora»
@@ -1390,7 +1400,8 @@ Playwright usa los mismos 155 s.
   vinculación, los lotes pendientes, la tabla de salida y `cloud-link.json`, y conserva la dirección y la época.
   Responde `{cloud_unlinked, already_unlinked, status}`.
   Se audita `cloud.unlinked` (`force`, `cloud_unlinked`, `already_unlinked` y, si solo se desconectó aquí,
-  `cloud_error`) o `cloud.unlink_failed` (el código).
+  `cloud_error`) o `cloud.unlink_failed` (el código). Desde la etapa N3 acepta además `elsewhere` y `address` (ver la
+  sección de la conexión automática); sin `elsewhere`, nada cambia.
 - **`POST cloud/new-epoch`** `{confirmed: true}`: empezar una **época nueva por indicación de soporte** (contrato §8.4 y
   §11.2): la salida de `sequence_conflict` (o `batch_id_conflict`) cuando soporte confirma que se restauró la carpeta de
   datos completa, que regresa las secuencias sin cambiar la época. Solo se usa si soporte lo pide: sin esa indicación,
@@ -1441,6 +1452,147 @@ Playwright usa los mismos 155 s.
   licencia nueva aceptada (en línea o con archivo) se entrega a la nube en el siguiente ciclo, y al arrancar si la nube
   tiene una revisión menor. La dirección también se guarda fuera de la base (`cloud-link.json`, junto a la
   configuración) para recuperar la vinculación después de restaurar un respaldo anterior a ella.
+
+## «Reportes en línea»: la conexión automática (etapa N3)
+
+Capacidad `cloud-auto-link-v1` (servidor 0.22.0, esquema 35), junto a `cloud-link-v1`. Es la conexión automática del
+contrato de la nube 1.1.0 (`contracts/nube/v1/`, §5 bis; guía [nube/INTEGRACION.md](nube/INTEGRACION.md) §1 bis): si la
+licencia de la computadora principal trae `cloud` y el propietario ya creó en ADEL POS Cloud la sucursal con ese
+`license_id`, el punto de venta se vincula **sin clave**, después de que una persona con permiso acepta el aviso con el
+destino. La clave de conexión (`cloud/link`) sigue igual. Sin la capacidad, el escritorio muestra solo la clave, como la
+N2 (un escritorio 0.21.0 con un servidor 0.22.0 no la conoce y muestra solo la clave; `min_client_versions` no cambia).
+Es del escritorio: no es de `openapi.json` y Android no la usa. Rutas en `backend/internal/administration/cloud.go`;
+el servicio en `backend/internal/cloudsync/autolink.go`; la pantalla en `desktop/src/pages/cloud/CloudAutoLink.tsx` y
+`CloudAutoNotice.tsx`, con sus textos en `desktop/src/services/cloud.ts`; lo que ve el dueño en
+[REPORTES_EN_LINEA.md](REPORTES_EN_LINEA.md).
+
+Lo común con las rutas de la N1: piden `cloud.manage` (sin él, 403 `PERMISSION_DENIED` antes de mirar el cuerpo y sin
+tocar la nube); otra ruta `cloud/*` es 404 y otro método, 405; los cuerpos no admiten propiedades desconocidas (400
+`VALIDATION_ERROR`); dentro de la transacción de la petición solo se valida y la red va después de confirmarla, con 150
+s. Operaciones de Rust (`api.rs`): **`cloud_auto_status`** (`GET cloud/auto-check`, el plazo normal de 12 s: nunca llama
+a la nube), **`cloud_auto_check`** (`POST cloud/auto-check`) y **`cloud_auto_link`** (`POST cloud/auto-link`), las dos
+con los 155 s de `cloud_online`; el puente de Playwright usa los mismos plazos. En la tabla de la licencia, `GET` y
+`POST cloud/auto-check` son lecturas (F6, como `GET cloud/status`: la consulta no cambia nada aquí ni en la nube, así
+que también se puede con la hora no confiable) y `POST cloud/auto-link` es administración (F7), como `cloud/link`
+(N3-B-D6).
+
+- **`GET cloud/auto-check`**: lo guardado, **sin llamar a la nube** (`AutoStatusView`). Lo lee el aviso de la pantalla
+  principal cada 60 s.
+  - `available` (falso si la versión no tiene el envío; lo demás vacío), `server_id` (el de esta computadora),
+    `default_address` (la misma cadena que la de `GET cloud/status`: la de la compilación tal como está, sin `/api/v1`,
+    o con `test_mode` la de `ADEL_TEST_CLOUD_ADDRESS` tal como se dio; `null` en la compilación de producción) y
+    `linked` (vinculada y no cerrada por la nube).
+  - **`notice`** `{license_id, license_revision, checked_at}` o `null`: el aviso «Tu sucursal ya puede conectarse a
+    Reportes en línea». No es `null` solo si la última consulta de fondo dijo `ready` para la licencia vigente (su
+    SHA-256, migración 0035), la instalación sigue sin vincular (o con la vinculación cerrada por la nube) y la licencia
+    sigue con `cloud` activa o en gracia. Vincular (con clave o sin ella) lo apaga. `license_id` y `license_revision`
+    sirven para recordar en la computadora que se cerró (hasta la siguiente revisión).
+  - `check`: la última respuesta de `POST cloud/auto-check` para la licencia y el par de ahora (con cualquier dirección
+    y aunque ya no se reutilice), con `fresh: false` y `recheck_wait_seconds` calculado al momento (0 si ya venció);
+    `null` si no hay, y después de vincular, desconectar o una vinculación que la nube rechazó, que la olvidan.
+- **`POST cloud/auto-check`** `{address?}` (el cuerpo es opcional; sin dirección, la por omisión; se normaliza como en
+  `cloud/link`): **la consulta**. Una consulta es `GET /api/health` (el entorno de la nube debe ser el de la licencia),
+  un desafío `link` y `POST /api/v1/links/auto/check` (y, con `installation_linked_elsewhere`, `GET /api/v1/status`).
+  No vincula ni se audita: no cambia nada. Sin la función `cloud` activa o en gracia no consulta (`not_applicable`).
+  - **Una a la vez y reutilizada** (N3-D6): la llave es la dirección base, el SHA-256 de la licencia y el `server_id`;
+    las llamadas que llegan mientras otra está en curso esperan esa misma respuesta, y la consulta tiene su propio plazo
+    (60 s), independiente de la petición que la empezó. Una respuesta `200` de la nube, o un error que la nube
+    respondió, se reutiliza **2 minutos** (o lo que pida su `Retry-After`, si es mayor, hasta una hora); sin respuesta
+    (red, plazo, TLS), 10 s. Con `test_mode`, `ADEL_TEST_CLOUD_AUTO_REUSE` (de 1 s a 2 min) cambia los 2 minutos. Lo
+    guardado se olvida al vincular (con clave o sin ella) o al rechazar la nube una vinculación, al desconectar (también
+    solo aquí) y al desconectar la otra vinculación; otra licencia es otra llave. Una firma negada no se guarda.
+  - **Errores de Go** (no se guardan): 403 `PERMISSION_DENIED`; 503 `CLOUD_NOT_AVAILABLE`; 400
+    `CLOUD_ADDRESS_REQUIRED` o `CLOUD_ADDRESS_INVALID`; 409 `CLOUD_ALREADY_LINKED` (vinculada y no cerrada por la nube);
+    409 `CLOUD_LICENSE_REQUIRED`; los de la identidad (`LICENSE_INSTALLATION_COPIED`, `IDENTITY_UNAVAILABLE`,
+    `CLOUD_IDENTITY_CHANGED`, `CLOUD_SIGNATURE_FAILED`). Todo lo demás, también lo que pasó con la nube, es un **200**
+    (`AutoCheckView`):
+
+  | Campo                                                 | Qué es                                                                                                                                                                                                                                                          |
+  | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `state`                                               | El estado (tabla de abajo), calculado por Go: la pantalla no calcula nada                                                                                                                                                                                       |
+  | `message`                                             | El `error.message` de la nube tal cual (ya para mostrarse); con `failed`, el texto del código de Go; vacío con `ready`, `ready_replacing`, `already_linked`, `unsupported` y `not_applicable`                                                                   |
+  | `target`                                              | `{account_name, branch_name, replaces_installation}`: el `link` de la consulta, con `ready`, `ready_replacing`, `already_linked` y los cuatro `replacement_*`; si no, `null`                                                                                    |
+  | `replacement`                                         | `{status, requested_at, decided_at}`: la solicitud de reemplazo de esta computadora, tal como la da la nube (`null` con `replacement_available`)                                                                                                                |
+  | `elsewhere`                                           | Con `linked_elsewhere`: `{account_name, branch_name}` de `GET /api/v1/status` en esa dirección, o `null` si no respondió                                                                                                                                        |
+  | `license_reason`                                      | Con `license_invalid`: `details.reason` de la nube (se registra; la pantalla no lo muestra)                                                                                                                                                                     |
+  | `cloud`                                               | El objeto `cloud` de la consulta, o `null`                                                                                                                                                                                                                      |
+  | `error`                                               | Con `failed`: `{code, message}` con los códigos de las rutas (`CLOUD_UNREACHABLE`, `CLOUD_OTHER_ENVIRONMENT`, `CLOUD_BUSY`, `CLOUD_UNAVAILABLE`, `CLOUD_REJECTED`), más `cloud_code` y `retry_after_seconds` solo cuando aplican (si no, no van); si no, `null` |
+  | `link_code`                                           | Si se ofrece la clave: siempre, salvo con `already_linked`, `account_suspended`, `linked_elsewhere` y `license_invalid`                                                                                                                                         |
+  | `intent`                                              | Lo que puede mandar `cloud/auto-link`: `connect`, `recover` o `replace`; `null` si no hay botón que vincule                                                                                                                                                     |
+  | `server_id`, `address`                                | El de esta computadora (la pantalla lo muestra con una solicitud pendiente) y la dirección base consultada, normalizada (termina en `/api/v1`; la que debe mandar `cloud/auto-link`)                                                                            |
+  | `checked_at`, `recheck_after`, `recheck_wait_seconds` | Cuándo se consultó y hasta cuándo «Volver a revisar» queda apagado (la reutilización o el `Retry-After`); `recheck_wait_seconds` es relativo, porque los relojes de las terminales pueden diferir                                                               |
+  | `fresh`                                               | Si se consultó durante esta llamada o es la guardada                                                                                                                                                                                                            |
+
+  | `state`                 | De dónde sale (la consulta de la nube)                                                                      | `link_code` | `intent`  |
+  | ----------------------- | ----------------------------------------------------------------------------------------------------------- | ----------- | --------- |
+  | `ready`                 | `ready` con `replaces_installation: false`                                                                  | sí          | `connect` |
+  | `ready_replacing`       | `ready` con `replaces_installation: true` (el propietario aprobó el reemplazo)                              | sí          | `connect` |
+  | `already_linked`        | `already_linked` (este par sigue vinculado a la sucursal en la nube)                                        | no          | `recover` |
+  | `replacement_available` | `replacement_pending_approval` con `replacement: null`                                                      | sí          | `replace` |
+  | `replacement_rejected`  | … con `replacement.status: rejected`                                                                        | sí          | `replace` |
+  | `replacement_expired`   | … con `replacement.status: expired`                                                                         | sí          | `replace` |
+  | `replacement_pending`   | … con `replacement.status: pending`                                                                         | sí          | `null`    |
+  | `branch_not_ready`      | `branch_not_ready` (no hay una sucursal con ese `license_id`)                                               | sí          | `null`    |
+  | `account_suspended`     | `account_suspended` (la cuenta o la sucursal suspendidas)                                                   | **no**      | `null`    |
+  | `auto_link_disabled`    | `auto_link_disabled` (la bandera «Conexión automática» de la sucursal apagada)                              | sí          | `null`    |
+  | `cloud_inactive`        | `cloud_inactive`                                                                                            | sí          | `null`    |
+  | `linked_elsewhere`      | `installation_linked_elsewhere` (este par está vinculado a otra sucursal)                                   | **no**      | `null`    |
+  | `license_invalid`       | `license_invalid`                                                                                           | **no**      | `null`    |
+  | `rejected_other`        | Otro código con `rejected` (o un estado de la solicitud que esta versión no conoce)                         | sí          | `null`    |
+  | `unsupported`           | `404 not_found` (una nube anterior a la 1.1.0): la clave, como la N2                                        | sí          | `null`    |
+  | `failed`                | No respondió `200` (red, plazo, TLS, 5xx, `rate_limited`, otro entorno, una respuesta inesperada…): `error` | sí          | `null`    |
+  | `not_applicable`        | No se consultó: la licencia no trae `cloud` activa o en gracia                                              | sí          | `null`    |
+
+- **`POST cloud/auto-link`**
+  `{address?, intent, notice_accepted: true, notice_version, target: {account_name, branch_name, replaces_installation?}}`:
+  **vincular sin clave**. `target` puede ir tal como lo dio la consulta: `replaces_installation` se acepta y no se usa;
+  cualquier otro campo de más es `VALIDATION_ERROR`.
+  - **El orden**: el permiso; el cuerpo (`VALIDATION_ERROR`); **el aviso**: sin `notice_accepted: true` o con
+    `notice_version` ausente o mal formada (`^[A-Za-z0-9._-]{1,32}$`), **400 `CLOUD_NOTICE_REQUIRED`** con el texto de
+    `cloud/link`, en los tres `intent`, sin mirar nada más, sin tocar la nube y sin auditar; el `intent` (`connect`,
+    `recover` o `replace`) y el `target` con los dos nombres (`VALIDATION_ERROR`); `CLOUD_NOT_AVAILABLE`. Después, fuera
+    de la transacción: la dirección, `CLOUD_ALREADY_LINKED`, la identidad y `CLOUD_LICENSE_REQUIRED`.
+  - **Contra la última consulta** (N3-D5): debe haber una respuesta guardada para la dirección, la licencia y el par de
+    ahora, con el `intent` que corresponde a su `state` y el mismo `target` (cuenta y sucursal); si no, **409
+    `CLOUD_AUTO_TARGET_CHANGED`** («Lo que dice ADEL POS Cloud cambió. Revisa otra vez antes de conectar.»,
+    `details.reason`: `no_check`, `state` o `target`) y la pantalla vuelve a consultar. La nube vuelve a comprobar todo.
+  - Luego, la salud y el entorno (`CLOUD_OTHER_ENVIRONMENT`), un desafío nuevo y `POST /api/v1/links/auto`. Con el
+    `200`, **lo mismo que con la clave**: `cloud-link.json`, el turno del ciclo y la adopción de la vinculación con su
+    época y su carga inicial; el aviso de la pantalla principal se apaga. Responde el estado local, como `cloud/link`.
+  - **Rechazos**: 503 `CLOUD_UNREACHABLE`; 429 `CLOUD_BUSY` (`details.retry_after_seconds`); 503 `CLOUD_UNAVAILABLE`;
+    **409 `CLOUD_REJECTED` con `details.cloud_code`**: `replacement_pending_approval` (la nube **guardó la solicitud de
+    reemplazo** y avisó al propietario; su `message` dice «…Pedimos la aprobación del administrador…»),
+    `auto_link_disabled`, `branch_not_ready`, `account_suspended`, `cloud_inactive`, `license_invalid` (con
+    `details.reason`), `installation_linked_elsewhere`, `not_found`…; 503 `CLOUD_LOCAL_SAVE_FAILED`. Después de una
+    respuesta de la nube (`200` o rechazo), la consulta guardada se olvida: «Volver a revisar» consulta enseguida.
+  - **Auditoría** (N3-D12), en su transacción aparte: con el `200`, `cloud.linked` con `method: "auto"`, `intent`,
+    `notice_version`, `target` (el destino que vio la persona), `cloud_url`, `link_id`, los nombres que respondió la
+    nube (`account_name`, `branch_name`), `replaced_installation`, `cloud_active` y `new_epoch`; con el `409
+replacement_pending_approval`, **`cloud.replacement_requested`** con `method`, `intent`, `notice_version`, `target`,
+    `cloud_url`, `code`, `cloud_code` y el `server_id` de esta computadora (el que ve el propietario en su panel); con
+    cualquier otro error, `cloud.link_failed` con `method: "auto"`, `intent`, `notice_version`, `target`, `code` y
+    `cloud_code`.
+- **`POST cloud/unlink`** `{confirmed: true, elsewhere: true, address?}`: con `installation_linked_elsewhere` (esta
+  computadora está vinculada a **otra** sucursal), cierra esa vinculación en la nube (`POST /api/v1/unlink` firmado en
+  esa dirección; motivo `by_installation`, la bandera de esa sucursal sigue encendida) **sin tocar lo local y sin
+  adoptarla** (N3-D13: adoptarla enviaría datos a otra sucursal sin que nadie aceptara el aviso). Solo sin una
+  vinculación vigente aquí y si la última consulta de esa dirección dijo `linked_elsewhere`; si no, 409
+  `CLOUD_AUTO_TARGET_CHANGED` (`no_check` o `state`). Si la nube ya la había cerrado, `already_unlinked: true`. Olvida
+  la consulta guardada. Responde `{cloud_unlinked, already_unlinked, status}` y audita `cloud.unlinked` o
+  `cloud.unlink_failed` con `elsewhere: true`, `cloud_url` y los nombres de esa vinculación. Con `elsewhere`, `force`
+  no se usa.
+- **La consulta de fondo** (sin ruta; N3-D7): en el ciclo del trabajo de envío, sin vinculación (o con la vinculación
+  cerrada por la nube), **solo si en este proceso el gestor aceptó una licencia nueva** (nunca al arrancar), la licencia
+  trae `cloud` activa o en gracia, se puede firmar, hay una dirección por omisión permitida (en `test_mode`, solo la de
+  `ADEL_TEST_CLOUD_ADDRESS`) y esa licencia no se consultó ya (`auto_check_license_sha256`: **una vez por revisión**,
+  también después de reiniciar). Usa la misma consulta compartida. Con una respuesta que no cambia al repetirla (un
+  `200`, una nube anterior a la 1.1.0, otro entorno o un error que no se reintenta) guarda la licencia, si dijo `ready`
+  y cuándo (migración 0035); eso enciende `notice`, que solo enciende esta consulta (la de la pantalla no). Con un error
+  que se reintenta o sin respuesta no la da por consultada: lo intenta otra vez en un ciclo, cuando vence la
+  reutilización (N3-B-D3). **Nunca llama a `POST /api/v1/links/auto`**, y ni `GET cloud/status` ni la relectura de 30 s
+  de la pantalla consultan nada de la conexión automática.
+- **Códigos nuevos**: 409 `CLOUD_AUTO_TARGET_CHANGED`; y en `CLOUD_REJECTED`, los `cloud_code` de la 1.1.0
+  `branch_not_ready`, `auto_link_disabled` y `replacement_pending_approval`.
 
 ## Licencia: estado, hora del equipo y rechazos (etapa L1, Fase C)
 
