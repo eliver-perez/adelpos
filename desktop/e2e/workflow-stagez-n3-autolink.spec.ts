@@ -287,11 +287,11 @@ async function finish(page: Page, testInfo: TestInfo, context: Context | null, p
   await restoreTestLicense(context.control, context.identity);
 }
 
-// Una cuenta y una sucursal nuevas en la nube local, con un license_id nuevo.
-function newBranch(cloud: LocalCloud, suffix: string, options: { create?: boolean } = {}) {
+// Una cuenta y una sucursal nuevas en la nube local, con un license_id nuevo. Los nombres son legibles (salen en las
+// capturas de la guía del dueño): la nube no exige que el de la cuenta sea único y cada prueba usa otra sucursal.
+function newBranch(cloud: LocalCloud, branchName: string, options: { create?: boolean } = {}) {
   const licenseID = randomUUID();
-  const accountName = `Restaurante N3 ${suffix}`;
-  const branchName = 'Sucursal Centro';
+  const accountName = 'Restaurante La Esquina';
   const name = `${accountName} — ${branchName}`;
   const create = () => {
     const account = cloud.createAccount(accountName);
@@ -328,7 +328,7 @@ test.describe('Reportes en línea: la conexión automática contra la nube local
       const { cloud, driver, control, identity, suffix, serverID } = context;
       const ui = screen(page);
       // La sucursal existe antes de la licencia: la consulta de fondo dirá «ready».
-      const target = newBranch(cloud, suffix);
+      const target = newBranch(cloud, 'Sucursal Centro');
       const position = cloud.logPosition();
       await control.installLicense(identity, cloudLicense(target.licenseID, 1));
       await expect
@@ -480,9 +480,9 @@ test.describe('Reportes en línea: la conexión automática contra la nube local
     let apiStopped = false;
     try {
       context = await prepare(page, 'Administración recuperar');
-      const { cloud, control, identity, suffix, serverID } = context;
+      const { cloud, control, identity, serverID } = context;
       const ui = screen(page);
-      const target = newBranch(cloud, suffix);
+      const target = newBranch(cloud, 'Sucursal Norte');
       // Vinculada sin clave por la API, como si se hubiera conectado antes (con el aviso aceptado).
       await control.installLicense(identity, cloudLicense(target.licenseID, 1));
       await backgroundCheck(control, 'ready');
@@ -577,9 +577,9 @@ test.describe('Reportes en línea: la conexión automática contra la nube local
     let simulator: CloudSimulator | null = null;
     try {
       context = await prepare(page, 'Administración cambio');
-      const { cloud, control, identity, suffix, serverID } = context;
+      const { cloud, control, identity, serverID } = context;
       const ui = screen(page);
-      const target = newBranch(cloud, suffix);
+      const target = newBranch(cloud, 'Sucursal Sur');
       // La otra computadora (el simulador) ya está conectada a la sucursal, con la revisión 1 de la licencia.
       simulator = cloud.simulator(target.licenseID, 1);
       simulator.linkAutomatically();
@@ -616,7 +616,9 @@ test.describe('Reportes en línea: la conexión automática contra la nube local
         notice_version: '2',
         server_id: serverID,
       });
-      expect(cloud.replacements(target.branch)).toEqual([{ status: 'pending', serverID }]);
+      expect(cloud.replacements(target.branch)).toEqual([
+        { status: 'pending', serverID, requests: 1 },
+      ]);
       await dismissNotices(page);
 
       // «Volver a revisar»: «Pediste el cambio» con la fecha y el código de esta computadora.
@@ -637,6 +639,8 @@ test.describe('Reportes en línea: la conexión automática contra la nube local
 
       // El administrador lo rechaza en el panel: «rechazó el cambio» y se puede pedir otra vez.
       cloud.rejectReplacement(target.branch);
+      // El panel solo lista las solicitudes abiertas (pendientes o aprobadas sin vencer).
+      expect(cloud.replacements(target.branch)).toEqual([]);
       await recheckUntil(page, 'replacement_rejected');
       const rejected = (await autoStatus(control)).check!;
       await expect(ui.lines).toContainText(texts.replacementCheck);
@@ -652,15 +656,16 @@ test.describe('Reportes en línea: la conexión automática contra la nube local
       await dismissNotices(page);
       await ui.recheck.click();
       await expectState(page, 'replacement_pending');
-      expect(
-        cloud
-          .replacements(target.branch)
-          .map((item) => item.status)
-          .sort(),
-      ).toEqual(['pending', 'rejected']);
+      // La nube vuelve a abrir la misma solicitud (la de esta computadora), con la cuenta de las veces.
+      expect(cloud.replacements(target.branch)).toEqual([
+        { status: 'pending', serverID, requests: 2 },
+      ]);
 
       // Lo aprueba: «El administrador aprobó…» y «Aceptar y conectar».
       cloud.approveReplacement(target.branch);
+      expect(cloud.replacements(target.branch)).toEqual([
+        { status: 'approved', serverID, requests: 2 },
+      ]);
       await recheckUntil(page, 'ready_replacing');
       await expect(ui.lines).toHaveText(texts.readyReplacing(target.name));
       await expectTargetNotice(page, target.name);
@@ -701,9 +706,9 @@ test.describe('Reportes en línea: la conexión automática contra la nube local
     let passed = false;
     try {
       context = await prepare(page, 'Administración bandera');
-      const { cloud, control, identity, suffix } = context;
+      const { cloud, control, identity } = context;
       const ui = screen(page);
-      const target = newBranch(cloud, suffix);
+      const target = newBranch(cloud, 'Sucursal Poniente');
       cloud.setAutoLink(target.branch, false);
       await control.installLicense(identity, cloudLicense(target.licenseID, 1));
       await backgroundCheck(control, 'auto_link_disabled');
@@ -739,9 +744,9 @@ test.describe('Reportes en línea: la conexión automática contra la nube local
     let target: ReturnType<typeof newBranch> | null = null;
     try {
       context = await prepare(page, 'Administración suspendida');
-      const { cloud, control, identity, suffix } = context;
+      const { cloud, control, identity } = context;
       const ui = screen(page);
-      target = newBranch(cloud, suffix);
+      target = newBranch(cloud, 'Sucursal Oriente');
       cloud.suspendBranch(target.branch);
       await control.installLicense(identity, cloudLicense(target.licenseID, 1));
       await backgroundCheck(control, 'account_suspended');
@@ -789,9 +794,9 @@ test.describe('Reportes en línea: la conexión automática contra la nube local
     let passed = false;
     try {
       context = await prepare(page, 'Administración sin sucursal');
-      const { cloud, control, identity, suffix } = context;
+      const { cloud, control, identity } = context;
       const ui = screen(page);
-      const target = newBranch(cloud, suffix, { create: false });
+      const target = newBranch(cloud, 'Sucursal Aeropuerto', { create: false });
       await control.installLicense(identity, cloudLicense(target.licenseID, 1));
       await backgroundCheck(control, 'branch_not_ready');
       expect((await autoStatus(control)).notice).toBeNull();

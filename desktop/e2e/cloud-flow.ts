@@ -192,14 +192,16 @@ export class LocalCloud {
     ]);
   }
 
-  // Las solicitudes de reemplazo de la sucursal, como las ve el propietario en su panel: estado y server_id.
+  // Las solicitudes de reemplazo de la sucursal, como las ve el propietario en su panel: estado, server_id y cuántas
+  // veces se pidió (la nube guarda una por computadora: pedirla otra vez después de un rechazo la vuelve a abrir).
   replacements(branch: string) {
     const output = this.run(['reemplazos', '--sucursal', branch]);
-    const items: { status: string; serverID: string }[] = [];
+    const items: { status: string; serverID: string; requests: number }[] = [];
     for (const block of output.split(/\n(?=Solicitud: )/)) {
-      const status = /^Solicitud: (\w+)/.exec(block)?.[1];
+      const status = /^Solicitud: (\w+)/m.exec(block)?.[1];
       const serverID = /server_id: ([0-9a-f-]{36})/.exec(block)?.[1];
-      if (status && serverID) items.push({ status, serverID });
+      const requests = Number(/veces: (\d+)/.exec(block)?.[1] ?? '0');
+      if (status && serverID) items.push({ status, serverID, requests });
     }
     return items;
   }
