@@ -67,7 +67,9 @@ título, **«En tu licencia:»** dice «Incluido en el plan», «Agregado activo
    Sucursal_.»**, con el aviso de la sección 1.
 3. Revisa que la cuenta y la sucursal sean las tuyas y toca **«Aceptar y conectar»** (mientras conecta dice
    «Conectando…»). Al terminar aparece «Sucursal conectada a ADEL POS Cloud: _Cuenta — Sucursal_.» y la pantalla cambia
-   a **«Estado de la conexión»**.
+   a **«Estado de la conexión»**. Solo se conecta a la cuenta y la sucursal que aceptaste: si en ADEL POS Cloud
+   cambiaron desde que abriste la pantalla, aparece «Lo que dice ADEL POS Cloud cambió. Revisa otra vez antes de
+   conectar.» y la pantalla vuelve a revisar sola; revisa el destino nuevo antes de aceptar.
 
 **Nada se conecta solo**: la computadora solo pregunta. Pregunta al recibir una licencia nueva, al abrir la pantalla y
 cuando tocas **«Volver a revisar»**; después de preguntar, ese botón queda apagado un par de minutos («Podrás volver a
@@ -128,6 +130,7 @@ dice lo contrario.
 | «Esta computadora ya está conectada a otra sucursal de ADEL POS Cloud. Desconéctala primero.» y «Esta computadora está conectada a _Cuenta — Sucursal_.»   | Esta computadora quedó conectada a **otra** sucursal. **«Desconectar»** (con su confirmación) la desconecta de esa sucursal en ADEL POS Cloud; después toca «Volver a revisar». Aquí no se ofrece la clave.                                       |
 | «No se pudo conectar con ADEL POS Cloud. Revisa la conexión a internet y la dirección, e inténtalo de nuevo.»                                              | Sin internet o ADEL POS Cloud no respondió. Revisa el internet y toca **«Volver a revisar»** (se enciende en unos segundos).                                                                                                                      |
 | «ADEL POS Cloud pidió esperar: podrás intentarlo de nuevo a las …»                                                                                         | Se hicieron muchos intentos seguidos. Espera a esa hora.                                                                                                                                                                                          |
+| «ADEL POS Cloud respondió algo inesperado. Revisa la dirección en Configuración o contacta a soporte.»                                                     | La respuesta de ADEL POS Cloud no se pudo leer (por ejemplo, la dirección no es la de ADEL POS Cloud). Avisa a soporte; mientras, puedes usar la clave.                                                                                           |
 
 Si la sección no aparece y solo está «Conectar esta sucursal», la conexión automática no aplica (por ejemplo, la
 licencia no incluye Reportes en línea): usa la clave.
