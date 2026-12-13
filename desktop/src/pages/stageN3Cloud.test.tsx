@@ -27,6 +27,10 @@ import { ServerOnlyPage } from './server/ServerOnlyPage';
 // aviso versión 2 con destino (texto exacto); que cada botón automático manda la aceptación, su versión, la intención y
 // el destino; cuándo se consulta (al abrir y con «Volver a revisar», nunca en la relectura de 30 s); y el aviso de la
 // pantalla principal (quién lo ve, que abre la pantalla y que cerrado no vuelve hasta la siguiente revisión).
+//
+// Etapa N3.1 (docs/etapas/ETAPA_N3_1_NUBE_BRANCH_ID.md §3): el destino trae su `branch_id` (contrato 1.1.1) y los tres
+// botones lo mandan; con CLOUD_AUTO_TARGET_CHANGED por `branch_mismatch`, el destino nuevo con su aviso y otra
+// aceptación; con el mismo `branch_id` y otro nombre, el nombre nuevo; y una nube 1.1.0, sin `branch_id`.
 
 const native = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke, isTauri: () => true }));
@@ -127,7 +131,9 @@ const closedInCloud: CloudStatus = {
 
 const serverID = '4f0c2a51-7d3e-4b8a-9c1f-2e6d8a0b5c73';
 const address = 'https://cloud.sicrat.com';
+const branchID = 'b7e3c1a2-5d4f-4e6a-9b8c-0d1e2f3a4b5c';
 const target = {
+  branch_id: branchID,
   account_name: 'Restaurante de Pruebas',
   branch_name: 'Sucursal Norte',
   replaces_installation: false,
@@ -166,6 +172,8 @@ const messages = {
     'No se pudo conectar con ADEL POS Cloud. Revisa la conexión a internet y la dirección, e inténtalo de nuevo.',
   busy: 'ADEL POS Cloud recibió demasiadas solicitudes. Espera un momento e inténtalo de nuevo.',
   targetChanged: 'Lo que dice ADEL POS Cloud cambió. Revisa otra vez antes de conectar.',
+  // Contrato 1.1.1, 7.2: el texto de branch_mismatch, que Go responde con CLOUD_AUTO_TARGET_CHANGED.
+  branchMismatch: 'La sucursal cambió desde que revisaste. Vuelve a revisar antes de conectar.',
 };
 
 function checkOf(state: string, overrides: Partial<CloudAutoCheck> = {}): CloudAutoCheck {
@@ -432,7 +440,7 @@ const linkBody = (intent: string) => ({
   intent,
   notice_accepted: true,
   notice_version: '2',
-  target: { account_name: 'Restaurante de Pruebas', branch_name: 'Sucursal Norte' },
+  target: { branch_id: branchID, account_name: 'Restaurante de Pruebas', branch_name: 'Sucursal Norte' },
 });
 
 describe('cada estado de la §3.2', () => {
@@ -1303,5 +1311,124 @@ describe('revisión N3', () => {
     expect(disabled(recheck())).toBe(true);
     await flush(61_000);
     expect(disabled(recheck()), 'apagado 240 s más de lo que falta del Retry-After').toBe(false);
+  });
+});
+
+describe('etapa N3.1: el identificador de la sucursal', () => {
+  const southID = '0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f';
+  const south = {
+    branch_id: southID,
+    account_name: 'Restaurante de Pruebas',
+    branch_name: 'Sucursal Sur',
+    replaces_installation: false,
+  };
+  const southName = 'Restaurante de Pruebas — Sucursal Sur';
+
+  it('branch_mismatch: vuelve a consultar, muestra el destino nuevo con su aviso y no conecta hasta presionar otra vez', async () => {
+    replies.cloud_auto_link = rejection(409, 'CLOUD_AUTO_TARGET_CHANGED', messages.branchMismatch, {
+      reason: 'branch_mismatch',
+      cloud_code: 'branch_mismatch',
+    });
+    await renderCloud();
+    expectTargetNotice();
+    answer(checkOf('ready', { target: south, intent: 'connect' }));
+    fireEvent.click(within(autoSection()).getByRole('button', { name: 'Aceptar y conectar' }));
+    await waitFor(() => expect(sent('cloud_auto_link')).toHaveLength(1));
+    // El botón mandó el branch_id de la consulta que se veía.
+    expect(sent('cloud_auto_link')[0]!.args.body).toEqual(linkBody('connect'));
+    await screen.findByText(messages.branchMismatch);
+    await waitFor(() => expect(sent('cloud_auto_check')).toHaveLength(2));
+    await waitFor(() =>
+      expect(lines()).toEqual([
+        `Tu sucursal está lista para conectarse a Reportes en línea: ${southName}.`,
+      ]),
+    );
+    // El destino nuevo con su aviso y la línea que dice que cambió; el botón espera otra aceptación.
+    const note = within(autoSection()).getByRole('note', { name: 'Aviso' });
+    expect(textOf(note)).toBe(cloudNoticeTargetText(southName));
+    expect(textOf(note.querySelector('strong em'))).toBe(southName);
+    expect(textOf(within(autoSection()).getByRole('status'))).toBe(cloudAutoTexts.branchChanged);
+    const connect = within(autoSection()).getByRole('button', { name: 'Aceptar y conectar' });
+    expect(disabled(connect)).toBe(false);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(sent('cloud_auto_link')).toHaveLength(1);
+
+    // La persona acepta el destino nuevo: el botón manda su branch_id.
+    replies.cloud_auto_link = {
+      status: 200,
+      body: {
+        ...linked,
+        link: { ...link, branch_name: 'Sucursal Sur' },
+        remote: { link: { ...link, branch_name: 'Sucursal Sur' }, cloud: activeCloud },
+      },
+    };
+    fireEvent.click(connect);
+    await waitFor(() => expect(sent('cloud_auto_link')).toHaveLength(2));
+    expect(sent('cloud_auto_link')[1]!.args.body).toEqual({
+      ...linkBody('connect'),
+      target: { branch_id: southID, account_name: 'Restaurante de Pruebas', branch_name: 'Sucursal Sur' },
+    });
+    await screen.findByText(`Sucursal conectada a ADEL POS Cloud: ${southName}.`);
+  });
+
+  it('«Volver a revisar» quita la línea del destino cambiado', async () => {
+    replies.cloud_auto_link = rejection(409, 'CLOUD_AUTO_TARGET_CHANGED', messages.branchMismatch, {
+      reason: 'branch_mismatch',
+      cloud_code: 'branch_mismatch',
+    });
+    answer(alreadyLinked);
+    await renderCloud();
+    answer({ ...alreadyLinked, target: south, recheck_wait_seconds: 0 });
+    fireEvent.click(within(autoSection()).getByRole('button', { name: 'Recuperar la conexión' }));
+    await screen.findByText(cloudAutoTexts.branchChanged);
+    expect(sent('cloud_auto_link')[0]!.args.body).toEqual(linkBody('recover'));
+    expect(lines()).toEqual([`Esta computadora ya está conectada a ${southName} en la nube.`]);
+    // Otro motivo de CLOUD_AUTO_TARGET_CHANGED (la consulta de otra nube) no la muestra.
+    replies.cloud_auto_link = rejection(409, 'CLOUD_AUTO_TARGET_CHANGED', messages.targetChanged, {
+      reason: 'target',
+    });
+    fireEvent.click(within(autoSection()).getByRole('button', { name: 'Recuperar la conexión' }));
+    await screen.findByText(messages.targetChanged);
+    await waitFor(() => expect(sent('cloud_auto_check')).toHaveLength(3));
+    await waitFor(() => expect(screen.queryByText(cloudAutoTexts.branchChanged)).toBeNull());
+  });
+
+  it('el mismo branch_id con otro nombre: conecta y muestra el nombre nuevo', async () => {
+    const renamed = { ...link, branch_name: 'Sucursal Norte Centro' };
+    replies.cloud_auto_link = {
+      status: 200,
+      body: { ...linked, link: renamed, remote: { link: renamed, cloud: activeCloud } },
+    };
+    await renderCloud();
+    expectTargetNotice();
+    fireEvent.click(within(autoSection()).getByRole('button', { name: 'Aceptar y conectar' }));
+    await waitFor(() => expect(sent('cloud_auto_link')).toHaveLength(1));
+    expect(sent('cloud_auto_link')[0]!.args.body).toEqual(linkBody('connect'));
+    await screen.findByText(
+      'Sucursal conectada a ADEL POS Cloud: Restaurante de Pruebas — Sucursal Norte Centro.',
+    );
+    expect(textOf(await screen.findByTestId('cloud-connected'))).toBe(
+      'Conectado a Restaurante de Pruebas — Sucursal Norte Centro',
+    );
+    expect(screen.queryByText(cloudAutoTexts.branchChanged)).toBeNull();
+  });
+
+  it('una nube 1.1.0 (la consulta sin branch_id): los botones no lo mandan', async () => {
+    const withoutID = {
+      account_name: target.account_name,
+      branch_name: target.branch_name,
+      replaces_installation: false,
+    };
+    answer(checkOf('ready', { target: withoutID, intent: 'connect' }));
+    replies.cloud_auto_link = { status: 200, body: linked };
+    await renderCloud();
+    fireEvent.click(within(autoSection()).getByRole('button', { name: 'Aceptar y conectar' }));
+    await waitFor(() => expect(sent('cloud_auto_link')).toHaveLength(1));
+    expect(sent('cloud_auto_link')[0]!.args.body).toEqual({
+      ...linkBody('connect'),
+      target: { account_name: 'Restaurante de Pruebas', branch_name: 'Sucursal Norte' },
+    });
   });
 });
