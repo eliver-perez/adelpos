@@ -234,3 +234,64 @@ ok; Vitest 119 archivos y 1 200 pruebas; `gofmt` y `go vet` sin observaciones. *
 arrancar la nube local); dos variantes que la misma corrección cubre (un `200` perdido con un archivo viejo, y la
 carrera entre `recoverLink` y una vinculación automática en curso); y si la nube puede pasar una sucursal a otra cuenta
 conservando su `branch_id` (el contrato solo habla de renombrarla).
+
+## Regresión final (una sola vez, 13/12/2026)
+
+Sobre `ac118cfd` (el árbol limpio, con la corrección de la revisión), de **16:36 a 17:01 de Monterrey**, fuera de la
+franja de 00:00 a 05:00, dentro de `caffeinate -di` y con la pantalla sin bloquear; con batería (del 53 % al 44 %). Las
+suites que pide §0: `cloudsync`, `licensing`, la pantalla y la nube local; además, por las rutas (`administration`) y
+por la versión de `Cargo`, las de esos dos. No se corrió la completa: la etapa no tocó código compartido (solo
+`cloudsync`, la ruta `cloud/auto-link`, la pantalla de Reportes en línea y sus pruebas). **Todo aprobó a la primera.**
+
+| Suite                                                                                                    | Resultado real                                                                                                    |
+| -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Contratos: `ORIGEN.md` de la nube y de licencias, la referencia de la nube y el verificador de licencias | 93 OK y 57 OK; la referencia, 32 de 32; el verificador, «OK» (20 licencias, 17 casos negativos… y los de la V1.1) |
+| `format` (no cambió nada), `format-check` y `sync-metadata --check`; md5 de `docs/etapas/`               | Aprobados; `git status` vacío después de `format`; `docs/etapas/` sin cambios                                     |
+| Go: `vet` (con y sin `integration`), `go test -race ./...` y Windows (`build`, `vet`)                    | Aprobados: 45 paquetes `ok`, ninguno con falla                                                                    |
+| Integración (clúster 55499, `-race`): `cloudsync/contract`, `records`, `engine`, `client` y `cloudsync`  | 29, 5, 19 (y la omitida de siempre, `TestLongPauseBoundedMemory`), 12 y 72 aprobadas, ninguna falla               |
+| Integración: `licensing` y `administration`                                                              | 107 y 52 aprobadas, ninguna falla (329 s)                                                                         |
+| La pantalla: `tsc`, `npm run build`, Vitest                                                              | Aprobados; Vitest **119 archivos y 1 200 pruebas**                                                                |
+| Rust: `cargo test --locked --offline` y `cargo fmt --check`                                              | **125 aprobadas y 4 ignoradas**; formato correcto                                                                 |
+| Playwright con la nube local 1.1.1 (`workflow-stagez-n`: N2, N3 y N3.1)                                  | **Chromium 9 de 9** y **WebKit 9 de 9** (2,1 min cada uno)                                                        |
+| `scripts/nube-local-e2e.py` con sus 8 escenarios (`automatica` incluido), contra la nube local 1.1.1     | **«PRUEBA CONTRA LA NUBE LOCAL: TODO BIEN»** (602 s)                                                              |
+
+Al terminar: la nube local, vacía y detenida; 0 bases de prueba en 55499; los puertos 8611–8615, 8720–8722, 8730 y
+55720 libres; y `sicrat` no aparece en ningún registro de la regresión (ninguna prueba habló con un servidor real).
+
+## `.pkg` 0.22.1 (13/12/2026)
+
+- **Cómo**: `./scripts/dev.sh build-macos-pkg` sobre una copia exacta (`git archive`) de `ac118cfd`, con los mismos
+  2 445 archivos del commit, en `$SP/build-n31/`, dentro de `caffeinate -di`: 132 s. Después solo cambió Markdown.
+- **Resultado**: `desktop/src-tauri/target/release/bundle/macos-pkg/AD-EL POS_0.22.1.pkg`, de **24 650 259 bytes**, con
+  SHA-256 `a6f24bd27321493426a071ba1ae3fb93ff17097d7e52d7b7510e4f45c9ba489a` (copiado al repositorio principal; git lo
+  ignora, como los anteriores).
+- **Comprobado** con `pkgutil --expand-full` (20 archivos):
+  - la aplicación, el servidor (`ad-el-pos-server version`) y los tres paquetes son 0.22.1;
+  - la firma ad hoc pasa `codesign --verify --deep --strict`;
+  - no lleva `*.pem`, `*.key`, `*.lic`, `*.licreq`, `*.unlock`, `*.adelmig`, `vectors.json`, `identity/`,
+    `license-test`, `cloud-link.json` ni archivos de prueba;
+  - **ningún código de licencia**: un escáner que nunca los imprime leyó los 4 códigos de prueba y no encontró ninguno en
+    los 20 archivos expandidos ni en el `.pkg`;
+  - ningún bloque `-----BEGIN … PRIVATE KEY-----`: las «PRIVATE KEY» de los binarios son los nombres de tipo de PEM de
+    las bibliotecas de Go y de Rust;
+  - las únicas `CLD-` del servidor son el formato de ejemplo de dos mensajes («CLD-XXXX-XXXX-XXXX») y el prefijo `CLD-`
+    pegado a `POST` en la tabla de cadenas;
+  - el servidor lleva `https://cloud.sicrat.com` una vez y `go version -m` no muestra `-tags` ni `-ldflags`: es la
+    compilación de desarrollo, como en la N2 y la N3.
+- **La instalación real**: al revisar (solo lectura) se vio que el propietario **ya instaló la 0.22.0** hoy, 13/12/2026,
+  a las 11:39 de Monterrey: la aplicación dice 0.22.0, el esquema está en 35 (35 migraciones) y está su respaldo
+  `adel_pos-20261213T173915Z-1bf55d-antes-de-migrar.dump`. La especificación suponía que no; no cambia nada de la
+  etapa. **El `.pkg` 0.22.1 no aplica ninguna migración** (el esquema sigue en 35) y solo cambia el servidor y la
+  aplicación.
+- **Lo instala el propietario** (parada: contraseña de administrador), con «Servidor del restaurante» marcada. Después,
+  solo lectura: versión 0.22.1 y esquema 35.
+
+## Cierre de la etapa (13/12/2026)
+
+- **La prueba real de §3 no se hizo**: es opcional y solo si el propietario la pide; no la pidió. Bastó la nube local
+  1.1.1. Si la quiere, es una conexión automática contra `cloud.sicrat.com` con la sucursal «Pruebas», como en la N3, y
+  requiere que active `cloud` en la licencia.
+- **Agentes**: un solo agente y el revisor independiente, como pide §0.
+- **En esta Mac**: el clúster 55499 de la etapa se detiene y se borra al terminar; la nube local 1.1.1 quedó vacía y
+  detenida; los árboles `$SP/wt` y `$SP/wt-rev` (ramas `etapa-n3-1` y `etapa-n3-1-rev`) se quedan
+  (`git worktree prune` cuando se borre el directorio temporal).
