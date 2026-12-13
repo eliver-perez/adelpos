@@ -2235,3 +2235,206 @@ Windows bien; `tsc` bien; Vitest **1196 de 1196** (119 archivos); `sync-metadata
 bien. La regresión completa es de la Fase F.
 
 **La Fase E, Parte 2 (con el propietario), queda para más tarde** por decisión del propietario (13/12/2026, 01:15).
+
+## Fase E · Prueba contra `cloud.sicrat.com` con el propietario (13/12/2026)
+
+Lo hizo el agente de la Fase E, **sin commits**: las herramientas, las instancias, los guiones y los registros viven
+fuera del repositorio. El propietario autorizó `https://cloud.sicrat.com` (ya en la 1.1.0) y `licensing.sicrat.com`
+(entorno `test`) solo para esta fase (especificación §0 y §6), con dos instancias de desarrollo separadas del servicio
+instalado. Horas en UTC (Monterrey = UTC−6).
+
+### Reglas de la fase (cumplidas)
+
+- **Los códigos de licencia** solo los leyó `g.py` (y `scan.py`, para buscarlos) dentro de su proceso: nunca se abrieron,
+  imprimieron, copiaron ni escribieron. `g.py` solo acepta la línea `n2` del archivo de códigos (`ALLOWED = {"n2"}`) y
+  solo en las instancias del modo real con el marcador `$SP/e-parte2-autorizada` (lo creó el coordinador después de P0
+  y se borró al terminar). En el panel de licencias esa licencia se llama **«La fondita»**.
+- La conexión automática no usa clave `CLD-…`: no hubo ninguna en esta fase.
+- **Nunca se tocó** la instalación real (55432, 8181, 8443, el servicio, `/Library/Application Support/AD-EL POS`,
+  `.local/`, el Keychain), el clúster 55710 ni la sucursal «Centro». No se lanzaron subagentes.
+- **Solo datos sintéticos**: bases nuevas `adel_pos_test_n3a_*`/`n3b_*` del clúster aislado 55499.
+- Contra la nube real **no** se pusieron `ADEL_TEST_CLOUD_ADDRESS` ni `ADEL_TEST_CLOUD_AUTO_REUSE` (los 2 min de verdad);
+  solo `ADEL_LICENSE_ALLOW_REMOTE=1`, `ADEL_CLOUD_ALLOW_REMOTE=1` y `ADEL_TEST_CLOUD_INTERVAL=5s`.
+
+### Parte 1 · Preparación y ensayo local (13/12, 00:10–00:45 de Monterrey)
+
+- **Herramientas** en `~/.adel-pos-dev/instancias-n3/herramientas/`, copiadas de las de la N2 y adaptadas:
+  `levantar.sh` (`compilar <árbol> <etiqueta>`; `simulador …`; `[--ensayo] --instancia a|b
+nueva|up|reiniciar|arrancar|detener|down|estado|respaldar|restaurar`; A en 8411/8412 y B en 8421/8422; el modo de
+  ensayo en `instancias-n3/ensayo/{a,b}` con el simulador de `license-test` y la nube local; el modo real en
+  `instancias-n3/{a,b}`, identidades nuevas, solo con el marcador), `g.py` (con `transfer`, `auto-status`,
+  `auto-check`, `unlink` y las órdenes del ensayo), `datos.py` (`venta` nueva; sin el vigilante), `scan.py` y
+  `resumen.py`. La pantalla: `$SP/e-scripts/pw/fase-e.spec.ts` (un paso por prueba: `[aviso]`, `[conectar]`,
+  `[desconectar]`, `[recuperar]`, `[revisar]`, `[pedir-cambio]`, `[estado]`), `pantalla.sh` y `preview.sh`.
+- **Ensayo completo** (pasos 1 a 7 con las paradas simuladas por `nube.sh`) contra la nube local 1.1.0 y el simulador
+  de licencias, con el árbol `$SP/wt-d` (`6258f1c7`): 17 de 17 pasos de pantalla, 8 min 40 s. Corrigió tres cosas de las
+  herramientas y mostró D-1 y D-2 en ese árbol (ya corregidos en el final). La nube local quedó vacía y detenida y las
+  bases del ensayo se borraron. Detalle en `$SP/e-listo.md`.
+- **Punto 4** (confirmado después en el árbol final): en `test_mode` con `ADEL_CLOUD_ALLOW_REMOTE=1` y la dirección
+  real, la consulta de fondo **sí corre** (`backgroundAutoCheck`, `autolink.go:950`; dirección `https://cloud.sicrat.com`
+  de la compilación de desarrollo; con `AllowRemote` el cliente no la prohíbe fuera de `go test`), y O-1 ya está
+  corregido (`service.go:215`: `noteLicenseAccepted` se registra antes que `Wake`).
+
+### Parte 2 · Instancias y binario
+
+- **Árbol**: `$SP/wt-merge`, rama `etapa-n3-merge`, commit **`61eb976a2b558a1f592527de780dc4fab7b1009e`** (todas las
+  correcciones: R-1 a R-12, O-1, D-1, D-2 y R-9), sin cambios sin commit. Versión 0.21.0, esquema 35.
+- **Binario** de desarrollo (sin etiquetas, `go build -trimpath`, entorno de `$SP/env.sh`):
+  `$SP/e-bin/real/ad-el-pos-server`, SHA-256 `13215bdc8e9ab798340444b0919b8f2279f40d6c1e4b4031817d1bb80d170182`.
+- **Instancia A**: `~/.adel-pos-dev/instancias-n3/a` (0700), identidad nueva **`43f9a66f-a905-4d0c-9669-e419743a8917`**,
+  127.0.0.1:8411/8412, `test_mode`, `license_server_url https://licensing.sicrat.com`; bases
+  `adel_pos_test_n3a_4d791700ec` (la primera) y `adel_pos_test_n3a_760b004b59` (la del respaldo restaurado).
+- **Instancia B**: `~/.adel-pos-dev/instancias-n3/b`, identidad nueva **`6e38d176-50b6-4444-b31e-2d9cc2392822`**,
+  127.0.0.1:8421/8422; base `adel_pos_test_n3b_c506347a48`.
+- **La pantalla**: el escritorio del mismo árbol (`vite build` en `$SP/e-dist`, `vite preview` en 127.0.0.1:1441),
+  Playwright Chromium 1280 px, tema claro, el campo de la clave siempre tapado; la terminal «Pantalla Fase E» de cada
+  instancia.
+
+### Parte 2 · La lista, paso a paso (resultados reales)
+
+| Hora        | Paso   | Lo que se hizo                                                                                                 | Resultado                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------- | ------ | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| —           | P0     | El propietario revisó los dos paneles                                                                          | La sucursal «Pruebas» con la licencia `8851c61d-…`, «Conexión automática» encendida, sin computadora ni solicitudes, cuenta y sucursal activas. La licencia es «La fondita» (suscripción mensual, Plan elemental, «ADEL POS Cloud», vigente hasta el 11/01/2027 15:38:42Z, sin computadora activa). Se puede transferir (por autoservicio, una vez, hasta que la anterior confirme)     |
+| 14:37:36    | P0     | `POST https://cloud.sicrat.com/api/v1/links/auto/check` con `{}` (`curl`)                                      | **400 `invalid_request`** (`details.field: server_id`): la nube ya es 1.1.0. `GET /api/health`: `{status: ok, environment: test}`                                                                                                                                                                                                                                                       |
+| 14:38:06    | 1      | `g.py a activate n2`                                                                                           | **200**, `active`, **revisión 4**, `license_id` **`8851c61d-36a0-4cce-8af5-e5b642671062`**, `activation_id` `29b498f7-…`, **`features {cloud: true}`**, `cloud` addon activo hasta el 11/01/2027 15:38:42Z (tolerancia 5 días). Se cumple la condición para seguir (N3-D22 confirmada)                                                                                                  |
+| 14:38:06.9  | 1      | La consulta de fondo (sola, 0,3 s después de `license_accepted`)                                               | `cloud_auto_check_background {state: ready}`; `GET cloud/auto-check`: `notice` con la licencia y la revisión 4, destino «AD-EL POS desarrollo — Pruebas», `replaces_installation: false`. Pantalla `[aviso]`: «Tu sucursal ya puede conectarse a Reportes en línea» y, al abrirla, «Lista para conectar» con el aviso v2 con destino                                                    |
+| 14:38:43    | 2      | `datos.py a historial` (1931 renglones del historial anterior sintético) y `dia-grande 300`                    | 4207 registros de los tipos del contrato                                                                                                                                                                                                                                                                                                                                                |
+| 14:39:13    | 2      | `levantar.sh --instancia a respaldar antes-de-vincular`                                                        | 2,2 MB (SHA-256 `29dd3353…`)                                                                                                                                                                                                                                                                                                                                                            |
+| 14:39:19    | 2      | «Aceptar y conectar» (`[conectar]`)                                                                            | Vinculada (link `9668f5e9-…`); auditoría `cloud.linked` (`method auto`, `intent connect`, `notice_version 2`); lotes `live` 1–2 y `history` 1 (4207 registros, `applied` 4207, `quarantined` 0); **historial 4206/4206** y **`checkpoint.result: match`** (14:39:21); `up_to_date`                                                                                                      |
+| 14:39:41    | 3a     | `levantar.sh --instancia a restaurar …/antes-de-vincular.dump` (detiene, aparta `cloud-link.json`, base nueva) | Arranca sin vinculación y sin consulta guardada (el aviso de la pantalla principal vuelve a salir: la base restaurada guarda el `ready` de antes de vincular)                                                                                                                                                                                                                           |
+| 14:39:53–55 | 3a     | `[recuperar]`                                                                                                  | La consulta: **`already_linked`**; «Recuperar la conexión»: el mismo link `9668f5e9-…`, auditoría `intent recover`, época nueva `a0a7af42-…`, historial 2276/2276 (las `legacy_*` no viajan otra vez: la nube ya tiene ese lote), **`match`**                                                                                                                                           |
+| 14:40:12–20 | 3b     | `[desconectar] ready` y `[conectar]`                                                                           | «Desconectar» (la nube cerró la vinculación) → la consulta dice **`ready`** (guía 1 bis.6) → «Aceptar y conectar» (link `8f7fd1de-…`), `match`                                                                                                                                                                                                                                          |
+| —           | P1     | El propietario apagó «Conexión automática»                                                                     |                                                                                                                                                                                                                                                                                                                                                                                         |
+| 14:44:20    | 4      | `[desconectar] auto_link_disabled`                                                                             | Desconectada; la consulta (olvidada al desconectar, sin espera): **`auto_link_disabled`**: «Esta sucursal no admite la conexión automática. Pide una clave de conexión.», sin botones de la conexión automática y con el formulario de la clave                                                                                                                                         |
+| —           | P1-bis | El propietario la volvió a encender                                                                            |                                                                                                                                                                                                                                                                                                                                                                                         |
+| 14:46:23    | 4      | `[revisar] ready`                                                                                              | La pantalla se reabrió cada 10 s y dijo `auto_link_disabled` mientras Go reutilizaba la respuesta; a los 2 min 3 s de la anterior, una consulta nueva: **`ready`**                                                                                                                                                                                                                      |
+| 14:46:36    | 4      | `[conectar]`                                                                                                   | Vinculada (link `6adda557-…`), `match`                                                                                                                                                                                                                                                                                                                                                  |
+| 14:47:00    | 5      | `g.py b activate n2`                                                                                           | **409 `LICENSE_ACTIVATION_LIMIT`** (`details.transfer_available: true`)                                                                                                                                                                                                                                                                                                                 |
+| 14:47:17    | 5      | `g.py b transfer n2` (**usa la transferencia**, autorizada por la §6 y confirmada por el propietario)          | **200**, revisión 6, `activation_id` `dc4447fc-…`, `cloud` activo. Consulta de fondo de B 0,2 s después: **`replacement_available`** (destino con `replaces_installation: true`; sin aviso de la pantalla principal)                                                                                                                                                                    |
+| 14:47:25    | 5      | `datos.py b terminal-pantalla`, `dia-grande 50`                                                                |                                                                                                                                                                                                                                                                                                                                                                                         |
+| 14:47:33    | 5      | `[pedir-cambio]`                                                                                               | **409 `replacement_pending_approval`**; auditoría `cloud.replacement_requested` (`method auto`, `intent replace`, `notice_version 2`, `server_id` de B); «Pedir el cambio» apagado; «Volver a revisar» → **`replacement_pending`**: «Pediste el cambio el 13 de diciembre de 2026 a las 8:47 a.m.» y el «Código de esta computadora» en un renglón                                      |
+| —           | P2     | El propietario rechazó la solicitud de `6e38d176-…`                                                            |                                                                                                                                                                                                                                                                                                                                                                                         |
+| 14:52:56    | 5      | `[revisar] replacement_rejected`                                                                               | «El administrador rechazó el cambio el 13 de diciembre de 2026 a las 8:50 a.m.» con «Pedir el cambio» encendido                                                                                                                                                                                                                                                                         |
+| 14:53:10    | 5      | `[pedir-cambio]` otra vez                                                                                      | 409 → `replacement_pending` («… a las 8:53 a.m.»)                                                                                                                                                                                                                                                                                                                                       |
+| —           | P3     | El propietario aprobó la segunda solicitud                                                                     |                                                                                                                                                                                                                                                                                                                                                                                         |
+| 14:55:13    | 5      | `[revisar] ready_replacing`                                                                                    | Esperó 18 s a que se encendiera «Volver a revisar»: «El administrador aprobó conectar esta computadora a AD-EL POS desarrollo — Pruebas en lugar de la que estaba conectada. Esa computadora dejará de enviar datos.»                                                                                                                                                                   |
+| 14:55:26    | 5      | `[conectar]` en B                                                                                              | Vinculada (link `20239ef8-…`), auditoría `replaced_installation: true`, época `ab5f639c-…`, historial 430/430, `match`                                                                                                                                                                                                                                                                  |
+| 14:55:44    | 5      | `datos.py a venta` en A                                                                                        | El lote de A: **403 `installation_unlinked`** (`reason: replaced`) → `cloud_sync_stopped`. Pantalla de A (`[estado]`): «Estaba conectado a AD-EL POS desarrollo — Pruebas», «El envío está detenido.», el aviso «Esta sucursal ya no está conectada a ADEL POS Cloud.»; su conexión automática dice `license_invalid` con «Buscar actualización» (su licencia, revisión 4, ya es vieja) |
+| 14:56:16    | 6      | `[desconectar] ready` en B                                                                                     | La nube cerró la vinculación; la consulta: **`ready`**                                                                                                                                                                                                                                                                                                                                  |
+| —           | P4     | El propietario suspendió la cuenta                                                                             |                                                                                                                                                                                                                                                                                                                                                                                         |
+| 14:59:02    | 6      | `[revisar] account_suspended`                                                                                  | **`account_suspended`**: solo «Tu cuenta de ADEL POS Cloud está suspendida. Los datos se guardan en el restaurante y se enviarán cuando se reactive.», sin botones ni la clave (`link_code: false`)                                                                                                                                                                                     |
+| —           | P4-bis | El propietario la reactivó                                                                                     |                                                                                                                                                                                                                                                                                                                                                                                         |
+| 15:01:09    | 6      | `[revisar] ready`                                                                                              | **`ready`** (la reutilización ya había vencido)                                                                                                                                                                                                                                                                                                                                         |
+| 15:01:20    | 7      | `g.py a refresh`                                                                                               | 200: **revisión 5, `revoked`/`transferred`** (el cierre de A). Es la consulta de la computadora anterior que, según el panel, confirma la transferencia por autoservicio. A no había consultado sola desde las 14:42:51 (antes de transferir)                                                                                                                                           |
+| 15:01:31    | 7      | `g.py b deactivate`                                                                                            | 200: **revisión 7, `revoked`/`deactivated`**: «La fondita» liberada                                                                                                                                                                                                                                                                                                                     |
+| 15:02       | 7      | `levantar.sh … detener` (A y B), `preview.sh detener`                                                          | Las dos instancias detenidas **con sus bases**; 8411, 8412, 8421, 8422 y 1441 libres                                                                                                                                                                                                                                                                                                    |
+
+Además, B consultó sola la licencia a las 14:51:20 (`refresh`, revisión 6, `active`) y A a las 14:42:51 (`refresh`,
+revisión 4). Las capturas de la pantalla confirman que D-1 y D-2 ya no aparecen.
+
+### Panel de licencias, «La fondita», pestaña «Computadoras y transferencias», justo después de transferir (lo vio el propietario, por el coordinador)
+
+- **Computadora activa**: B, `6e38d176-50b6-4444-b31e-2d9cc2392822`, activada el 13/12/2026 a las 08:47 de Monterrey,
+  versión 0.21.0.
+- **Transferencia por autoservicio**: recuadro amarillo «Transferencia por autoservicio pendiente de confirmar»: «Desde
+  el 13/12/2026 · 08:47 America/Monterrey. Se confirma cuando la computadora anterior consulta o se desactiva, en línea o
+  con una solicitud sin internet. Mientras tanto, otra transferencia por autoservicio recibe «Comunícate con soporte».»;
+  origen `43f9a66f-…` (A), destino `6e38d176-…` (B); botón «Liberar el contador de autoservicio» (no se usó).
+- **Historial de computadoras**:
+
+| Computadora     | Estado        | Desde       | Hasta       | Versión |
+| --------------- | ------------- | ----------- | ----------- | ------- |
+| B `6e38d176-…`  | «Activa»      | 13/12 08:47 |             | 0.21.0  |
+| A `43f9a66f-…`  | «Transferida» | 13/12 08:38 | 13/12 08:47 | 0.21.0  |
+| N2 `8eab346f-…` | «Liberada»    | 11/12 09:38 | 11/12 10:06 | 0.20.0  |
+
+- **La confirmación**: A consultó el servidor de licencias a las **15:01:20 UTC (09:01 de Monterrey)** con `g.py a
+refresh` y recibió su cierre `transferred` (revisión 5). Según el texto del panel, eso confirma la transferencia. **No se
+  comprobó en el panel** (se le pide al propietario en P5).
+
+### Peticiones reales a la nube, contra los límites del contrato (16.2)
+
+Contadas en las bitácoras de A y B (y la de P0), todas desde la misma dirección y entre las 14:37 y las 15:01 (24 min):
+
+| Qué                                                       |                                                                                     Cuántas | Límite por dirección      |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------: | ------------------------- |
+| `POST /links/auto/check` (la consulta)                    |                         **15**: 1 de P0 (`curl`), 6 de A (1 de fondo) y 8 de B (1 de fondo) | 60 por hora               |
+| `POST /links/auto` (vincular sin clave)                   | **7**: 5 aceptadas (A: conectar, recuperar, conectar, conectar; B: conectar) y 2 rechazadas | 10 vinculaciones por hora |
+| De ellas, rechazadas (`409 replacement_pending_approval`) |                                                                                       **2** | 5 por hora                |
+| `POST /unlink`                                            |                                                                                3 (A 2, B 1) | —                         |
+| Lotes (`POST` de lotes)                                   |               16: 15 aceptados (A 12, B 3) y 1 rechazado (`403 installation_unlinked` de A) | —                         |
+
+No se contaron por separado las `GET /api/health` (una antes de cada consulta y cada vinculación) ni las `GET /status`
+de la pantalla con la sucursal vinculada: la bitácora no las anota una por una. Ninguna respuesta `429` ni
+`Retry-After` en toda la prueba. **Servidor de licencias**: 7 operaciones (A: `activate`, 2 `refresh`; B: `activate`
+409, `transfer`, `refresh` automático, `deactivate`), cada una con su desafío; una sola transferencia.
+
+### Lo que quedó (para que decida el propietario)
+
+- **En la nube**, cuenta «AD-EL POS desarrollo», sucursal «Pruebas»: **sin computadora conectada** (B se desconectó; la
+  vinculación de A la cerró la nube al aprobar el cambio), «Conexión automática» **encendida**, cuenta **activa**. Los
+  datos sintéticos de la N2 (`8eab346f-…`), de A (`43f9a66f-…`, épocas `a3059d34-…` y `a0a7af42-…`) y de B
+  (`6e38d176-…`, época `ab5f639c-…`). Las dos solicitudes de reemplazo de B: la rechazada y la aprobada (ya usada).
+- **En el servidor de licencias**: «La fondita» liberada (revisión 7, `deactivated`), sin computadora activa; **1
+  transferencia usada** (de A a B), confirmada por la consulta de A a las 15:01:20 (falta verlo en el panel).
+- **En esta Mac**: A y B detenidas con sus bases (`adel_pos_test_n3a_4d791700ec`, `adel_pos_test_n3a_760b004b59`,
+  `adel_pos_test_n3b_c506347a48`); se borran con `levantar.sh --instancia a down` y `b down` cuando lo diga el
+  coordinador. Las identidades se quedan en `~/.adel-pos-dev/instancias-n3/{a,b}`; el respaldo sintético
+  `a/respaldos/antes-de-vincular.dump` también.
+
+### Capturas (`$SP/capturas-e/`, 40, Chromium, 1280 px, tema claro, el campo de la clave tapado)
+
+A: `paso1-aviso-pantalla-principal`, `paso1-lista-para-conectar`; `paso2-antes-de-conectar`, `-conectada`,
+`-subiendo-historial`, `-al-dia`; `paso3a-ya-vinculada`, `-conectada`, `-subiendo-historial`, `-al-dia`;
+`paso3b-desconectar-confirmacion`, `-desconectada-ready`, `-antes-de-conectar`, `-conectada`, `-subiendo-historial`,
+`-al-dia`; `paso4-desconectar-confirmacion`, `-desconectada-auto_link_disabled`, `-revisar-ready`,
+`-antes-de-conectar`, `-conectada`, `-subiendo-historial`, `-al-dia`; `paso5-a-estado-license_invalid`. B:
+`paso5-pedir-el-cambio-replacement_available`, `-cambio-pedido`, `-pediste-el-cambio`;
+`paso5-rechazo-revisar-replacement_rejected`; `paso5-otra-vez-pedir-el-cambio-replacement_rejected`, `-cambio-pedido`,
+`-pediste-el-cambio`; `paso5-aprobado-revisar-ready_replacing`; `paso5-antes-de-conectar`, `-conectada`,
+`-subiendo-historial`, `-al-dia`; `paso6-desconectar-confirmacion`, `-desconectada-ready`;
+`paso6-suspendida-revisar-account_suspended`; `paso6-reactivada-revisar-ready`. Cada nombre lleva antes `a-` o `b-`.
+
+### Defectos
+
+- **De la nube**: ninguno. Todo respondió como dice el contrato 1.1.0 (códigos, `message`, `replacement`, el destino, la
+  revisión de la licencia).
+- **De AD-EL POS**: ninguno.
+
+### Decisiones
+
+- **N3-E-D1. Dos modos fijos por carpeta y un marcador para el real.** Las carpetas del ensayo (`ensayo/{a,b}`) nunca
+  hablan con un servidor real; las reales solo arrancan con `$SP/e-parte2-autorizada`, que creó el coordinador después
+  de P0. Motivo: que ninguna orden de la Parte 1 pudiera llegar a los servidores reales por error.
+- **N3-E-D2. El respaldo de A antes de vincular y la restauración en una base nueva** (P2 del coordinador). Motivo: es
+  el caso real de «Recuperar la conexión» (la nube vinculada, la instalación no).
+- **N3-E-D3. B con sus propios datos sintéticos**, no con el respaldo de A. Motivo: es lo que se ensayó; la otra opción
+  daría menos alertas en la nube, pero no cambia lo que se prueba.
+- **N3-E-D4. Que A dejó de enviar se mostró con una venta nueva.** Motivo: sin nada pendiente, el ciclo de A no habla con
+  la nube; con la venta, el lote recibe `installation_unlinked` enseguida.
+- **N3-E-D5. Las esperas de la reutilización se respetan reabriendo la pantalla cada 10 s** (los estados sin «Volver a
+  revisar») o esperando a que se encienda el botón. Motivo: no rodear los 2 min; mientras Go reutiliza la respuesta no se
+  llama a la nube.
+- **N3-E-D6. `ADEL_TEST_CLOUD_INTERVAL=5s` también en la Parte 2.** Motivo: no es una de las dos variables prohibidas
+  contra la nube real y acorta a 5 s la espera del ciclo (la consulta de fondo y el envío de la venta de A).
+
+### Pruebas que corrí (resultados reales)
+
+- Parte 1: el ensayo completo, 17 de 17 pasos de pantalla, contra la nube local y el simulador.
+- Parte 2: 17 pasos de pantalla contra las instancias reales, **17 de 17** pasaron (`$SP/logs-e/pantalla-{a,b}-*.json`
+  y `.txt`; bitácora UTC en `$SP/logs-e/parte2-bitacora.txt`; registros de las instancias en
+  `$SP/logs-e/parte2-instancias/`).
+- `scan.py` al terminar: carpetas de las instancias y de las herramientas, `$SP/logs-e`, `$SP/capturas-e`,
+  `$SP/e-scripts`, este fragmento, `estado-e.md`, las paradas y las 3 bases: **ningún código** (4 buscados; sin clave
+  CLD).
+
+### No comprobado
+
+- **Lo que tiene la nube por dentro** (registros, alertas, cuarentena): no hay acceso al panel desde aquí. Por el ensayo
+  se esperan alertas `link_created` (4: A tres veces y B; recuperar no crea otra), `data_restored` (3a), `link_replacement_requested` (2),
+  `replaced_installation_active` (A) y, al vincular A y B con otros datos, `records_missing_after_restore` y
+  `legacy_batch_replaced`; lo confirma el propietario.
+- **Que el servidor de licencias marcó la transferencia como confirmada**: se deduce de que A recibió su cierre
+  `transferred` a las 15:01:20 y del texto del panel; lo confirma el propietario.
+- El número exacto de `GET /api/health` y `GET /status` a la nube.
+- La pantalla en WebKit (solo Chromium).
